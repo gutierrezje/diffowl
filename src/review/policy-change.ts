@@ -90,6 +90,7 @@ const POLICY_KEYS = {
   rules: "rules",
   minConfidence: "min_confidence",
   skipDocOnly: "skip_doc_only",
+  focus: "focus",
 } satisfies Record<Exclude<keyof ReviewPolicyInput, "version">, string>;
 
 export interface PolicyChange extends PolicyChangeTuple {

@@ -14,6 +14,10 @@ increments that may include backward-compatible features and fixes.
   branch are not flagged. A branch that changes it reports `policy-changed-on-branch` until a
   person runs `diffowl policy accept` in a terminal. The JSON adds a `policy_change`
   field; `schema_version` stays 1.
+- `.diffowl.yml` `focus` lists risk areas, such as `security` or `accessibility`,
+  for the reviewer to examine first without narrowing the review.
+- `rules` entries can be scoped to path globs and are sent only when a reviewed
+  file matches. `diffowl eval --focus` measures a focus against a baseline.
 
 ### Fixed
 
