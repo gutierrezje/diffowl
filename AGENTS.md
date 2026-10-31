@@ -59,6 +59,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | `--format json` review document                   | `src/output/json.ts`                                    |
 | Findings list/detail CLI rendering                | `src/output/findings.ts`                                |
 | Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/`                      |
+| Landing page web fonts (run by hand)              | `scripts/subset-fonts.py`, `docs/fonts/`                |
 
 ## Conventions
 
