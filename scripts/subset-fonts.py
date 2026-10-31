@@ -21,10 +21,11 @@ The same content and sources produce byte-identical output, so a rerun with noth
 
 import hashlib
 import re
+import shutil
 import sys
 import tempfile
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 
@@ -56,11 +57,12 @@ class Face:
     css_weight: str
     source: str
     license: str
+    # Empty for static fonts. Values are instancer limits: a number pins the axis, a pair limits it.
     # opsz stays pinned at 14 because that is what Google served for this request. Leaving the axis
     # in would let font-optical-sizing:auto redraw every large heading in Inter Display.
     # wght stops at 900 although the CSS only asks for 400-700: cutting the top of the range rescales
     # every delta and the rounding moves glyph edges. Cutting the bottom changes no delta at all.
-    axes: tuple[tuple[str, object], ...] = ()
+    axes: dict[str, int | tuple[int, int]] = field(default_factory=dict)
     # head bounding box (xMin, yMin, xMax, yMax) for the core file. CoreText reads it and antialiases
     # differently at 1x when it changes, so Inter keeps the box of the file Google served.
     core_bbox: tuple[int, int, int, int] | None = None
@@ -68,41 +70,41 @@ class Face:
 
 FACES = (
     Face(
-        "inter",
-        "Inter",
-        "400 700",
-        "ofl/inter/Inter[opsz,wght].ttf",
-        "ofl/inter/OFL.txt",
-        (("opsz", 14), ("wght", (400, 900))),
-        (-400, -480, 5290, 2263),
+        slug="inter",
+        family="Inter",
+        css_weight="400 700",
+        source="ofl/inter/Inter[opsz,wght].ttf",
+        license="ofl/inter/OFL.txt",
+        axes={"opsz": 14, "wght": (400, 900)},
+        core_bbox=(-400, -480, 5290, 2263),
     ),
     Face(
-        "space-mono-400",
-        "Space Mono",
-        "400",
-        "ofl/spacemono/SpaceMono-Regular.ttf",
-        "ofl/spacemono/OFL.txt",
+        slug="mono-400",
+        family="Space Mono",
+        css_weight="400",
+        source="ofl/spacemono/SpaceMono-Regular.ttf",
+        license="ofl/spacemono/OFL.txt",
     ),
     Face(
-        "space-mono-700",
-        "Space Mono",
-        "700",
-        "ofl/spacemono/SpaceMono-Bold.ttf",
-        "ofl/spacemono/OFL.txt",
+        slug="mono-700",
+        family="Space Mono",
+        css_weight="700",
+        source="ofl/spacemono/SpaceMono-Bold.ttf",
+        license="ofl/spacemono/OFL.txt",
     ),
 )
 
 ASCII = set(range(0x20, 0x7F))
 COMMON_PUNCTUATION = {0xA0, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026}
-LATIN = set(range(0xA0, 0x100)) | set(range(0x100, 0x180))
+LATIN = set(range(0xA0, 0x180))
 # CoreText antialiases a font differently at 1x when it has no "X", so every file carries one. The
 # extended files leave it out of their unicode-range: it is there for macOS, not for text.
 MACOS_RENDERING_ANCHOR = ord("X")
 
-# Features browsers apply with no CSS asking for them, among those these fonts define. The page sets
-# no font-feature-settings or font-variant-*, so every other feature is dead weight. `calt` must stay:
-# it reshapes sequences like "->" and "12:30" in Inter, and removing it visibly changes this page in
-# Firefox.
+# The page sets no font-feature-settings or font-variant-*, so only features browsers apply by default
+# can matter. `calt` must stay: it reshapes sequences like "->" and "12:30" in Inter, and removing it
+# visibly changes this page in Firefox. ccmp, mark and mkmk prune to nothing until combining marks are
+# in range. `locl` is left out on purpose: it only reshapes ro/ca/mo text and the page is lang="en".
 KEPT_FEATURES = ["calt", "ccmp", "kern", "mark", "mkmk"]
 # Copyright, names, version and the license pointers. The OFL requires the copyright notice.
 KEPT_NAME_IDS = [0, 1, 2, 3, 4, 5, 6, 13, 14]
@@ -111,40 +113,51 @@ HINTING_TABLES = ("fpgm", "prep", "cvt ", "cvar", "hdmx", "VDMX")
 
 def main() -> None:
     page = PAGE.read_text(encoding="utf-8")
+    if len(BLOCK.findall(page)) != 1:
+        sys.exit("docs/index.html: expected exactly one fonts:start/fonts:end block")
     page_chars = {ord(c) for c in page if ord(c) > 0x7E}
     # Everything the page already uses goes in core: a browser cannot kern across two font files, so
     # a used character in the extended file would both add a download and shift its neighbours.
     used_latin = page_chars & LATIN
-    core_chars = ASCII | COMMON_PUNCTUATION | used_latin
+    required = ASCII | COMMON_PUNCTUATION
+    core_chars = required | used_latin
     extended_chars = LATIN - core_chars
 
     sources = fetch_sources()
-    OUT.mkdir(parents=True, exist_ok=True)
-    for stale in OUT.glob("*.woff2"):
-        stale.unlink()
+    licenses = {face.family: sources[face.license] for face in FACES}
+    for family, text in licenses.items():
+        check_license(text, family)
 
     font_faces = []
     preloads = []
-    for face in FACES:
-        for tier, chars in (("core", core_chars), ("extended", extended_chars)):
-            path = OUT / f"{face.slug}-{tier}.woff2"
-            bbox = face.core_bbox if tier == "core" else None
-            ranges = build(face, sources[face.source], chars, bbox, path)
-            if tier == "core":
-                preloads.append(path.name)
-            font_faces.append(render_face(face, path.name, ranges))
-            print(f"{path.relative_to(REPO)}: {path.stat().st_size} bytes, {ranges}")
+    # Build everything first, so a failed check leaves the committed fonts and page untouched.
+    with tempfile.TemporaryDirectory() as build_dir:
+        for face in FACES:
+            for tier, chars in (("core", core_chars), ("extended", extended_chars)):
+                path = Path(build_dir) / f"{face.slug}-{tier}.woff2"
+                bbox = face.core_bbox if tier == "core" else None
+                cmap = build(face, sources[face.source], chars, required if tier == "core" else set(), bbox, path)
+                ranges = unicode_range(cmap & chars)
+                if tier == "core":
+                    preloads.append(path.name)
+                    # Same outcome Google's files gave these: the range covered them, no glyph did.
+                    absent = used_latin - cmap
+                    if absent:
+                        print(f"{face.slug} lacks, so system font draws:", " ".join(chr(c) for c in sorted(absent)))
+                font_faces.append(render_face(face, path.name, ranges))
+                print(f"docs/fonts/{path.name}: {path.stat().st_size} bytes, {ranges}")
 
-    for face in FACES:
-        check_license(sources[face.license], face.family)
-        slug = face.family.replace(" ", "")
-        (OUT / f"OFL-{slug}.txt").write_bytes(sources[face.license])
+        OUT.mkdir(parents=True, exist_ok=True)
+        for stale in OUT.glob("*.woff2"):
+            stale.unlink()
+        for built in Path(build_dir).iterdir():
+            shutil.copyfile(built, OUT / built.name)
+
+    for family, text in licenses.items():
+        (OUT / f"OFL-{family.replace(' ', '')}.txt").write_bytes(text)
 
     block = render_block(preloads, font_faces)
-    page, replaced = BLOCK.subn(lambda m: f"{m[1]}{block}\n    <!-- fonts:end -->", page)
-    if replaced != 1:
-        sys.exit("docs/index.html: expected exactly one fonts:start/fonts:end block")
-    PAGE.write_text(page, encoding="utf-8")
+    PAGE.write_text(BLOCK.sub(lambda m: f"{m[1]}{block}\n    <!-- fonts:end -->", page), encoding="utf-8")
 
     # These render in a system font today because no served file claims them. Adding them to a file
     # would change how they look, so they stay out even though upstream Inter has glyphs for some.
@@ -152,7 +165,14 @@ def main() -> None:
     print("page characters added to core:", " ".join(sorted(chr(c) for c in used_latin - COMMON_PUNCTUATION)))
 
 
-def build(face: Face, source: bytes, chars: set[int], bbox: tuple[int, int, int, int] | None, path: Path) -> str:
+def build(
+    face: Face,
+    source: bytes,
+    chars: set[int],
+    required: set[int],
+    bbox: tuple[int, int, int, int] | None,
+    path: Path,
+) -> set[int]:
     # recalcBBoxes=False keeps the source's head bounding box: see Face.core_bbox.
     font = TTFont(BytesIO(source), recalcBBoxes=False, recalcTimestamp=False)
 
@@ -169,7 +189,7 @@ def build(face: Face, source: bytes, chars: set[int], bbox: tuple[int, int, int,
     subsetter.subset(font)
 
     if face.axes:
-        font = instancer.instantiateVariableFont(font, dict(face.axes))
+        font = instancer.instantiateVariableFont(font, face.axes)
         # Named instances only feed OS font menus; web fonts are selected by CSS weight. STAT looks
         # just as droppable but is not: without it Safari ignores wght and draws everything Regular.
         font["fvar"].instances = []
@@ -181,19 +201,20 @@ def build(face: Face, source: bytes, chars: set[int], bbox: tuple[int, int, int,
     font.flavor = "woff2"
     font.save(path)
 
-    return check_output(face, path, chars)
+    return check_output(face, path, chars, required)
 
 
-def check_output(face: Face, path: Path, chars: set[int]) -> str:
+def check_output(face: Face, path: Path, chars: set[int], required: set[int]) -> set[int]:
     """Re-read the file from disk, since a font tool can silently drop what was asked for."""
     font = TTFont(path)
     cmap = set(font.getBestCmap())
     problems = []
-    if cmap - chars - {MACOS_RENDERING_ANCHOR}:
-        problems.append(f"unrequested characters {sorted(cmap - chars)}")
-    missing_ascii = (chars & ASCII) - cmap
-    if missing_ascii:
-        problems.append(f"missing ASCII {sorted(missing_ascii)}")
+    unrequested = cmap - chars - {MACOS_RENDERING_ANCHOR}
+    if unrequested:
+        problems.append(f"unrequested characters {sorted(unrequested)}")
+    missing = (required | {MACOS_RENDERING_ANCHOR}) - cmap
+    if missing:
+        problems.append(f"missing characters {sorted(missing)}")
     hinting = [table for table in HINTING_TABLES if table in font]
     if hinting:
         problems.append(f"hinting tables left: {hinting}")
@@ -202,17 +223,18 @@ def check_output(face: Face, path: Path, chars: set[int]) -> str:
             tags = {record.FeatureTag for record in font[table].table.FeatureList.FeatureRecord}
             if tags - set(KEPT_FEATURES):
                 problems.append(f"{table} kept {sorted(tags - set(KEPT_FEATURES))}")
+    limited_axes = {tag: limit for tag, limit in face.axes.items() if isinstance(limit, tuple)}
     if "fvar" in font:
-        axes = {a.axisTag: (a.minValue, a.defaultValue, a.maxValue) for a in font["fvar"].axes}
-        if axes != {"wght": (400, 400, 900)}:
-            problems.append(f"unexpected axes {axes}")
+        axes = {a.axisTag: (a.minValue, a.maxValue) for a in font["fvar"].axes}
+        if axes != limited_axes:
+            problems.append(f"expected axes {limited_axes}, got {axes}")
         if "STAT" not in font:
             problems.append("variable font lost STAT, which Safari needs to apply wght")
-    elif face.axes:
+    elif limited_axes:
         problems.append("lost its fvar table")
     if problems:
         sys.exit(f"{path.name}: " + "; ".join(problems))
-    return unicode_range(cmap & chars)
+    return cmap
 
 
 def unicode_range(codepoints: set[int]) -> str:
@@ -263,7 +285,7 @@ def fetch_sources() -> dict[str, bytes]:
         if not cached.exists():
             quoted = name.replace("[", "%5B").replace("]", "%5D")
             url = f"https://raw.githubusercontent.com/google/fonts/{SOURCE_COMMIT}/{quoted}"
-            with urllib.request.urlopen(url) as response:
+            with urllib.request.urlopen(url, timeout=60) as response:
                 cached.write_bytes(response.read())
         data = cached.read_bytes()
         actual = hashlib.sha256(data).hexdigest()
