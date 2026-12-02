@@ -24,7 +24,37 @@ the same. A readiness query on an unborn branch is an operational error.
 A complete successful branch review is a checkpoint. Exact commit reviews can
 extend it through a contiguous first-parent chain, provided each repair is
 compatible with the checkpoint's review policy. Every intervening commit must
-be covered. A merge commit uses the existing first-parent review semantics.
+be covered.
+
+Status: accepted on 2026-12-01. Tracks #242; narrows the first-parent merge
+scope chosen in #165/#169 and one forced-full-review case in Plan 030.
+
+A two-parent merge commit's review covers only what the merge itself changed:
+the diff from Git's automatic merge of its parents to the commit, which holds
+conflict resolutions and edits no parent made. Coverage treats each merge on
+the first-parent chain by its second parent:
+
+- A merge of base history (the second parent is an ancestor of the resolved
+  base) is covered by an exact review of the merge commit. It needs no review
+  when the automatic merge equals the commit, because the merge changed
+  nothing.
+- A merge of other history cannot be covered by a commit review, because that
+  review omits the incoming changes. Only a branch checkpoint at or after the
+  merge covers it.
+- An octopus merge keeps first-parent review scope.
+
+A checkpoint reviewed against an older base carries over to the current base
+only when its base is an ancestor of the current base, the branch has merged
+exactly the current base tip, and the chain from the checkpoint crosses that
+merge with every intervening commit covered. Otherwise a moved base still
+invalidates the checkpoint.
+
+A clean merge's review no longer examines how the two sides combine. Changes
+that merge without textual conflict can still conflict semantically, for
+example a test fixture from one side that lacks a field the other side made
+required. CI and type checking cover that gap for now; impact closure (Plan 030,
+#160) is the intended answer.
+
 When no chain is complete, report the compatible chain with the fewest uncovered
 commits so the next action does not request already covered work.
 Rebases and rewritten history cannot reuse a disconnected checkpoint. Staged

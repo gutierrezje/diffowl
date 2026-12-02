@@ -21,6 +21,11 @@ export interface CommitComparison {
   baseCommit: string | null;
   headCommit: string;
   diff: DiffResult;
+  /**
+   * A two-parent merge is compared with the automatic merge of its parents, so its review covers
+   * only conflict resolutions and edits no parent made (#242). Other commits use the first parent.
+   */
+  scope: "first-parent" | "merge";
 }
 
 interface DiffFileBase {
@@ -66,9 +71,16 @@ export async function getCommitDiff(ref: string, cwd?: string): Promise<DiffResu
 
 export async function getCommitComparison(ref: string, cwd?: string): Promise<CommitComparison> {
   const headCommit = await resolveCommitRef(ref, cwd);
-  const baseCommit = await resolveFirstParent(headCommit, cwd);
-  const command = baseCommit
-    ? ["diff", "--stat", "--patch", baseCommit, headCommit]
+  const [baseCommit = null, ...otherParents] = await resolveParents(headCommit, cwd);
+  const secondParent = otherParents.length === 1 ? otherParents[0] : undefined;
+  const autoMerge =
+    baseCommit !== null && secondParent !== undefined
+      ? await resolveAutoMerge(baseCommit, secondParent, cwd)
+      : undefined;
+  const scope = autoMerge === undefined ? "first-parent" : "merge";
+  const from = autoMerge?.tree ?? baseCommit;
+  const command = from
+    ? ["diff", "--stat", "--patch", from, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
   const raw = await collectGitDiff(
     ["-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false", ...command],
@@ -79,7 +91,33 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
     baseCommit,
     headCommit,
     diff: parseDiff(raw.stdout, raw.diagnostics),
+    scope,
   };
+}
+
+/**
+ * The tree Git's default (ort) merge produces for two commits. Conflicted paths keep their
+ * conflict markers, so a diff against the recorded merge shows how each conflict was resolved.
+ * Writes the merge's objects to the repository's object store, like any merge.
+ */
+export async function resolveAutoMerge(
+  first: string,
+  second: string,
+  cwd?: string,
+): Promise<{ tree: string; conflicted: boolean }> {
+  // Exit 1 reports conflicts; the tree on the first line is still the merge result.
+  const result = await execa(
+    "git",
+    ["merge-tree", "--write-tree", "--no-messages", first, second],
+    cwd ? { cwd, reject: false } : { reject: false },
+  );
+  const tree = result.stdout.split("\n")[0]?.trim() ?? "";
+  if ((result.exitCode !== 0 && result.exitCode !== 1) || !/^[0-9a-f]{40,64}$/.test(tree)) {
+    throw new Error(
+      `git merge-tree --write-tree failed for ${first} and ${second}; merge commit review requires Git 2.38 or later. ${result.stderr}`.trim(),
+    );
+  }
+  return { tree, conflicted: result.exitCode === 1 };
 }
 
 export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<BranchDiffResult> {
@@ -155,14 +193,13 @@ export async function resolveCommitRef(ref: string, cwd?: string): Promise<strin
   }
 }
 
-async function resolveFirstParent(commit: string, cwd?: string): Promise<string | null> {
+async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
   const { stdout } = await execa(
     "git",
     ["rev-list", "--parents", "-n", "1", commit],
     cwd ? { cwd } : {},
   );
-  const [, firstParent] = stdout.trim().split(/\s+/);
-  return firstParent ?? null;
+  return stdout.trim().split(/\s+/).slice(1);
 }
 
 export interface StagedDiffOptions {

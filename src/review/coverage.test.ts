@@ -4,12 +4,12 @@ import { DiffOwlConfigSchema } from "../config.js";
 import { blockingContextDegradations, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 4 without focus when focus is unset", () => {
+  it("hashes version 5 without focus when focus is unset", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
     const legacy = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 4,
+          version: 5,
           depth: "default",
           include: config.include,
           exclude: config.exclude,

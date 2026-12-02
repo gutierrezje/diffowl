@@ -25,6 +25,6 @@ Diff collection, hand-rolled parsing, and post-commit hook management.
 
 ## Anti-Patterns
 
-- `parseGitDiffLine` handles quoted and unquoted paths with prefix stripping. Commit review uses a first-parent diff for merges; branch review uses the merge base through `HEAD`.
+- `parseGitDiffLine` handles quoted and unquoted paths with prefix stripping. Commit review diffs a two-parent merge against `git merge-tree --write-tree` of its parents (conflict resolutions and edits no parent made; #242), other commits against their first parent; branch review uses the merge base through `HEAD`.
 - `collectGitDiff` caps output at 2MB; truncated diffs produce a diagnostic but may miss files.
 - Hook worker spawns the CLI via `process.execPath` + `import.meta.url` resolved path. If the build is stale, the hook runs old code.

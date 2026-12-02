@@ -1,6 +1,6 @@
 import { execa } from "execa";
 import { loadConfigFromRoot, type ReviewContextDepth } from "../config.js";
-import { resolveCommitRef, resolveDefaultBranchRef } from "../git/diff.js";
+import { resolveAutoMerge, resolveCommitRef, resolveDefaultBranchRef } from "../git/diff.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
@@ -134,7 +134,12 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     }
     const evidence = await readStateSnapshot(stateDir, readReadinessEvidence);
     const reviews = evidence?.reviews ?? [];
-    const selected = selectCoverage(reviews, policy, result.target, parents);
+    const merges = await classifyMerges(options.projectRoot, ancestry, parents, base);
+    const forwardBases =
+      mergeBase === base
+        ? await findForwardBases(options.projectRoot, reviews, parents, head, base)
+        : new Set<string>();
+    const selected = selectCoverage(reviews, policy, result.target, parents, merges, forwardBases);
     result.coverage = selected.coverage;
     let reason: ReadinessReason = selected.reason;
     let coverageDiagnostic: string | null = null;
@@ -189,6 +194,9 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
       )
         continue;
       if (execution.input.targetKind === "base" && execution.input.baseCommit !== base) continue;
+      // A clean merge of the base needs no review, so an old attempt at it cannot block.
+      if (execution.input.targetKind !== "base" && merges.get(commit)?.kind === "clean-base")
+        continue;
       if (execution.outcome === "running") {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
@@ -222,6 +230,7 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     }
     for (const failure of queue.failed) {
       if (!ancestry.has(failure.commit) && failure.commit !== head) continue;
+      if (merges.get(failure.commit)?.kind === "clean-base") continue;
       if (superseded(failure.commit, failure.timestamp)) pending = true;
       else reason = "review-failed";
     }
@@ -262,11 +271,101 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
   }
 }
 
+/**
+ * How a first-parent merge on the branch is covered (#242). A merge commit's review covers only
+ * the merge's own changes, so a merge of base history needs that review (or nothing when Git's
+ * automatic merge equals the commit), while a merge of other history needs a branch review.
+ */
+type MergeCoverage =
+  | { kind: "clean-base" | "base"; mergesBaseTip: boolean }
+  | { kind: "outside-base"; cause: string };
+
+async function classifyMerges(
+  cwd: string,
+  ancestry: Map<string, readonly string[]>,
+  parents: Map<string, string | null>,
+  base: string,
+): Promise<Map<string, MergeCoverage>> {
+  const classified = await Promise.all(
+    [...parents.keys()].map(async (commit) => {
+      const [first, second, ...rest] = ancestry.get(commit) ?? [];
+      // Octopus merges keep first-parent review scope, like ordinary commits.
+      if (first === undefined || second === undefined || rest.length > 0) return undefined;
+      return [commit, await classifyMerge(cwd, commit, first, second, base)] as const;
+    }),
+  );
+  return new Map(classified.filter((entry) => entry !== undefined));
+}
+
+async function classifyMerge(
+  cwd: string,
+  commit: string,
+  first: string,
+  second: string,
+  base: string,
+): Promise<MergeCoverage> {
+  try {
+    if (!(await isAncestor(cwd, second, base))) {
+      return { kind: "outside-base", cause: "it brings in history outside the base" };
+    }
+    const [{ stdout: tree }, autoMerge] = await Promise.all([
+      execa("git", ["rev-parse", `${commit}^{tree}`], { cwd }),
+      resolveAutoMerge(first, second, cwd),
+    ]);
+    // A conflicted merge always needs review, even when its result matches one side.
+    const clean = !autoMerge.conflicted && autoMerge.tree === tree;
+    return { kind: clean ? "clean-base" : "base", mergesBaseTip: second === base };
+  } catch (error) {
+    // Shallow history or an old Git cannot classify the merge; only a branch review covers it.
+    const message = error instanceof Error ? error.message : String(error);
+    return { kind: "outside-base", cause: `it could not be classified (${message.slice(0, 200)})` };
+  }
+}
+
+/** Checkpoint bases on this branch that the current base descends from. */
+async function findForwardBases(
+  cwd: string,
+  reviews: CoverageReview[],
+  parents: Map<string, string | null>,
+  head: string,
+  base: string,
+): Promise<Set<string>> {
+  const candidates = new Set(
+    reviews
+      .filter(
+        (review) =>
+          review.targetKind === "base" &&
+          review.baseCommit !== null &&
+          review.headCommit !== null &&
+          (parents.has(review.headCommit) || review.headCommit === head),
+      )
+      .map((review) => review.baseCommit!),
+  );
+  const forward = await Promise.all(
+    [...candidates].map(async (candidate) =>
+      (await isAncestor(cwd, candidate, base)) ? candidate : undefined,
+    ),
+  );
+  return new Set(forward.filter((candidate) => candidate !== undefined));
+}
+
+async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  const result = await execa("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
+    cwd,
+    reject: false,
+  });
+  if (result.exitCode === 0) return true;
+  if (result.exitCode === 1) return false;
+  throw new Error(`git merge-base --is-ancestor failed: ${result.stderr}`.trim());
+}
+
 function selectCoverage(
   reviews: CoverageReview[],
   policy: string,
   target: NonNullable<ReadinessResult["target"]>,
   parents: Map<string, string | null>,
+  merges: Map<string, MergeCoverage>,
+  forwardBases: Set<string>,
 ) {
   let coverage: ReadinessResult["coverage"] = {
     checkpoint_review_id: null,
@@ -285,11 +384,14 @@ function selectCoverage(
   const branchReviews = valid.filter(
     (review) =>
       review.targetKind === "base" &&
-      review.baseCommit === base &&
-      review.mergeBaseCommit === mergeBase &&
       review.headCommit !== null &&
-      (parents.has(review.headCommit) || review.headCommit === head),
+      (parents.has(review.headCommit) || review.headCommit === head) &&
+      ((review.baseCommit === base && review.mergeBaseCommit === mergeBase) ||
+        // A checkpoint against an older base carries over once the branch has merged the
+        // current base; the walk below still requires coverage of every merge on the way.
+        (mergeBase === base && review.baseCommit !== null && forwardBases.has(review.baseCommit))),
   );
+  let blockingMerge: { commit: string; cause: string } | null = null;
   let reason: ReadinessReason = reviews.length === 0 ? "missing-review" : "incomplete-coverage";
   let diagnostic: string | null = null;
   const allBranchReviews = reviews.filter((review) => review.targetKind === "base");
@@ -312,8 +414,24 @@ function selectCoverage(
     const repairs: string[] = [];
     const uncovered: string[] = [];
     let cursor: string | null = head;
+    let blocked = false;
+    const checkpointMerge = merges.get(checkpoint.headCommit!);
+    // A checkpoint at the base merge itself reviewed everything that merge brought in.
+    let mergedBase =
+      checkpointMerge?.kind !== "outside-base" && checkpointMerge?.mergesBaseTip === true;
     while (cursor !== null && cursor !== checkpoint.headCommit) {
       const parent = parents.get(cursor);
+      const merge = merges.get(cursor);
+      if (merge?.kind === "outside-base") {
+        blocked = true;
+        blockingMerge ??= { commit: cursor, cause: merge.cause };
+        break;
+      }
+      if (merge?.mergesBaseTip) mergedBase = true;
+      if (merge?.kind === "clean-base") {
+        cursor = parent ?? null;
+        continue;
+      }
       const repair = valid.find(
         (review) =>
           (review.targetKind === "commit" || review.targetKind === "last-commit") &&
@@ -324,6 +442,9 @@ function selectCoverage(
       else repairs.unshift(repair.id);
       cursor = parent ?? null;
     }
+    const carried = checkpoint.baseCommit !== base || checkpoint.mergeBaseCommit !== mergeBase;
+    // A moved base carries a checkpoint only through a merge of exactly that base.
+    if (blocked || (carried && !mergedBase)) continue;
     if (
       coverage.checkpoint_review_id === null ||
       uncovered.length < coverage.uncovered_commits.length
@@ -337,6 +458,10 @@ function selectCoverage(
         cursor === checkpoint.headCommit && uncovered.length === 0 ? "ready" : "stale-coverage";
     }
     if (reason === "ready") break;
+  }
+  if (blockingMerge !== null && coverage.checkpoint_review_id === null) {
+    reason = "incomplete-coverage";
+    diagnostic = `Merge ${blockingMerge.commit} cannot extend coverage because ${blockingMerge.cause}. A merge commit review covers only the merge's own changes, so run a full branch review.`;
   }
   return { coverage, reason, valid, diagnostic };
 }
