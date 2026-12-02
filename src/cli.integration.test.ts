@@ -308,6 +308,7 @@ describe("readiness CLI", () => {
       next_action: "handoff",
       target: { base_commit: base, merge_base_commit: base, head_commit: head },
       policy_sha256: policy,
+      policy_change: null,
       worktree_clean: true,
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [], uncovered_commits: [] },
       blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
@@ -374,6 +375,29 @@ describe("readiness CLI", () => {
         expect.objectContaining({ actor: "agent", reason: "Needs product decision" }),
       ]),
     );
+    const reopened = await run(
+      "findings",
+      "reopen",
+      findingId,
+      "--reason",
+      "Decision made",
+      "--actor",
+      "agent",
+    );
+    expect(reopened.exitCode, reopened.stderr).toBe(0);
+    const refixed = await run(
+      "findings",
+      "fix",
+      findingId,
+      "--note",
+      "Applied decision",
+      "--verified-by",
+      "fixture assertion: price is 13",
+      "--actor",
+      "agent",
+    );
+    expect(refixed.exitCode, refixed.stderr).toBe(0);
+    expect(await query()).toMatchObject({ result: "ready", blockers: { deferred: 0 } });
   }, 60_000);
 
   it("emits one deterministic JSON document and distinguishes missing evidence from operational failure", async () => {
@@ -425,6 +449,46 @@ describe("readiness CLI", () => {
       exit_code: 2,
     });
     expect(await readFile(join(repo, ".diffowl", "state.db"), "utf8")).toBe("invalid database");
+  });
+
+  it("refuses to acknowledge a policy change without an interactive terminal", async () => {
+    const repo = await createRepo("diffowl-policy-accept-cli-", { localModel: false });
+    const commit = (message: string) =>
+      execa(
+        "git",
+        [
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-am",
+          message,
+        ],
+        { cwd: repo },
+      );
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await execa("git", ["add", "."], { cwd: repo });
+    await commit("base");
+    await execa("git", ["checkout", "-b", "feature"], { cwd: repo });
+    await writeFile(join(repo, ".diffowl.yml"), "min_confidence: low\n");
+    await execa("git", ["add", ".diffowl.yml"], { cwd: repo });
+    await commit("loosen policy");
+    // execa gives the child pipes, not a terminal, exactly like an agent's shell tool.
+    const accept = await execa(process.execPath, [cliPath, "policy", "accept", "--base", "main"], {
+      cwd: repo,
+      reject: false,
+      input: "accept\n",
+    });
+    expect(accept.exitCode).toBe(1);
+    expect(accept.stderr).toContain("requires an interactive terminal");
+    await expect(readdir(join(repo, ".diffowl"))).resolves.not.toContain(
+      "policy-acknowledgements.json",
+    );
   });
 });
 
@@ -1014,6 +1078,63 @@ describe("diffowl CLI", () => {
           },
         },
       });
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "sends configured focus and only the matching path-scoped rules to the reviewer",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-focus-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
+      await writeFile(
+        join(repo, ".diffowl.yml"),
+        [
+          "focus: [accessibility, security]",
+          "rules:",
+          "  - Flag hardcoded secrets.",
+          "  - paths: ['src/components/**']",
+          "    rules: ['Check keyboard access and ARIA labels.']",
+          "  - paths: ['db/**']",
+          "    rules: ['Check migration rollback safety.']",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await mkdir(join(repo, "src/components"), { recursive: true });
+      await writeFile(
+        join(repo, "src/components/button.ts"),
+        "export const label = 'Save';\n",
+        "utf8",
+      );
+      await commitAll(repo, "initial");
+      await writeFile(
+        join(repo, "src/components/button.ts"),
+        "export const label = 'Submit';\n",
+        "utf8",
+      );
+      await commitAll(repo, "change");
+      const executable = await createMockClaudeExecutable();
+      const evidence = join(dirname(executable), "request.json");
+
+      await execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "claude", "--model", "sonnet", "--format", "json"],
+        {
+          cwd: repo,
+          env: { DIFFOWL_CLAUDE_EXECUTABLE: executable, MOCK_CLAUDE_EVIDENCE: evidence },
+        },
+      );
+      const { prompt } = JSON.parse(await readFile(evidence, "utf8"));
+
+      expect(prompt).toContain("## Trusted project configuration");
+      expect(prompt.indexOf("- accessibility:")).toBeGreaterThan(-1);
+      expect(prompt.indexOf("- security:")).toBeGreaterThan(prompt.indexOf("- accessibility:"));
+      expect(prompt).toContain("- Flag hardcoded secrets.");
+      expect(prompt).toContain(
+        "- For files matching src/components/**: Check keyboard access and ARIA labels.",
+      );
+      expect(prompt).not.toContain("Check migration rollback safety.");
     },
     30_000,
   );

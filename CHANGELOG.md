@@ -7,11 +7,26 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `diffowl readiness` now compares the branch's review policy with the policy at the
+  merge base, where the branch split from its base. Policy edits made only on the base
+  branch are not flagged. A branch that changes it reports `policy-changed-on-branch` until a
+  person runs `diffowl policy accept` in a terminal. The JSON adds a `policy_change`
+  field; `schema_version` stays 1.
+- `.diffowl.yml` `focus` lists risk areas, such as `security` or `accessibility`,
+  for the reviewer to examine first without narrowing the review.
+- `rules` entries can be scoped to path globs and are sent only when a reviewed
+  file matches. `diffowl eval --focus` measures a focus against a baseline.
+
 ### Fixed
 
 - The Claude Code backend now authenticates in Claude Code cloud sessions, which
   previously failed with `Not logged in` because the adapter dropped the session's
   authentication variables.
+- Reviews now read Git's own patch output when `diff.external`, `GIT_EXTERNAL_DIFF`, or
+  `color.ui=always` is set. Before, DiffOwl found no changed files: branch and staged reviews
+  reported nothing to review, and commit reviews dropped every finding.
 - Writes to `.diffowl/state.db` take the write lock when their transaction begins. Before, two
   processes sharing the database, such as hook reviews in linked worktrees, could fail with
   `database is locked` after a finished review instead of waiting for the other writer.

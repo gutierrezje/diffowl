@@ -50,18 +50,26 @@ export async function readReviewCheckout(
   return { head, status };
 }
 
+export type ReviewPolicyInput = ReturnType<typeof reviewPolicyInput>;
+
+/** The effective review policy. Anything that changes review scope or judgment belongs here. */
+export function reviewPolicyInput(config: DiffOwlConfig, depth: ReviewContextDepth) {
+  return {
+    version: REVIEW_POLICY_VERSION,
+    depth,
+    include: config.include,
+    exclude: config.exclude,
+    rules: config.rules,
+    minConfidence: config.min_confidence,
+    skipDocOnly: config.skip_doc_only,
+    focus: config.focus,
+  };
+}
+
 export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDepth): string {
+  const { focus, ...input } = reviewPolicyInput(config, depth);
+  // Hash focus only when set, so checkpoints recorded before review focus existed stay valid.
   return createHash("sha256")
-    .update(
-      JSON.stringify({
-        version: REVIEW_POLICY_VERSION,
-        depth,
-        include: config.include,
-        exclude: config.exclude,
-        rules: config.rules,
-        minConfidence: config.min_confidence,
-        skipDocOnly: config.skip_doc_only,
-      }),
-    )
+    .update(JSON.stringify(focus.length > 0 ? { ...input, focus } : input))
     .digest("hex");
 }

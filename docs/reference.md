@@ -4,19 +4,20 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 
 ## Commands
 
-| Command              | Purpose                                                   |
-| -------------------- | --------------------------------------------------------- |
-| `diffowl init`       | Configure DiffOwl in the current repository               |
-| `diffowl review`     | Run a review. The default command when none is given      |
-| `diffowl readiness`  | Check branch review coverage and findings without changes |
-| `diffowl findings`   | Inspect and update durable findings                       |
-| `diffowl backend`    | View or change the local review backend                   |
-| `diffowl model`      | View or change the model for the selected backend         |
-| `diffowl reasoning`  | View or change reasoning for the selected model           |
-| `diffowl cursor`     | Sign in to the Cursor SDK and list its models             |
-| `diffowl hook`       | Manage the post-commit hook                               |
-| `diffowl agent-hook` | Manage agent client session hooks                         |
-| `diffowl server`     | Manage the local OpenCode server                          |
+| Command                 | Purpose                                                               |
+| ----------------------- | --------------------------------------------------------------------- |
+| `diffowl init`          | Configure DiffOwl in the current repository                           |
+| `diffowl review`        | Run a review. The default command when none is given                  |
+| `diffowl readiness`     | Check branch review coverage and findings without changes             |
+| `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
+| `diffowl findings`      | Inspect and update durable findings                                   |
+| `diffowl backend`       | View or change the local review backend                               |
+| `diffowl model`         | View or change the model for the selected backend                     |
+| `diffowl reasoning`     | View or change reasoning for the selected model                       |
+| `diffowl cursor`        | Sign in to the Cursor SDK and list its models                         |
+| `diffowl hook`          | Manage the post-commit hook                                           |
+| `diffowl agent-hook`    | Manage agent client session hooks                                     |
+| `diffowl server`        | Manage the local OpenCode server                                      |
 
 ## Review scopes
 
@@ -79,12 +80,14 @@ When a review reports a `dismissed` or `deferred` finding again, the finding kee
 
 ### Disposition commands
 
-| Command                                                           | Result      |
-| ----------------------------------------------------------------- | ----------- |
-| `diffowl findings fix <id> --note <text> --verified-by <command>` | `fixed`     |
-| `diffowl findings dismiss <id> --reason <text>`                   | `dismissed` |
-| `diffowl findings defer <id> --reason <text>`                     | `deferred`  |
-| `diffowl findings reopen <id> --reason <text>`                    | `open`      |
+| Command                                                           | Accepts             | Result      |
+| ----------------------------------------------------------------- | ------------------- | ----------- |
+| `diffowl findings fix <id> --note <text> --verified-by <command>` | `open`, `regressed` | `fixed`     |
+| `diffowl findings dismiss <id> --reason <text>`                   | `open`, `regressed` | `dismissed` |
+| `diffowl findings defer <id> --reason <text>`                     | `open`, `regressed` | `deferred`  |
+| `diffowl findings reopen <id> --reason <text>`                    | `fixed`, `deferred` | `open`      |
+
+A deferred finding blocks readiness until you reopen it and then fix or dismiss it.
 
 `--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
 
@@ -99,6 +102,8 @@ When a review reports a `dismissed` or `deferred` finding again, the finding kee
 | `2`       | Git, configuration, database, or runtime state cannot be read |
 
 Dirty files and unhandled actionable findings block readiness. A later review does not resolve earlier findings. Reviews from versions without coverage evidence cannot prove readiness, so run a new full branch review. An older database needs a command that writes state before readiness can read it. Actionable output without a durable finding identity blocks readiness, because it cannot receive a disposition.
+
+If the branch's `.diffowl.yml` produces a different review policy than it did at the merge base (where the branch split from its base), an otherwise ready branch reports `policy-changed-on-branch` until a person runs `diffowl policy accept` in a terminal. The command shows what changed and asks for confirmation; it refuses when stdin or stdout is not a terminal. Any further policy edit needs a new acknowledgement. The readiness diagnostic prints the exact command, including `--base` and, when used, `--depth`.
 
 The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
 
@@ -144,10 +149,23 @@ exclude:
   - "**/*.lock"
   - "**/dist/**"
 
+focus:
+  - security
+  - performance
+
 rules:
   - "Flag hardcoded secrets."
   - "Check authorization at every write boundary."
+  - paths: ["src/components/**"]
+    rules:
+      - "Check keyboard access and ARIA labels."
 ```
+
+`focus` lists risk areas for the reviewer to examine first and in more depth, in priority order: `correctness`, `compatibility`, `error-handling`, `concurrency`, `security`, `performance`, `data-loss`, `tests`, `ui`, or `accessibility`. Each name adds short built-in guidance to the prompt. Focus adds emphasis without narrowing the review, so findings outside the listed areas are still reported.
+
+A `rules` entry is either a string that applies to every review or a `paths`/`rules` pair. Path-scoped rules are sent to the reviewer only when a reviewed changed file matches one of the globs.
+
+Focus and rules are part of the review policy. Changing either one requires a new full branch review before `diffowl readiness` reports ready, and a change made on a branch also needs `diffowl policy accept` (see [Readiness](#readiness)). Agents need no extra flags: `diffowl review` and `diffowl readiness` both read the policy from `.diffowl.yml`.
 
 ## Local preferences
 

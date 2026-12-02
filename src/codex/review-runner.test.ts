@@ -32,6 +32,7 @@ const config: EffectiveReviewConfig = {
   include: ["**/*"],
   exclude: [],
   rules: [],
+  focus: [],
   skip_doc_only: false,
   verbose: false,
 };
@@ -156,9 +157,15 @@ describe("executeCodexReview", () => {
   });
 
   it("accepts completion when in-flight usage crosses the cancellation grace", async () => {
+    // The mock sends usage, then completion, 300ms after the previous event. Two gaps exceed the
+    // 500ms idle window, so completion arrives only because usage extended the window. The
+    // margins are hundreds of milliseconds because loaded Windows runners delayed the previous
+    // 20ms and 40ms gaps past the default 50ms window.
     const controller = new AbortController();
     const outcome = await executeCodexReview({
       ...makeInput("completion-after-cancel-usage"),
+      timeoutMs: 10_000,
+      abortReconciliation: { idleMs: 500, maxMs: 5_000 },
       signal: controller.signal,
       onProgress: (event) => {
         if (event.type === "output") controller.abort();
