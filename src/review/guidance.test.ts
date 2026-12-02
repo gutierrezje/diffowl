@@ -111,6 +111,17 @@ describe("getReviewBackendFailureGuidance", () => {
     expect(guidance).not.toContain("private");
   });
 
+  it("names the remedy when Codex rejects an oversized review input", () => {
+    const guidance = getReviewBackendFailureGuidance("codex", {
+      message: "Review input has 1,108,922 characters; Codex accepts at most 1,048,576.",
+      kind: "input-too-large",
+    }).join("\n");
+
+    expect(guidance).toContain("too large for Codex");
+    expect(guidance).toContain("smaller commits");
+    expect(guidance).not.toContain("Run `codex` directly");
+  });
+
   it("explains a structured Codex usage limit error", () => {
     const guidance = getReviewBackendFailureGuidance("codex", {
       message: "Turn failed",

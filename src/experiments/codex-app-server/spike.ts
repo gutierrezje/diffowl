@@ -82,6 +82,7 @@ export type SpikeFailureKind =
   | "rpc-error"
   | "policy-violation"
   | "turn-failed"
+  | "input-too-large"
   | "validation-exhausted"
   | "cancelled"
   | "timeout"
@@ -438,6 +439,8 @@ function safeCodexMessage(kind: CodexReviewErrorKind): string {
       return "Codex App Server policy was not enforced.";
     case "turn-failed":
       return "Codex turn failed.";
+    case "input-too-large":
+      return "Codex rejected an oversized review input.";
     case "timeout":
       return "Codex review timed out.";
     case "repository-mutated":

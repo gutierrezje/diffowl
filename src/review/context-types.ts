@@ -93,6 +93,8 @@ export interface ReferenceMatch {
 
 export interface RenderReviewContextOptions {
   depth?: ReviewContextDepth;
+  /** Character budget for the rendered context; defaults to a margin below Codex's input limit. */
+  maxChars?: number;
 }
 
 export interface RenderedReviewContext {

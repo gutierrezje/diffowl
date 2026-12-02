@@ -250,11 +250,16 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
     if (message.kind === "response") request.resolve(message.result);
     else
       request.reject(
-        new AppServerPeerError("rpc-error", "App Server request failed.", {
-          id: message.id,
-          method: request.method,
-          rpcError: message.error,
-        }),
+        // Name the provider's code and message; `data` can carry account details.
+        new AppServerPeerError(
+          "rpc-error",
+          `App Server ${request.method} request failed (RPC ${message.error.code}): ${message.error.message}`,
+          {
+            id: message.id,
+            method: request.method,
+            rpcError: message.error,
+          },
+        ),
       );
   };
   const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {

@@ -339,6 +339,17 @@ describe("executeCodexReview", () => {
     },
   );
 
+  it("reports an oversized review input with the provider's limit", async () => {
+    await expect(executeCodexReview(makeInput("turn-start-input-too-large"))).rejects.toMatchObject(
+      {
+        kind: "input-too-large",
+        actualChars: 1_108_922,
+        maxChars: 1_048_576,
+        message: "Review input has 1,108,922 characters; Codex accepts at most 1,048,576.",
+      },
+    );
+  });
+
   it("preserves validated failed-turn details", async () => {
     await expect(executeCodexReview(makeInput("turn-failed"))).rejects.toMatchObject({
       kind: "turn-failed",

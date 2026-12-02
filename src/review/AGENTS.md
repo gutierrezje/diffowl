@@ -24,6 +24,7 @@ Builds the review context from diffs, AST, and cross-references, then renders an
 
 - Context respects `include`/`exclude` globs and skips lockfiles.
 - Changed file excerpts are capped at 12K chars and related files at 6K. Default depth retains the complete collected diff; shallow depth caps it at 12K. Git collection truncation still blocks complete coverage.
+- The rendered context has a 1,000,000-char budget, below Codex App Server's 1,048,576-char turn input limit. Over budget, the renderer omits related test files, then full-file copies, then AST symbol excerpts (largest first) and records each as an accepted degradation. It never shortens the diff or reference inventory.
 - The import index stores content-addressed module bindings under `.diffowl/impact`. It retains all discovered locations for up to eight selected terms, enriching at most eight distinct locations per term with source excerpts. The prompt lists each file/line once with all matching terms and indexed bindings.
 - Reports written to `.diffowl/reviews/review-{ISO}-{uuid8}.md` (no `latest.md` copy).
 - Report timestamps: `ISOString().replace(/[:.]/g, "-")`.

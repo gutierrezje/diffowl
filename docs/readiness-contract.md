@@ -46,8 +46,9 @@ must be distinguished from collection failures and truncated review inputs.
 Input policy version 2 permits intentional limits on supplemental excerpts:
 related files, rendered file copies, and AST symbols (including shallow-depth
 symbol selection). Their truncation/omission counts remain in the captured
-context manifest. A shortened full-file copy that is not rendered is not missing
-review input. The complete changed diff is required; truncated changed hunks,
+context manifest. This includes excerpts omitted to fit the rendered-context
+budget that keeps a review within provider input limits. A shortened full-file
+copy that is not rendered is not missing review input. The complete changed diff is required; truncated changed hunks,
 unavailable changed files, parser/index collection failures, and other unaccepted
 degradations still prevent complete coverage. This interpretation changes the
 policy hash; older reviews are not upgraded.

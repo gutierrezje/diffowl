@@ -5,6 +5,7 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import { getCommitDiff } from "../git/diff.js";
 import { renderReviewContextDocument, type ReviewContext } from "./context.js";
+import { blockingContextDegradations } from "./coverage.js";
 
 const tempDirs: string[] = [];
 
@@ -33,6 +34,119 @@ describe("renderReviewContextDocument diff budget", () => {
     expect(rendered.text).toContain(diff.raw.slice(diff.raw.indexOf("diff --git")).trimEnd());
   });
 });
+
+describe("renderReviewContextDocument input budget", () => {
+  it("omits the largest related test file first and keeps the rest of the context", () => {
+    const context = budgetContext();
+    const complete = renderReviewContextDocument(context).text;
+
+    const rendered = renderReviewContextDocument(context, { maxChars: complete.length - 1_000 });
+
+    expect(rendered.text.length).toBeLessThanOrEqual(complete.length - 1_000);
+    expect(rendered.text).not.toContain("BIG_RELATED");
+    expect(rendered.text).toContain("_Related file omitted to fit the review input budget._");
+    for (const kept of ["SMALL_RELATED", "FILE_COPY", "SYMBOL_BODY", "DIFF_TAIL", "REF_SNIPPET"]) {
+      expect(rendered.text).toContain(kept);
+    }
+    expect(rendered.degradations).toEqual([{ code: "related-file-truncated", count: 1 }]);
+  });
+
+  it("never drops the diff or reference inventory, only accepted supplemental excerpts", () => {
+    const context = budgetContext();
+
+    const rendered = renderReviewContextDocument(context, { maxChars: 1 });
+
+    expect(rendered.text).toContain(context.diff.raw);
+    expect(rendered.text).toContain("REF_SNIPPET");
+    for (const omitted of ["BIG_RELATED", "SMALL_RELATED", "FILE_COPY", "SYMBOL_BODY"]) {
+      expect(rendered.text).not.toContain(omitted);
+    }
+    expect(rendered.degradations).toEqual(
+      expect.arrayContaining([
+        { code: "related-file-truncated", count: 1 },
+        { code: "render-file-truncated", count: 1 },
+        { code: "render-ast-symbol-omitted", count: 1 },
+      ]),
+    );
+    expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
+  });
+
+  it("fits a default-depth context under the strictest provider input limit", () => {
+    const context = budgetContext();
+    context.relatedFiles.push({
+      path: "src/huge.test.ts",
+      reason: "test",
+      content: "HUGE_RELATED".padEnd(1_100_000, "h"),
+      truncated: false,
+    });
+
+    const rendered = renderReviewContextDocument(context);
+
+    expect(rendered.text).not.toContain("HUGE_RELATED");
+    expect(rendered.text).toContain("BIG_RELATED");
+    expect(rendered.text.length).toBeLessThan(1_048_576);
+  });
+});
+
+function budgetContext(): ReviewContext {
+  const raw = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+${"d".repeat(2_000)}DIFF_TAIL`;
+  return {
+    target: { kind: "commit", ref: "HEAD" },
+    depth: "default",
+    diff: {
+      files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 1 }],
+      raw,
+      summary: "src/a.ts | 2 +-",
+    },
+    changedFiles: [
+      {
+        file: { path: "src/a.ts", status: "modified", additions: 1, deletions: 1 },
+        imports: [],
+        symbols: [],
+        changedLines: [1],
+        astSymbols: [
+          {
+            name: "a",
+            kind: "function",
+            startLine: 1,
+            endLine: 1,
+            text: "SYMBOL_BODY".padEnd(1_000, "s"),
+            truncated: false,
+          },
+        ],
+        content: {
+          status: "loaded",
+          text: "FILE_COPY".padEnd(3_000, "f"),
+          truncated: false,
+          render: "full",
+        },
+      },
+    ],
+    skippedFiles: [],
+    relatedFiles: [
+      {
+        path: "src/small.test.ts",
+        reason: "test",
+        content: "SMALL_RELATED".padEnd(500, "r"),
+        truncated: false,
+      },
+      {
+        path: "src/big.test.ts",
+        reason: "test",
+        content: "BIG_RELATED".padEnd(4_000, "r"),
+        truncated: false,
+      },
+    ],
+    references: [
+      {
+        term: "a",
+        matches: [{ path: "src/b.ts", line: 1, text: "named a", snippet: "REF_SNIPPET" }],
+      },
+    ],
+    diagnostics: [],
+    degradations: [],
+  };
+}
 
 it("renders each reference location once with all terms, bindings, and excerpts", () => {
   const snippet = "1: import main, { extra } from './shared.js';";

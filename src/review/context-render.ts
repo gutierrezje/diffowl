@@ -4,12 +4,33 @@ import type {
   RenderedReviewContext,
   RenderReviewContextOptions,
   ReviewContext,
+  ReviewContextDegradationCode,
 } from "./context-types.js";
 
 const MAX_AST_SYMBOL_CHARS = 8_000;
 const MAX_QUICK_DIFF_CHARS = 12_000;
 const MAX_QUICK_SYMBOL_CHARS = 4_000;
 const MAX_QUICK_FILE_CHARS = 4_000;
+// Codex App Server rejects turn input above 1,048,576 characters. The remainder is a best-effort
+// margin for the prompt frame and project rules, which are not capped; an input still over the
+// provider limit fails with a typed input-size error. Every backend gets the same budget so a
+// given input renders identically regardless of provider.
+const MAX_RENDERED_CONTEXT_CHARS = 1_000_000;
+
+/** Supplemental excerpts the input policy permits omitting, in omission order. */
+const OMISSION_ORDER = [
+  "related-file-truncated",
+  "render-file-truncated",
+  "render-ast-symbol-omitted",
+] as const satisfies readonly ReviewContextDegradationCode[];
+
+interface SupplementalExcerpt {
+  text: string;
+  omission: string;
+  code: (typeof OMISSION_ORDER)[number];
+}
+
+type PlacedExcerpt = SupplementalExcerpt & { line: number };
 
 export function renderReviewContext(
   context: ReviewContext,
@@ -25,7 +46,12 @@ export function renderReviewContextDocument(
   const depth = options.depth ?? context.depth;
   const shallow = depth === "shallow";
   const lines: string[] = [];
+  const excerpts: PlacedExcerpt[] = [];
   const degradations: RenderedReviewContext["degradations"] = [];
+  const pushExcerpt = (excerpt: SupplementalExcerpt): void => {
+    excerpts.push({ ...excerpt, line: lines.length });
+    lines.push(excerpt.text);
+  };
 
   lines.push("## Local Review Context");
   lines.push("");
@@ -99,10 +125,12 @@ export function renderReviewContextDocument(
         if (renderedSymbol.truncated) {
           degradations.push({ code: "render-ast-symbol-truncated", count: 1 });
         }
-        lines.push(fence(renderedSymbol.text, languageForPath(fileContext.file.path)));
-        if (symbol.truncated) {
-          lines.push("_Symbol content truncated._");
-        }
+        const symbolText = fence(renderedSymbol.text, languageForPath(fileContext.file.path));
+        pushExcerpt({
+          text: symbol.truncated ? `${symbolText}\n_Symbol content truncated._` : symbolText,
+          omission: "_Symbol excerpt omitted to fit the review input budget._",
+          code: "render-ast-symbol-omitted",
+        });
         lines.push("");
       }
     }
@@ -118,10 +146,14 @@ export function renderReviewContextDocument(
           if (renderedFile.truncated) {
             degradations.push({ code: "render-file-truncated", count: 1 });
           }
-          lines.push(fence(renderedFile.text, languageForPath(fileContext.file.path)));
-          if (fileContext.content.truncated) {
-            lines.push("_File content truncated._");
-          }
+          const fileText = fence(renderedFile.text, languageForPath(fileContext.file.path));
+          pushExcerpt({
+            text: fileContext.content.truncated
+              ? `${fileText}\n_File content truncated._`
+              : fileText,
+            omission: "_File content omitted to fit the review input budget._",
+            code: "render-file-truncated",
+          });
           break;
         }
         case "diff-only":
@@ -142,10 +174,12 @@ export function renderReviewContextDocument(
     for (const related of context.relatedFiles) {
       lines.push(`#### ${related.path}`);
       lines.push(`Reason: ${related.reason}`);
-      lines.push(fence(related.content, languageForPath(related.path)));
-      if (related.truncated) {
-        lines.push("_File content truncated._");
-      }
+      const relatedText = fence(related.content, languageForPath(related.path));
+      pushExcerpt({
+        text: related.truncated ? `${relatedText}\n_File content truncated._` : relatedText,
+        omission: "_Related file omitted to fit the review input budget._",
+        code: "related-file-truncated",
+      });
       lines.push("");
     }
   }
@@ -195,7 +229,36 @@ export function renderReviewContextDocument(
     lines.push("");
   }
 
+  fitSupplementalExcerpts(lines, excerpts, options.maxChars ?? MAX_RENDERED_CONTEXT_CHARS).forEach(
+    (code) => degradations.push({ code, count: 1 }),
+  );
   return { text: lines.join("\n").trim(), degradations };
+}
+
+/**
+ * Omits supplemental excerpts in `OMISSION_ORDER`, largest first, until the context fits.
+ * The diff and reference inventory are never shortened, so they alone may still exceed it.
+ */
+function fitSupplementalExcerpts(
+  lines: string[],
+  excerpts: readonly PlacedExcerpt[],
+  maxChars: number,
+): ReviewContextDegradationCode[] {
+  let length = lines.join("\n").length;
+  const omitted: ReviewContextDegradationCode[] = [];
+  const omissionOrder = [...excerpts].sort(
+    (a, b) =>
+      OMISSION_ORDER.indexOf(a.code) - OMISSION_ORDER.indexOf(b.code) ||
+      b.text.length - a.text.length,
+  );
+  for (const excerpt of omissionOrder) {
+    if (length <= maxChars) break;
+    if (excerpt.text.length <= excerpt.omission.length) continue;
+    length -= excerpt.text.length - excerpt.omission.length;
+    lines[excerpt.line] = excerpt.omission;
+    omitted.push(excerpt.code);
+  }
+  return omitted;
 }
 
 function filterDiffRaw(rawDiff: string, includedPaths: Set<string>): string {

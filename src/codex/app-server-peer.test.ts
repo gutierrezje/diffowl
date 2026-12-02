@@ -132,10 +132,12 @@ describe("startAppServerPeer", () => {
 
     const failed = peer.request("bad", { value: 1 });
     const good = peer.request("good", { value: 2 });
+    // The provider's code and message identify the failure; `data` may carry account details.
     await expect(failed).rejects.toMatchObject({
       kind: "rpc-error",
       id: 1,
       rpcError: { code: 42, message: "bad request", data: { field: "x" } },
+      message: "App Server bad request failed (RPC 42): bad request",
     });
     await expect(good).resolves.toEqual({ request: "good" });
     await expect(peer.close()).resolves.toMatchObject({ kind: "eof", code: 0 });
