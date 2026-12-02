@@ -1,3 +1,7 @@
+import { ReviewInputTooLargeError } from "../review/errors.js";
+import type { AppServerRpcError } from "./app-server-peer.js";
+import { isFiniteNumber, isRecord } from "./types.js";
+
 export type CodexReviewErrorKind =
   | "protocol"
   | "authentication"
@@ -29,4 +33,17 @@ export class CodexTimeoutError extends CodexReviewError {
 
 export function codexProtocolError(context: string): CodexReviewError {
   return new CodexReviewError("protocol", `Invalid Codex App Server payload: ${context}.`);
+}
+
+// App Server rejects oversized input before any provider work, with the limit in `data`. The
+// review pipeline checks the same limit first; this catches a provider whose limit changed.
+export function inputTooLargeError(
+  rpcError: AppServerRpcError | undefined,
+): ReviewInputTooLargeError | undefined {
+  const data = rpcError?.data;
+  if (!isRecord(data) || data["input_error_code"] !== "input_too_large") return undefined;
+  const actual = data["actual_chars"];
+  const max = data["max_chars"];
+  if (!isFiniteNumber(actual) || !isFiniteNumber(max)) return undefined;
+  return new ReviewInputTooLargeError(actual, max);
 }

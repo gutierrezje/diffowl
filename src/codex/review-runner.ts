@@ -28,6 +28,7 @@ import {
   CodexReviewError,
   CodexTimeoutError,
   codexProtocolError as protocolError,
+  inputTooLargeError,
 } from "./errors.js";
 import {
   resolveCodexModelCapabilities,
@@ -918,10 +919,22 @@ async function startTurn(
   const params =
     reasoningVariant === undefined ? baseParams : { ...baseParams, effort: reasoningVariant };
   events.push("sent:turn/start");
-  const turn = asRecord(
-    await requestWithin(peer, "turn/start", params, deadline, "turn/start", input.signal),
-    "turn/start",
-  );
+  let response: CodexJsonValue | undefined;
+  try {
+    response = await requestWithin(
+      peer,
+      "turn/start",
+      params,
+      deadline,
+      "turn/start",
+      input.signal,
+    );
+  } catch (error) {
+    const tooLarge =
+      error instanceof AppServerPeerError ? inputTooLargeError(error.rpcError) : undefined;
+    throw tooLarge ?? error;
+  }
+  const turn = asRecord(response, "turn/start");
   events.push("received:turn/start");
   const turnValue = asRecord(turn["turn"], "turn/start.turn");
   if (requiredString(turnValue, "status", "turn/start.turn.status") !== "inProgress") {
