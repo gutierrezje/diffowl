@@ -27,6 +27,9 @@ increments that may include backward-compatible features and fixes.
 - Reviews now read Git's own patch output when `diff.external`, `GIT_EXTERNAL_DIFF`, or
   `color.ui=always` is set. Before, DiffOwl found no changed files: branch and staged reviews
   reported nothing to review, and commit reviews dropped every finding.
+- Writes to `.diffowl/state.db` take the write lock when their transaction begins. Before, two
+  processes sharing the database, such as hook reviews in linked worktrees, could fail with
+  `database is locked` after a finished review instead of waiting for the other writer.
 
 ## [0.5.4] - 2026-10-19
 

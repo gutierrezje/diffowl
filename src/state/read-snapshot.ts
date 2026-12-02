@@ -39,7 +39,7 @@ export async function readStateSnapshot<T>(
     const state = await openStateDatabaseForRead(scratch);
     let result: T;
     try {
-      result = state.db.transaction(() => read(state.db))();
+      result = state.db.transaction(() => read(state.db), { begin: "deferred" })();
     } finally {
       closeStateDatabase(state, { checkpoint: false });
     }

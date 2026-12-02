@@ -25,8 +25,19 @@ export interface SqliteDatabase {
   exec(sql: string): void;
   prepare(sql: string): SqliteStatement;
   pragma(sql: string, options?: { simple?: boolean }): SqliteRow[] | SqliteValue | undefined;
-  transaction<TResult>(fn: () => TResult): () => TResult;
+  transaction<TResult>(fn: () => TResult, options?: TransactionOptions): () => TResult;
   close(): void;
+}
+
+export interface TransactionOptions {
+  /**
+   * How an outermost transaction begins; nested calls always use savepoints. `immediate`, the
+   * default, takes the write lock up front. A deferred transaction that reads before it writes
+   * fails with SQLITE_BUSY_SNAPSHOT if another connection commits in between, and busy_timeout
+   * does not apply to that error. Only read-only connections need `deferred`, because they
+   * cannot take the write lock.
+   */
+  begin?: "immediate" | "deferred";
 }
 
 let sqliteModule: Promise<SqliteModule> | undefined;
@@ -99,14 +110,15 @@ class NodeSqliteDatabase implements SqliteDatabase {
     return Object.values(first)[0];
   }
 
-  transaction<TResult>(fn: () => TResult): () => TResult {
+  transaction<TResult>(fn: () => TResult, options: TransactionOptions = {}): () => TResult {
+    const begin = options.begin === "deferred" ? "BEGIN" : "BEGIN IMMEDIATE";
     return () => {
       const depth = this.#transactionDepth;
       const savepoint = `diffowl_tx_${depth}`;
       this.#transactionDepth++;
 
       try {
-        this.exec(depth === 0 ? "BEGIN" : `SAVEPOINT ${savepoint}`);
+        this.exec(depth === 0 ? begin : `SAVEPOINT ${savepoint}`);
         const result = fn();
         this.exec(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ${savepoint}`);
         return result;

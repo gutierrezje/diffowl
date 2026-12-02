@@ -647,6 +647,73 @@ describe("runInTransaction", () => {
       closeStateDatabase(state);
     }
   });
+
+  it("takes the write lock at the start so a concurrent commit cannot invalidate its reads", async () => {
+    // Linked worktrees share one state.db, so two processes can finish reviews together. With a
+    // deferred BEGIN in WAL mode, a transaction that reads first and writes later fails with
+    // SQLITE_BUSY_SNAPSHOT if another connection commits in between, and busy_timeout cannot help.
+    // node:sqlite is synchronous, so B cannot wait for A here: a short timeout makes B's blocked
+    // write fail fast instead.
+    const dir = await createTempDir();
+    const a = await openStateDatabase(dir);
+    const b = await openStateDatabase(dir, { busyTimeoutMs: 50 });
+    const insertVersion = (state: typeof a, version: number) =>
+      state.db
+        .prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+        .run(version, new Date().toISOString());
+
+    try {
+      let concurrentWriteError: unknown;
+      runInTransaction(a.db, () => {
+        a.db.prepare("SELECT COUNT(*) FROM schema_migrations").get();
+        try {
+          insertVersion(b, 201);
+        } catch (error) {
+          concurrentWriteError = error;
+        }
+        insertVersion(a, 200);
+      });
+
+      expect(concurrentWriteError).toBeInstanceOf(Error);
+      expect(String(concurrentWriteError)).toMatch(/database is locked/i);
+      insertVersion(b, 201);
+      const versions = b.db
+        .prepare("SELECT version FROM schema_migrations WHERE version >= 200 ORDER BY version")
+        .all();
+      expect(versions).toEqual([{ version: 200 }, { version: 201 }]);
+    } finally {
+      closeStateDatabase(b);
+      closeStateDatabase(a);
+    }
+  });
+
+  it("keeps nested transactions on savepoints inside the outer write transaction", async () => {
+    const dir = await createTempDir();
+    const state = await openStateDatabase(dir);
+    const insertVersion = (version: number) =>
+      state.db
+        .prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+        .run(version, new Date().toISOString());
+
+    try {
+      runInTransaction(state.db, () => {
+        insertVersion(300);
+        expect(() =>
+          runInTransaction(state.db, () => {
+            insertVersion(301);
+            throw new Error("inner rollback probe");
+          }),
+        ).toThrow("inner rollback probe");
+      });
+
+      const versions = state.db
+        .prepare("SELECT version FROM schema_migrations WHERE version >= 300 ORDER BY version")
+        .all();
+      expect(versions).toEqual([{ version: 300 }]);
+    } finally {
+      closeStateDatabase(state);
+    }
+  });
 });
 
 describe("openStateDatabase busy timeout option", () => {
