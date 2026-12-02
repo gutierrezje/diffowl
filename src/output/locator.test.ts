@@ -6,7 +6,7 @@ import {
   resolveFindingIdFromCandidates,
   resolveLatestOrdinalFindingId,
 } from "./locator.js";
-import type { FindingObservationRecord, FindingRecord } from "../state/types.js";
+import type { FindingRecord } from "../state/types.js";
 
 const findingA: FindingRecord = {
   id: "fnd_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -62,44 +62,19 @@ describe("resolveFindingIdFromCandidates", () => {
 });
 
 describe("resolveLatestOrdinalFindingId", () => {
-  const observations: FindingObservationRecord[] = [
-    {
-      id: 1,
-      reviewId: "rev_test",
-      findingId: findingA.id,
-      file: "src/a.ts",
-      line: 1,
-      severity: "warning",
-      confidence: "high",
-      title: "First",
-      body: "Body",
-      evidence: null,
-      symbolKey: null,
-      ordinal: 1,
-      classification: "new",
-    },
-    {
-      id: 2,
-      reviewId: "rev_test",
-      findingId: findingB.id,
-      file: "src/b.ts",
-      line: 2,
-      severity: "info",
-      confidence: "medium",
-      title: "Second",
-      body: "Body",
-      evidence: null,
-      symbolKey: null,
-      ordinal: 2,
-      classification: "new",
-    },
-  ];
+  // The report prints tracked findings first, then findings that quoted no code.
+  const reported = [findingA.id, findingB.id];
 
-  it("resolves findings by latest review ordinal", () => {
-    expect(resolveLatestOrdinalFindingId(2, observations)).toBe(findingB.id);
+  it("maps the report's Finding N to the Nth tracked finding", () => {
+    expect(resolveLatestOrdinalFindingId(2, reported, 1)).toBe(findingB.id);
   });
 
-  it("throws when the ordinal is missing", () => {
-    expect(() => resolveLatestOrdinalFindingId(9, observations)).toThrow(LocatorNotFoundError);
+  it("rejects a number that the report gave to an untracked finding", () => {
+    expect(() => resolveLatestOrdinalFindingId(3, reported, 1)).toThrow("no durable identity");
+  });
+
+  it("rejects a number past the report's issues", () => {
+    expect(() => resolveLatestOrdinalFindingId(4, reported, 1)).toThrow(LocatorNotFoundError);
+    expect(() => resolveLatestOrdinalFindingId(4, reported, 1)).not.toThrow("no durable identity");
   });
 });

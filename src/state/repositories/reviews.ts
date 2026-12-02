@@ -123,17 +123,25 @@ export function getReviewById(db: SqliteDatabase, id: string): ReviewRecord | un
   return mapReviewRow(ReviewRowSchema.parse(rawRow));
 }
 
-export function getLatestReview(db: SqliteDatabase): ReviewRecord | undefined {
+/**
+ * Newest committed review of `headCommit`. Linked worktrees share the database, so
+ * scoping by commit keeps another checkout's review from becoming "latest" here.
+ */
+export function getLatestReviewOfCommit(
+  db: SqliteDatabase,
+  headCommit: string,
+): ReviewRecord | undefined {
   const rawRow = db
     .prepare(`
       SELECT ${reviewColumns}
       FROM reviews AS review
       INNER JOIN review_operations AS operation ON operation.id = review.operation_id
       LEFT JOIN review_executions AS execution ON execution.id = review.source_execution_id
+      WHERE operation.head_commit = ?
       ORDER BY review.created_at DESC, review.id DESC
       LIMIT 1
     `)
-    .get();
+    .get(headCommit);
   if (rawRow === undefined) return undefined;
   return mapReviewRow(ReviewRowSchema.parse(rawRow));
 }

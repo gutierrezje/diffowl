@@ -66,6 +66,14 @@ DiffOwl identifies a finding by its file and the code that the review quotes as 
 
 Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
 
+`latest:N` names the finding shown as "Finding N" under Issues Found in the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews from linked worktrees, do not change it. It fails with a message when:
+
+- no review exists for `HEAD`, for example after a new commit or for a staged review;
+- the number belongs to a finding that quoted no code and has no durable ID;
+- the number falls outside Issues Found, such as a finding in the `--verbose` Suppressed section.
+
+In those cases, use the `fnd_` ID printed beside the finding.
+
 ### States
 
 | State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness |

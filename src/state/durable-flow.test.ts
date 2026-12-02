@@ -93,14 +93,24 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      dismissFindingByLocator(state.db, repeatedId, {
-        actor: "user",
-        reason: "Accepted for dogfood.",
-      });
-      deferFindingByLocator(state.db, deferredId, {
-        actor: "user",
-        reason: "Follow-up later.",
-      });
+      dismissFindingByLocator(
+        state.db,
+        repeatedId,
+        {
+          actor: "user",
+          reason: "Accepted for dogfood.",
+        },
+        { head: null },
+      );
+      deferFindingByLocator(
+        state.db,
+        deferredId,
+        {
+          actor: "user",
+          reason: "Follow-up later.",
+        },
+        { head: null },
+      );
     } finally {
       closeStateDatabase(state);
     }
@@ -147,11 +157,16 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      fixFindingByLocator(state.db, findingId, {
-        actor: "agent",
-        note: "Added await wrapper.",
-        verifiedBy: ["git diff --check"],
-      });
+      fixFindingByLocator(
+        state.db,
+        findingId,
+        {
+          actor: "agent",
+          note: "Added await wrapper.",
+          verifiedBy: ["git diff --check"],
+        },
+        { head: null },
+      );
     } finally {
       closeStateDatabase(state);
     }
@@ -202,15 +217,25 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      dismissFindingByLocator(state.db, repeatedId, {
-        actor: "user",
-        reason: "False positive.",
-      });
-      fixFindingByLocator(state.db, regressionId, {
-        actor: "agent",
-        note: "Handled.",
-        verifiedBy: ["git diff --check"],
-      });
+      dismissFindingByLocator(
+        state.db,
+        repeatedId,
+        {
+          actor: "user",
+          reason: "False positive.",
+        },
+        { head: null },
+      );
+      fixFindingByLocator(
+        state.db,
+        regressionId,
+        {
+          actor: "agent",
+          note: "Handled.",
+          verifiedBy: ["git diff --check"],
+        },
+        { head: null },
+      );
     } finally {
       closeStateDatabase(state);
     }
@@ -267,10 +292,15 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      dismissFindingByLocator(state.db, findingId, {
-        actor: "agent",
-        reason: "Dogfood dismissal.",
-      });
+      dismissFindingByLocator(
+        state.db,
+        findingId,
+        {
+          actor: "agent",
+          reason: "Dogfood dismissal.",
+        },
+        { head: null },
+      );
     } finally {
       closeStateDatabase(state);
     }
@@ -293,10 +323,15 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      dismissFindingByLocator(state.db, findingId, {
-        actor: "user",
-        reason: "Noise.",
-      });
+      dismissFindingByLocator(
+        state.db,
+        findingId,
+        {
+          actor: "user",
+          reason: "Noise.",
+        },
+        { head: null },
+      );
     } finally {
       closeStateDatabase(state);
     }

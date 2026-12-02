@@ -18,9 +18,10 @@ import {
 } from "./repositories/findings.js";
 import {
   getLatestObservationForFinding,
-  listObservationsForReview,
+  listReportedFindingIds,
 } from "./repositories/observations.js";
-import { getLatestReview } from "./repositories/reviews.js";
+import { getUntrackedActionableCount } from "./repositories/coverage.js";
+import { getLatestReviewOfCommit } from "./repositories/reviews.js";
 import { isActionableStatus } from "./reconcile.js";
 import type {
   FindingActor,
@@ -81,22 +82,41 @@ export function getFindingDetail(db: SqliteDatabase, findingId: string): Finding
   return toFindingDetail(db, finding);
 }
 
-export function resolveFindingLocator(db: SqliteDatabase, locator: string): string {
+/** The checkout a `latest:N` locator is read from. */
+export interface LocatorScope {
+  /** Commit at HEAD where the command runs; null when HEAD has no commit. */
+  head: string | null;
+}
+
+export function resolveFindingLocator(
+  db: SqliteDatabase,
+  locator: string,
+  scope: LocatorScope,
+): string {
   const latestOrdinal = parseLatestOrdinalLocator(locator);
   if (latestOrdinal !== null) {
-    const latestReview = getLatestReview(db);
-    if (!latestReview) {
-      throw new LocatorNotFoundError("No reviews found for latest locator resolution.");
+    const review = scope.head === null ? undefined : getLatestReviewOfCommit(db, scope.head);
+    if (!review) {
+      throw new LocatorNotFoundError(
+        "No review of this checkout's HEAD commit. latest:N reads the newest report for HEAD; use the fnd_ ID printed beside the finding.",
+      );
     }
-    const observations = listObservationsForReview(db, latestReview.id);
-    return resolveLatestOrdinalFindingId(latestOrdinal, observations);
+    return resolveLatestOrdinalFindingId(
+      latestOrdinal,
+      listReportedFindingIds(db, review.id),
+      getUntrackedActionableCount(db, review.id) ?? 0,
+    );
   }
 
   return resolveFindingIdFromCandidates(locator, listAllFindings(db));
 }
 
-export function requireFindingDetail(db: SqliteDatabase, locator: string): FindingDetail {
-  const findingId = resolveFindingLocator(db, locator);
+export function requireFindingDetail(
+  db: SqliteDatabase,
+  locator: string,
+  scope: LocatorScope,
+): FindingDetail {
+  const findingId = resolveFindingLocator(db, locator, scope);
   const detail = getFindingDetail(db, findingId);
   if (!detail) {
     throw new LocatorNotFoundError(`Finding ${findingId} was not found.`);
@@ -107,10 +127,11 @@ export function requireFindingDetail(db: SqliteDatabase, locator: string): Findi
 export function mutateFinding(
   db: SqliteDatabase,
   locator: string,
+  scope: LocatorScope,
   mutation: (findingId: string) => FindingRecord,
 ): FindingDetail {
   return runInTransaction(db, () => {
-    const findingId = resolveFindingLocator(db, locator);
+    const findingId = resolveFindingLocator(db, locator, scope);
     const updated = mutation(findingId);
     const detail = getFindingDetail(db, updated.id);
     if (!detail) {
@@ -124,32 +145,36 @@ export function dismissFindingByLocator(
   db: SqliteDatabase,
   locator: string,
   input: { actor: FindingActor; reason: string },
+  scope: LocatorScope,
 ): FindingDetail {
-  return mutateFinding(db, locator, (findingId) => dismissFinding(db, findingId, input));
+  return mutateFinding(db, locator, scope, (findingId) => dismissFinding(db, findingId, input));
 }
 
 export function deferFindingByLocator(
   db: SqliteDatabase,
   locator: string,
   input: { actor: FindingActor; reason: string },
+  scope: LocatorScope,
 ): FindingDetail {
-  return mutateFinding(db, locator, (findingId) => deferFinding(db, findingId, input));
+  return mutateFinding(db, locator, scope, (findingId) => deferFinding(db, findingId, input));
 }
 
 export function fixFindingByLocator(
   db: SqliteDatabase,
   locator: string,
   input: FixFindingInput,
+  scope: LocatorScope,
 ): FindingDetail {
-  return mutateFinding(db, locator, (findingId) => fixFinding(db, findingId, input));
+  return mutateFinding(db, locator, scope, (findingId) => fixFinding(db, findingId, input));
 }
 
 export function reopenFindingByLocator(
   db: SqliteDatabase,
   locator: string,
   input: { actor: FindingActor; reason: string },
+  scope: LocatorScope,
 ): FindingDetail {
-  return mutateFinding(db, locator, (findingId) => reopenFinding(db, findingId, input));
+  return mutateFinding(db, locator, scope, (findingId) => reopenFinding(db, findingId, input));
 }
 
 export function isUnresolvedFinding(status: FindingRecord["status"]): boolean {
