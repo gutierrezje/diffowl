@@ -1,5 +1,7 @@
 import { execa } from "execa";
-import { basename, extname } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
 
 export interface DiffResult {
@@ -46,6 +48,7 @@ type DiffFileDraft = DiffFileBase & {
 interface GitDiffSpawnOptions {
   maxBuffer: number;
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
   timeout?: number;
   detached?: boolean;
 }
@@ -73,43 +76,45 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
   const headCommit = await resolveCommitRef(ref, cwd);
   const [baseCommit = null, ...otherParents] = await resolveParents(headCommit, cwd);
   const secondParent = otherParents.length === 1 ? otherParents[0] : undefined;
-  const autoMerge =
-    baseCommit !== null && secondParent !== undefined
-      ? await resolveAutoMerge(baseCommit, secondParent, cwd)
-      : undefined;
-  const scope = autoMerge === undefined ? "first-parent" : "merge";
-  const from = autoMerge?.tree ?? baseCommit;
-  const command = from
-    ? ["diff", "--stat", "--patch", from, headCommit]
+  const prefix = ["-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false"];
+  if (baseCommit !== null && secondParent !== undefined) {
+    const raw = await withScratchObjectStore(cwd, async (env) => {
+      const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
+      return collectGitDiff([...prefix, "diff", "--stat", "--patch", tree, headCommit], cwd, {
+        env,
+      });
+    });
+    return { baseCommit, headCommit, diff: parseDiff(raw.stdout, raw.diagnostics), scope: "merge" };
+  }
+  const command = baseCommit
+    ? ["diff", "--stat", "--patch", baseCommit, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
-  const raw = await collectGitDiff(
-    ["-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false", ...command],
-    cwd,
-  );
+  const raw = await collectGitDiff([...prefix, ...command], cwd);
 
   return {
     baseCommit,
     headCommit,
     diff: parseDiff(raw.stdout, raw.diagnostics),
-    scope,
+    scope: "first-parent",
   };
 }
 
 /**
  * The tree Git's default (ort) merge produces for two commits. Conflicted paths keep their
  * conflict markers, so a diff against the recorded merge shows how each conflict was resolved.
- * Writes the merge's objects to the repository's object store, like any merge.
+ * Run it inside `withScratchObjectStore`, which receives the objects the merge writes.
  */
 export async function resolveAutoMerge(
   first: string,
   second: string,
-  cwd?: string,
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv,
 ): Promise<{ tree: string; conflicted: boolean }> {
   // Exit 1 reports conflicts; the tree on the first line is still the merge result.
   const result = await execa(
     "git",
     ["merge-tree", "--write-tree", "--no-messages", first, second],
-    cwd ? { cwd, reject: false } : { reject: false },
+    cwd ? { cwd, env, reject: false } : { env, reject: false },
   );
   const tree = result.stdout.split("\n")[0]?.trim() ?? "";
   if ((result.exitCode !== 0 && result.exitCode !== 1) || !/^[0-9a-f]{40,64}$/.test(tree)) {
@@ -118,6 +123,32 @@ export async function resolveAutoMerge(
     );
   }
   return { tree, conflicted: result.exitCode === 1 };
+}
+
+/**
+ * Runs `use` with Git writing new objects to a temporary store that reads the repository's
+ * objects as an alternate, so synthesizing a merge never changes the repository.
+ */
+export async function withScratchObjectStore<T>(
+  cwd: string | undefined,
+  use: (env: NodeJS.ProcessEnv) => Promise<T>,
+): Promise<T> {
+  const { stdout: objects } = await execa(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+    cwd ? { cwd } : {},
+  );
+  const scratch = await mkdtemp(join(tmpdir(), "diffowl-merge-objects-"));
+  try {
+    return await use({
+      GIT_OBJECT_DIRECTORY: scratch,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: [objects, process.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"]]
+        .filter((path) => path !== undefined && path !== "")
+        .join(delimiter),
+    });
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<BranchDiffResult> {
@@ -232,7 +263,7 @@ export async function getStagedDiff(
       "--patch",
     ],
     cwd,
-    options.timeoutMs,
+    options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
   );
   return parseDiff(raw.stdout, raw.diagnostics);
 }
@@ -240,11 +271,15 @@ export async function getStagedDiff(
 async function collectGitDiff(
   args: string[],
   cwd?: string,
-  timeoutMs?: number,
+  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<{ stdout: string; diagnostics: string[] }> {
+  const { timeoutMs, env } = options;
   const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
+  }
+  if (env !== undefined) {
+    spawnOptions.env = env;
   }
   if (timeoutMs !== undefined) {
     const timedOptions = timedSpawnOptions(timeoutMs);

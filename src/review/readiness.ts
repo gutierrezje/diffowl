@@ -1,6 +1,11 @@
 import { execa } from "execa";
 import { loadConfigFromRoot, type ReviewContextDepth } from "../config.js";
-import { resolveAutoMerge, resolveCommitRef, resolveDefaultBranchRef } from "../git/diff.js";
+import {
+  resolveAutoMerge,
+  resolveCommitRef,
+  resolveDefaultBranchRef,
+  withScratchObjectStore,
+} from "../git/diff.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
@@ -286,19 +291,29 @@ async function classifyMerges(
   parents: Map<string, string | null>,
   base: string,
 ): Promise<Map<string, MergeCoverage>> {
-  const classified = await Promise.all(
-    [...parents.keys()].map(async (commit) => {
-      const [first, second, ...rest] = ancestry.get(commit) ?? [];
-      // Octopus merges keep first-parent review scope, like ordinary commits.
-      if (first === undefined || second === undefined || rest.length > 0) return undefined;
-      return [commit, await classifyMerge(cwd, commit, first, second, base)] as const;
-    }),
+  const candidates = [...parents.keys()].flatMap((commit) => {
+    const [first, second, ...rest] = ancestry.get(commit) ?? [];
+    // Octopus merges keep first-parent review scope, like ordinary commits.
+    return first === undefined || second === undefined || rest.length > 0
+      ? []
+      : [{ commit, first, second }];
+  });
+  if (candidates.length === 0) return new Map();
+  // Readiness is read-only, so synthesized merges go to a scratch object store.
+  const classified = await withScratchObjectStore(cwd, (env) =>
+    Promise.all(
+      candidates.map(
+        async ({ commit, first, second }) =>
+          [commit, await classifyMerge(cwd, env, commit, first, second, base)] as const,
+      ),
+    ),
   );
-  return new Map(classified.filter((entry) => entry !== undefined));
+  return new Map(classified);
 }
 
 async function classifyMerge(
   cwd: string,
+  env: NodeJS.ProcessEnv,
   commit: string,
   first: string,
   second: string,
@@ -310,7 +325,7 @@ async function classifyMerge(
     }
     const [{ stdout: tree }, autoMerge] = await Promise.all([
       execa("git", ["rev-parse", `${commit}^{tree}`], { cwd }),
-      resolveAutoMerge(first, second, cwd),
+      resolveAutoMerge(first, second, cwd, env),
     ]);
     // A conflicted merge always needs review, even when its result matches one side.
     const clean = !autoMerge.conflicted && autoMerge.tree === tree;

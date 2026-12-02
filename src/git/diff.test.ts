@@ -251,6 +251,23 @@ describe("parseDiff", () => {
     expect(result.raw).not.toContain("main-only.ts");
   });
 
+  it("leaves the repository's object store unchanged when comparing a merge", async () => {
+    const root = await createMergeRepo("diffowl-merge-objects-");
+    await execa("git", ["switch", "main"], { cwd: root });
+    await commitFile(root, "shared.txt", "main\n", "main edits shared");
+    await execa("git", ["switch", "feature"], { cwd: root });
+    await commitFile(root, "shared.txt", "feature\n", "feature edits shared");
+    await expect(execa("git", ["merge", "main"], { cwd: root })).rejects.toThrow();
+    await commitFile(root, "shared.txt", "resolved\n", "resolve merge");
+    const objects = async () => (await execa("git", ["count-objects", "-v"], { cwd: root })).stdout;
+    const before = await objects();
+
+    const result = await getCommitDiff("HEAD", root);
+
+    expect(result.raw).toContain("+resolved");
+    expect(await objects()).toBe(before);
+  });
+
   it("reviews an edit that no parent made in a merge commit", async () => {
     const root = await createMergeRepo("diffowl-evil-merge-diff-");
     await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: root });

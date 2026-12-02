@@ -464,11 +464,14 @@ describe("review readiness", () => {
       await git("add", "price.ts");
       await git("commit", "--no-edit");
       head = await git("rev-parse", "HEAD");
+      const objectsBefore = await git("count-objects", "-v");
       expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
         reason: "stale-coverage",
         next_action: "review-uncovered-change",
         coverage: { uncovered_commits: [head] },
       });
+      // The query is read-only, including the merge it synthesizes to classify the commit.
+      expect(await git("count-objects", "-v")).toBe(objectsBefore);
 
       await pipelineReview([], { kind: "commit", ref: head });
 
