@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -266,6 +266,25 @@ describe("parseDiff", () => {
 
     expect(result.raw).toContain("+resolved");
     expect(await objects()).toBe(before);
+  });
+
+  it("compares a merge in a repository with a custom object directory", async () => {
+    const root = await createMergeRepo("diffowl-merge-custom-objects-");
+    await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: root });
+    await commitFile(root, "feature-only.ts", "export const feature = false;\n", "merge main");
+    const custom = join(root, "custom-objects");
+    await rename(join(root, ".git", "objects"), custom);
+    await mkdir(join(root, ".git", "objects"));
+    const previous = process.env["GIT_OBJECT_DIRECTORY"];
+    process.env["GIT_OBJECT_DIRECTORY"] = custom;
+    try {
+      const result = await getCommitDiff("HEAD", root);
+
+      expect(result.files.map((file) => file.path)).toEqual(["feature-only.ts"]);
+    } finally {
+      if (previous === undefined) delete process.env["GIT_OBJECT_DIRECTORY"];
+      else process.env["GIT_OBJECT_DIRECTORY"] = previous;
+    }
   });
 
   it("reviews an edit that no parent made in a merge commit", async () => {
