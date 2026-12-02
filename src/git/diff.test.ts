@@ -572,6 +572,59 @@ async function commitFile(
   await execa("git", ["commit", "-m", message], { cwd: root });
 }
 
+describe("diff collection under user diff settings", () => {
+  // Repo-local config, because the test environment pins the global config. An external driver
+  // replaces Git's patch output, and forced color prefixes headers with ANSI escapes even when
+  // stdout is a pipe. Either one used to leave `parseDiff` with zero changed files.
+  const settings = [
+    ["diff.external", "echo EXTERNAL"],
+    ["color.ui", "always"],
+  ] as const;
+  const targets = [
+    {
+      name: "a commit with a parent",
+      collect: async (root: string) => {
+        await commitFile(root, "file.txt", "two\n", "change");
+        return getCommitDiff("HEAD", root);
+      },
+    },
+    { name: "a root commit", collect: (root: string) => getCommitDiff("HEAD", root) },
+    {
+      name: "a branch",
+      collect: async (root: string) => {
+        await execa("git", ["switch", "-c", "feature"], { cwd: root });
+        await commitFile(root, "file.txt", "two\n", "change");
+        return (await getBranchDiff("main", root)).diff;
+      },
+    },
+    {
+      name: "staged changes",
+      collect: async (root: string) => {
+        await writeFile(join(root, "file.txt"), "two\n", "utf-8");
+        await execa("git", ["add", "file.txt"], { cwd: root });
+        return getStagedDiff(root);
+      },
+    },
+  ];
+
+  for (const [key, value] of settings) {
+    for (const target of targets) {
+      it(`parses ${target.name} with ${key}=${value}`, async () => {
+        const root = await createGitRepo("diffowl-diff-settings-");
+        await commitFile(root, "file.txt", "one\n", "initial");
+        await execa("git", ["config", key, value], { cwd: root });
+
+        const result = await target.collect(root);
+
+        expect(result.files.map((file) => file.path)).toEqual(["file.txt"]);
+        expect(result.raw).toContain("diff --git a/file.txt b/file.txt");
+        expect(result.raw).not.toContain("EXTERNAL");
+        expect(result.raw).not.toContain("\u001b[");
+      });
+    }
+  }
+});
+
 describe("getStagedDiff timeout", () => {
   it("abandons a staged diff whose textconv driver stalls", async (ctx) => {
     // The bound is enforced by killing git's process tree, and on Windows that kill does not
