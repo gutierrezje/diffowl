@@ -43,15 +43,21 @@ evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
 persisted attempts do not establish coverage. Intentional policy exclusions
 must be distinguished from collection failures and truncated review inputs.
 
-Input policy version 2 permits intentional limits on supplemental excerpts:
-related files, rendered file copies, and AST symbols (including shallow-depth
-symbol selection). Their truncation/omission counts remain in the captured
-context manifest. This includes excerpts omitted to fit the rendered-context
-budget that keeps a review within provider input limits. A shortened full-file
-copy that is not rendered is not missing review input. The complete changed diff is required; truncated changed hunks,
-unavailable changed files, parser/index collection failures, and other unaccepted
-degradations still prevent complete coverage. This interpretation changes the
-policy hash; older reviews are not upgraded.
+Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
+(including shallow-depth symbol selection), and import-reference source
+excerpts. Their truncation/omission counts remain in the captured context
+manifest. A review's input must fit the 1,048,576-character provider input
+limit, the Codex App Server's measured limit and the strictest known. The
+supplemental excerpts fill whatever the prompt frame and the required content
+leave, and are omitted in that order, largest first, when they do not fit. The
+required content is the complete changed diff and every reference location. If
+the required content alone exceeds the limit, the review fails before any
+provider call with an input-too-large error and establishes no coverage. A
+shortened full-file copy that is not rendered is not missing review input.
+Truncated changed hunks, unavailable changed files, parser/index collection
+failures, and other unaccepted degradations still prevent complete coverage.
+Each interpretation change changes the policy hash; older reviews are not
+upgraded.
 
 A successful newer compatible attempt can replace a failed attempt at the same
 input. An unresolved newer failure must not be hidden behind an older successful

@@ -6,7 +6,7 @@ const RpcFailureSchema = z.object({
   rpcError: z.object({ message: z.string() }),
 });
 const CodexErrorKindSchema = z.object({ codexErrorInfo: z.string() });
-const CodexReviewKindSchema = z.object({ kind: z.string() });
+const ReviewErrorKindSchema = z.object({ kind: z.string() });
 const ClaudeModelRejectionPattern =
   /\b(?:unsupported model|unknown model|invalid model|(?:the )?(?:requested )?model(?:\s+(?:"[\w./:+-]+"|'[\w./:+-]+'|`[\w./:+-]+`|[\w./:+-]+))?\s+(?:(?:is|was)\s+)?(?:unknown|unsupported|invalid|not found|rejected|not supported))\b/;
 
@@ -14,6 +14,12 @@ export function getReviewBackendFailureGuidance<Failure>(
   backend: ReviewBackend,
   error: Failure,
 ): string[] {
+  if (ReviewErrorKindSchema.safeParse(error).data?.kind === "input-too-large") {
+    return [
+      "The changed diff is too large to review in one request, even after omitting supplemental context.",
+      "Review a smaller change: split it into smaller commits or a narrower range. `--depth shallow` truncates the diff and does not establish readiness coverage.",
+    ];
+  }
   const message = searchableErrorText(error);
   if (backend === "opencode") return getOpenCodeFailureGuidance(message);
 
@@ -67,12 +73,6 @@ export function getReviewBackendFailureGuidance<Failure>(
     }
     return [
       "Cursor SDK review failed. Check `diffowl cursor status` and the error above, then retry.",
-    ];
-  }
-  if (CodexReviewKindSchema.safeParse(error).data?.kind === "input-too-large") {
-    return [
-      "The review input is too large for Codex, even after omitting supplemental context.",
-      "Review a smaller change (split it into smaller commits or a narrower range), or rerun with `--backend <backend>` for a provider that accepts larger inputs. `--depth shallow` truncates the diff and does not establish readiness coverage.",
     ];
   }
   const errorKind = CodexErrorKindSchema.safeParse(error).data?.codexErrorInfo;

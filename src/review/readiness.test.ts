@@ -697,8 +697,10 @@ describe("review readiness", () => {
       { length: 80_000 },
       (_, index) => `line ${index} ${"x".repeat(32)}`,
     );
-    await writeFile(join(root, "README.md"), `${changedLines.join("\n")}\n`);
-    await git("add", "README.md");
+    // Git truncates the lockfile, which sorts after README.md; the rendered input stays small.
+    await writeFile(join(root, "README.md"), "reviewable change\n");
+    await writeFile(join(root, "package-lock.json"), `${changedLines.join("\n")}\n`);
+    await git("add", "README.md", "package-lock.json");
     await git("commit", "-m", "large changed diff");
     head = await git("rev-parse", "HEAD");
     const pipeline = await pipelineReview();

@@ -36,7 +36,7 @@ describe("renderReviewContextDocument diff budget", () => {
 });
 
 describe("renderReviewContextDocument input budget", () => {
-  it("omits the largest related test file first and keeps the rest of the context", () => {
+  it("omits related test files before larger excerpts of other kinds", () => {
     const context = budgetContext();
     const complete = renderReviewContextDocument(context).text;
 
@@ -51,40 +51,40 @@ describe("renderReviewContextDocument input budget", () => {
     expect(rendered.degradations).toEqual([{ code: "related-file-truncated", count: 1 }]);
   });
 
-  it("never drops the diff or reference inventory, only accepted supplemental excerpts", () => {
+  it("never drops the diff or reference locations, only accepted supplemental excerpts", () => {
     const context = budgetContext();
 
     const rendered = renderReviewContextDocument(context, { maxChars: 1 });
 
     expect(rendered.text).toContain(context.diff.raw);
-    expect(rendered.text).toContain("REF_SNIPPET");
-    for (const omitted of ["BIG_RELATED", "SMALL_RELATED", "FILE_COPY", "SYMBOL_BODY"]) {
+    expect(rendered.text).toContain("- src/b.ts:1: named a (Terms: a)");
+    for (const omitted of [
+      "BIG_RELATED",
+      "SMALL_RELATED",
+      "FILE_COPY",
+      "SYMBOL_BODY",
+      "REF_SNIPPET",
+    ]) {
       expect(rendered.text).not.toContain(omitted);
     }
+    expect(rendered.text).toContain("_Reference excerpt omitted to fit the review input budget._");
     expect(rendered.degradations).toEqual(
       expect.arrayContaining([
         { code: "related-file-truncated", count: 1 },
         { code: "render-file-truncated", count: 1 },
         { code: "render-ast-symbol-omitted", count: 1 },
+        { code: "render-reference-excerpt-omitted", count: 1 },
       ]),
     );
     expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
   });
 
-  it("fits a default-depth context under the strictest provider input limit", () => {
-    const context = budgetContext();
-    context.relatedFiles.push({
-      path: "src/huge.test.ts",
-      reason: "test",
-      content: "HUGE_RELATED".padEnd(1_100_000, "h"),
-      truncated: false,
-    });
+  it("omits nothing without a budget", () => {
+    const rendered = renderReviewContextDocument(budgetContext());
 
-    const rendered = renderReviewContextDocument(context);
-
-    expect(rendered.text).not.toContain("HUGE_RELATED");
+    expect(rendered.degradations).toEqual([]);
     expect(rendered.text).toContain("BIG_RELATED");
-    expect(rendered.text.length).toBeLessThan(1_048_576);
+    expect(rendered.text).toContain("REF_SNIPPET");
   });
 });
 
@@ -140,7 +140,14 @@ function budgetContext(): ReviewContext {
     references: [
       {
         term: "a",
-        matches: [{ path: "src/b.ts", line: 1, text: "named a", snippet: "REF_SNIPPET" }],
+        matches: [
+          {
+            path: "src/b.ts",
+            line: 1,
+            text: "named a",
+            snippet: "REF_SNIPPET".padEnd(5_000, "x"),
+          },
+        ],
       },
     ],
     diagnostics: [],

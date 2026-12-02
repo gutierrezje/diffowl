@@ -345,7 +345,9 @@ describe("executeCodexReview", () => {
         kind: "input-too-large",
         actualChars: 1_108_922,
         maxChars: 1_048_576,
-        message: "Review input has 1,108,922 characters; Codex accepts at most 1,048,576.",
+        message: expect.stringMatching(
+          /^Review input has 1,108,922 characters; the limit is 1,048,576\./,
+        ),
       },
     );
   });

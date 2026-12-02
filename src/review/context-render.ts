@@ -11,17 +11,15 @@ const MAX_AST_SYMBOL_CHARS = 8_000;
 const MAX_QUICK_DIFF_CHARS = 12_000;
 const MAX_QUICK_SYMBOL_CHARS = 4_000;
 const MAX_QUICK_FILE_CHARS = 4_000;
-// Codex App Server rejects turn input above 1,048,576 characters. The remainder is a best-effort
-// margin for the prompt frame and project rules, which are not capped; an input still over the
-// provider limit fails with a typed input-size error. Every backend gets the same budget so a
-// given input renders identically regardless of provider.
-const MAX_RENDERED_CONTEXT_CHARS = 1_000_000;
-
-/** Supplemental excerpts the input policy permits omitting, in omission order. */
+/**
+ * Supplemental excerpts the input policy permits omitting, in omission order. Reference excerpts
+ * go last: they show callers the diff cannot, while the other excerpts expand changed files.
+ */
 const OMISSION_ORDER = [
   "related-file-truncated",
   "render-file-truncated",
   "render-ast-symbol-omitted",
+  "render-reference-excerpt-omitted",
 ] as const satisfies readonly ReviewContextDegradationCode[];
 
 interface SupplementalExcerpt {
@@ -223,21 +221,27 @@ export function renderReviewContextDocument(
         `- ${location.path}:${location.line}: ${[...location.texts].join("; ")} (Terms: ${[...location.terms].join(", ")})`,
       );
       for (const snippet of location.snippets) {
-        lines.push(fence(snippet, languageForPath(location.path)));
+        pushExcerpt({
+          text: fence(snippet, languageForPath(location.path)),
+          omission: "_Reference excerpt omitted to fit the review input budget._",
+          code: "render-reference-excerpt-omitted",
+        });
       }
     }
     lines.push("");
   }
 
-  fitSupplementalExcerpts(lines, excerpts, options.maxChars ?? MAX_RENDERED_CONTEXT_CHARS).forEach(
-    (code) => degradations.push({ code, count: 1 }),
-  );
+  if (options.maxChars !== undefined) {
+    for (const code of fitSupplementalExcerpts(lines, excerpts, options.maxChars)) {
+      degradations.push({ code, count: 1 });
+    }
+  }
   return { text: lines.join("\n").trim(), degradations };
 }
 
 /**
  * Omits supplemental excerpts in `OMISSION_ORDER`, largest first, until the context fits.
- * The diff and reference inventory are never shortened, so they alone may still exceed it.
+ * The diff and reference locations are never shortened, so they alone may still exceed it.
  */
 function fitSupplementalExcerpts(
   lines: string[],
