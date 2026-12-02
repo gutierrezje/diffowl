@@ -67,6 +67,8 @@ export interface LoadedReviewSnapshot {
   targetCommit: string | null;
   diff: DiffResult;
   source: ReviewContextSource;
+  /** Facts about the comparison the reviewer needs; never a coverage degradation. */
+  notes?: string[];
 }
 
 export async function buildReviewContext(
@@ -80,6 +82,9 @@ export async function buildReviewContext(
     depth,
   );
 }
+
+const MERGE_SCOPE_NOTE =
+  "Merge commit: the diff compares the automatic merge of its parents with the commit, so it shows only conflict resolutions and edits no parent made. Removed lines in conflicted files can include conflict markers.";
 
 export async function loadReviewSnapshot(
   root: string,
@@ -96,20 +101,12 @@ export async function loadReviewSnapshot(
         diff: await getStagedDiff(root),
         source: createGitContextSource(root, { kind: "staged" }),
       };
-    case "commit": {
-      const comparison = await getCommitComparison(target.ref, root);
-      return {
-        root,
-        target,
-        baseCommit: comparison.baseCommit,
-        mergeBaseCommit: null,
-        targetCommit: comparison.headCommit,
-        diff: comparison.diff,
-        source: createGitContextSource(root, { kind: "commit", sha: comparison.headCommit }),
-      };
-    }
+    case "commit":
     case "last-commit": {
-      const comparison = await getCommitComparison("HEAD", root);
+      const comparison = await getCommitComparison(
+        target.kind === "commit" ? target.ref : "HEAD",
+        root,
+      );
       return {
         root,
         target,
@@ -118,6 +115,7 @@ export async function loadReviewSnapshot(
         targetCommit: comparison.headCommit,
         diff: comparison.diff,
         source: createGitContextSource(root, { kind: "commit", sha: comparison.headCommit }),
+        notes: comparison.scope === "merge" ? [MERGE_SCOPE_NOTE] : [],
       };
     }
     case "base": {
@@ -136,7 +134,13 @@ export async function loadReviewSnapshot(
 }
 
 export async function buildReviewContextFromDiff(
-  snapshot: { root: string; target: ReviewTarget; diff: DiffResult; source?: ReviewContextSource },
+  snapshot: {
+    root: string;
+    target: ReviewTarget;
+    diff: DiffResult;
+    source?: ReviewContextSource;
+    notes?: string[];
+  },
   config: DiffOwlConfig,
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
@@ -151,7 +155,7 @@ export async function buildReviewContextFromDiff(
     ),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
-  const diagnostics: string[] = [...(diffResult.diagnostics ?? [])];
+  const diagnostics: string[] = [...(snapshot.notes ?? []), ...(diffResult.diagnostics ?? [])];
   const degradations: ReviewContextDegradation[] = [];
   if ((diffResult.diagnostics?.length ?? 0) > 0) {
     degradations.push({

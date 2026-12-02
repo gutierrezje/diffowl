@@ -25,11 +25,11 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | ------------------------------- | ----------------------------------------------------- |
 | `diffowl`                       | The last commit against its first parent              |
 | `diffowl review --staged`       | Staged changes against `HEAD`                         |
-| `diffowl review --commit <ref>` | One commit against its first parent                   |
+| `diffowl review --commit <ref>` | One commit against its first parent; see merges below |
 | `diffowl review --base`         | The merge base with the default branch through `HEAD` |
 | `diffowl review --base <ref>`   | The merge base with `<ref>` through `HEAD`            |
 
-Commit review compares a commit with its first parent. For a merge commit, the diff is the set of changes that the merge brought into its first-parent branch. That diff is not the pull-request diff.
+Commit review compares a commit with its first parent. A two-parent merge commit is compared with Git's automatic merge of its parents instead, so the review covers only conflict resolutions and edits no parent made, not the changes the merge brought in. A clean merge has nothing to review. That diff is not the pull-request diff, and it does not check whether the merged sides work together; run your tests and type checks for that.
 
 Branch review matches the committed diff of a pull request. Commit review and branch review do not include staged or unstaged changes.
 

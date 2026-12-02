@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import {
   getBranchDiff,
+  getCommitComparison,
   getCommitDiff,
   getStagedDiff,
   parseDiff,
@@ -220,23 +221,99 @@ describe("parseDiff", () => {
     expect(result.raw).not.toContain("+three");
   });
 
-  it("reviews a merge commit against its first parent", async () => {
-    const root = await createGitRepo("diffowl-merge-commit-diff-");
-    await commitFile(root, "shared.txt", "initial\n", "initial");
-    await execa("git", ["switch", "-c", "feature"], { cwd: root });
-    await commitFile(root, "feature-only.ts", "export const feature = true;\n", "feature");
-    await execa("git", ["switch", "main"], { cwd: root });
-    await commitFile(root, "main-only.ts", "export const fromMain = true;\n", "main change");
-    await execa("git", ["switch", "feature"], { cwd: root });
+  // #165/#169 chose first-parent scope; #242 narrows a merge to what the merge itself changed.
+  it("finds nothing to review in a clean merge commit", async () => {
+    const root = await createMergeRepo("diffowl-clean-merge-diff-");
     await execa("git", ["merge", "--no-ff", "main", "-m", "merge main"], { cwd: root });
+
+    const comparison = await getCommitComparison("HEAD", root);
+
+    expect(comparison.baseCommit).toBe(await revParse(root, "HEAD^1"));
+    expect(comparison.diff.files).toEqual([]);
+    expect(comparison.diff.raw).not.toContain("main-only.ts");
+    expect(comparison.diff.diagnostics ?? []).toEqual([]);
+    expect(comparison.scope).toBe("merge");
+  });
+
+  it("reviews only the conflict resolution of a merge commit", async () => {
+    const root = await createMergeRepo("diffowl-conflict-merge-diff-");
+    await execa("git", ["switch", "main"], { cwd: root });
+    await commitFile(root, "shared.txt", "main\n", "main edits shared");
+    await execa("git", ["switch", "feature"], { cwd: root });
+    await commitFile(root, "shared.txt", "feature\n", "feature edits shared");
+    await expect(execa("git", ["merge", "main"], { cwd: root })).rejects.toThrow();
+    await commitFile(root, "shared.txt", "resolved\n", "resolve merge");
+
+    const result = await getCommitDiff("HEAD", root);
+
+    expect(result.files.map((file) => file.path)).toEqual(["shared.txt"]);
+    expect(result.raw).toContain("+resolved");
+    expect(result.raw).not.toContain("main-only.ts");
+  });
+
+  it("leaves the repository's object store unchanged when comparing a merge", async () => {
+    const root = await createMergeRepo("diffowl-merge-objects-");
+    await execa("git", ["switch", "main"], { cwd: root });
+    await commitFile(root, "shared.txt", "main\n", "main edits shared");
+    await execa("git", ["switch", "feature"], { cwd: root });
+    await commitFile(root, "shared.txt", "feature\n", "feature edits shared");
+    await expect(execa("git", ["merge", "main"], { cwd: root })).rejects.toThrow();
+    await commitFile(root, "shared.txt", "resolved\n", "resolve merge");
+    const objects = async () => (await execa("git", ["count-objects", "-v"], { cwd: root })).stdout;
+    const before = await objects();
+
+    const result = await getCommitDiff("HEAD", root);
+
+    expect(result.raw).toContain("+resolved");
+    expect(await objects()).toBe(before);
+  });
+
+  it("compares a merge in a repository with a custom object directory", async () => {
+    const root = await createMergeRepo("diffowl-merge-custom-objects-");
+    await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: root });
+    await commitFile(root, "feature-only.ts", "export const feature = false;\n", "merge main");
+    const custom = join(root, "custom-objects");
+    await rename(join(root, ".git", "objects"), custom);
+    await mkdir(join(root, ".git", "objects"));
+    const previous = process.env["GIT_OBJECT_DIRECTORY"];
+    process.env["GIT_OBJECT_DIRECTORY"] = custom;
+    try {
+      const result = await getCommitDiff("HEAD", root);
+
+      expect(result.files.map((file) => file.path)).toEqual(["feature-only.ts"]);
+    } finally {
+      if (previous === undefined) delete process.env["GIT_OBJECT_DIRECTORY"];
+      else process.env["GIT_OBJECT_DIRECTORY"] = previous;
+    }
+  });
+
+  it("compares a merge whose commits live behind configured alternates", async () => {
+    const source = await createMergeRepo("diffowl-merge-alternates-source-");
+    await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: source });
+    await commitFile(source, "feature-only.ts", "export const feature = false;\n", "merge main");
+    const root = await mkdtemp(join(tmpdir(), "diffowl-merge-alternates-clone-"));
+    tempDirs.push(root);
+    // A shared clone reads every source object through .git/objects/info/alternates.
+    await execa("git", ["clone", "--quiet", "--shared", source, root]);
+    const { stdout: local } = await execa("git", ["count-objects", "-v"], { cwd: root });
+    expect(local).toMatch(/^count: 0$/m);
+    expect(local).toMatch(/^packs: 0$/m);
+
+    const result = await getCommitDiff("HEAD", root);
+
+    expect(result.files.map((file) => file.path)).toEqual(["feature-only.ts"]);
+  });
+
+  it("reviews an edit that no parent made in a merge commit", async () => {
+    const root = await createMergeRepo("diffowl-evil-merge-diff-");
+    await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: root });
+    await commitFile(root, "feature-only.ts", "export const feature = false;\n", "merge main");
 
     const result = await getCommitDiff("HEAD", root);
 
     expect(result.files).toEqual([
-      { path: "main-only.ts", status: "added", additions: 1, deletions: 0 },
+      { path: "feature-only.ts", status: "modified", additions: 1, deletions: 1 },
     ]);
-    expect(result.raw).toContain("+export const fromMain = true;");
-    expect(result.raw).not.toContain("feature-only.ts");
   });
 
   it("parses realistic rename, delete, and binary entries", async () => {
@@ -559,6 +636,21 @@ async function createGitRepo(prefix: string): Promise<string> {
   await execa("git", ["config", "user.name", "DiffOwl Test"], { cwd: root });
   await execa("git", ["config", "user.email", "diffowl@example.test"], { cwd: root });
   return root;
+}
+
+async function createMergeRepo(prefix: string): Promise<string> {
+  const root = await createGitRepo(prefix);
+  await commitFile(root, "shared.txt", "initial\n", "initial");
+  await execa("git", ["switch", "-c", "feature"], { cwd: root });
+  await commitFile(root, "feature-only.ts", "export const feature = true;\n", "feature");
+  await execa("git", ["switch", "main"], { cwd: root });
+  await commitFile(root, "main-only.ts", "export const fromMain = true;\n", "main change");
+  await execa("git", ["switch", "feature"], { cwd: root });
+  return root;
+}
+
+async function revParse(root: string, ref: string): Promise<string> {
+  return (await execa("git", ["rev-parse", ref], { cwd: root })).stdout;
 }
 
 async function commitFile(
