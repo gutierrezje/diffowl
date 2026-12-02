@@ -287,6 +287,23 @@ describe("parseDiff", () => {
     }
   });
 
+  it("compares a merge whose commits live behind configured alternates", async () => {
+    const source = await createMergeRepo("diffowl-merge-alternates-source-");
+    await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: source });
+    await commitFile(source, "feature-only.ts", "export const feature = false;\n", "merge main");
+    const root = await mkdtemp(join(tmpdir(), "diffowl-merge-alternates-clone-"));
+    tempDirs.push(root);
+    // A shared clone reads every source object through .git/objects/info/alternates.
+    await execa("git", ["clone", "--quiet", "--shared", source, root]);
+    const { stdout: local } = await execa("git", ["count-objects", "-v"], { cwd: root });
+    expect(local).toMatch(/^count: 0$/m);
+    expect(local).toMatch(/^packs: 0$/m);
+
+    const result = await getCommitDiff("HEAD", root);
+
+    expect(result.files.map((file) => file.path)).toEqual(["feature-only.ts"]);
+  });
+
   it("reviews an edit that no parent made in a merge commit", async () => {
     const root = await createMergeRepo("diffowl-evil-merge-diff-");
     await execa("git", ["merge", "--no-ff", "--no-commit", "main"], { cwd: root });
