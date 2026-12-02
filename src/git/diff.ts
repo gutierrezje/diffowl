@@ -67,13 +67,10 @@ export async function getCommitDiff(ref: string, cwd?: string): Promise<DiffResu
 export async function getCommitComparison(ref: string, cwd?: string): Promise<CommitComparison> {
   const headCommit = await resolveCommitRef(ref, cwd);
   const baseCommit = await resolveFirstParent(headCommit, cwd);
-  const command = baseCommit
+  const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
-  const raw = await collectGitDiff(
-    ["-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false", ...command],
-    cwd,
-  );
+  const raw = await collectGitDiff(command, cwd);
 
   return {
     baseCommit,
@@ -89,16 +86,7 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
   const { stdout } = await execa("git", ["merge-base", baseCommit, headCommit], cwd ? { cwd } : {});
   const mergeBaseCommit = stdout.trim();
   const raw = await collectGitDiff(
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicprefix=false",
-      "diff",
-      "--stat",
-      "--patch",
-      `${mergeBaseCommit}..${headCommit}`,
-    ],
+    ["diff", "--stat", "--patch", `${mergeBaseCommit}..${headCommit}`],
     cwd,
   );
 
@@ -184,27 +172,34 @@ export async function getStagedDiff(
   options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
   const raw = await collectGitDiff(
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicprefix=false",
-      "diff",
-      "--staged",
-      "--stat",
-      "--patch",
-    ],
+    ["diff", "--staged", "--stat", "--patch"],
     cwd,
     options.timeoutMs,
   );
   return parseDiff(raw.stdout, raw.diagnostics);
 }
 
+/**
+ * Runs a `git diff` or `git show` command in the one output shape `parseDiff` reads. User settings
+ * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
+ * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
+ * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ */
 async function collectGitDiff(
-  args: string[],
+  [subcommand, ...options]: [string, ...string[]],
   cwd?: string,
   timeoutMs?: number,
 ): Promise<{ stdout: string; diagnostics: string[] }> {
+  const args = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicprefix=false",
+    subcommand,
+    "--no-ext-diff",
+    "--no-color",
+    ...options,
+  ];
   const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
