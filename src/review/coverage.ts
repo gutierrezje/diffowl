@@ -62,11 +62,14 @@ export function reviewPolicyInput(config: DiffOwlConfig, depth: ReviewContextDep
     rules: config.rules,
     minConfidence: config.min_confidence,
     skipDocOnly: config.skip_doc_only,
+    focus: config.focus,
   };
 }
 
 export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDepth): string {
+  const { focus, ...input } = reviewPolicyInput(config, depth);
+  // Hash focus only when set, so checkpoints recorded before review focus existed stay valid.
   return createHash("sha256")
-    .update(JSON.stringify(reviewPolicyInput(config, depth)))
+    .update(JSON.stringify(focus.length > 0 ? { ...input, focus } : input))
     .digest("hex");
 }

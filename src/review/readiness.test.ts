@@ -1055,6 +1055,26 @@ describe("review readiness", () => {
       ]);
     });
 
+    it("flags a review focus added on the branch and shows it as a change from none", async () => {
+      await commitPolicy("focus: [security]\n");
+      await reviewBranch();
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        reason: "policy-changed-on-branch",
+      });
+      let shown: unknown;
+      await acceptPolicyChange(
+        { projectRoot: root, base: "main" },
+        {
+          interactive: true,
+          confirm: async (change) => {
+            shown = change.differences;
+            return false;
+          },
+        },
+      );
+      expect(shown).toEqual([{ field: "focus", base: [], branch: ["security"] }]);
+    });
+
     async function mainChangesPolicy(yaml: string) {
       await git("checkout", "main");
       await writeFile(join(root, ".diffowl.yml"), yaml);
