@@ -12,6 +12,9 @@ increments that may include backward-compatible features and fixes.
 - The Claude Code backend now authenticates in Claude Code cloud sessions, which
   previously failed with `Not logged in` because the adapter dropped the session's
   authentication variables.
+- Writes to `.diffowl/state.db` take the write lock when their transaction begins. Before, two
+  processes sharing the database, such as hook reviews in linked worktrees, could fail with
+  `database is locked` after a finished review instead of waiting for the other writer.
 
 ## [0.5.4] - 2026-10-19
 
