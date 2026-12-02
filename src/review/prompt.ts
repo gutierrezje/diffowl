@@ -85,6 +85,25 @@ export const REVIEW_AGENT_NATIVE_JSON_PROMPT = `${REVIEW_AGENT_INTRO}\n\n${REVIE
 export type ReviewPromptPolicy = Pick<DiffOwlConfig, "include" | "exclude" | "rules" | "focus">;
 
 /**
+ * Codex App Server rejects turn text above 1,048,576 characters (rpc -32602, `input_too_large`,
+ * measured with codex-cli 0.171.0; developer instructions do not count), the strictest known
+ * provider limit. Every backend shares it so a given input renders identically regardless of
+ * provider. It bounds the first-turn user prompt; schema-repair retries that resend the previous
+ * document (Claude, Cursor) can exceed it.
+ */
+export const REVIEW_INPUT_LIMIT_CHARS = 1_048_576;
+
+/** Characters the review prompt adds around the local context, including project rules. */
+export function reviewPromptFrameChars(
+  target: ReviewTarget,
+  policy: ReviewPromptPolicy,
+  options: { depth: ReviewContextDepth; changedFiles: readonly string[] },
+): number {
+  // An empty context drops its section header, so measure with a one-character placeholder.
+  return buildReviewPrompt(target, policy, { ...options, localContext: " " }).length - 1;
+}
+
+/**
  * Build the review prompt to send to the selected backend.
  * We tell the agent what to review and let it use its tools to explore.
  */

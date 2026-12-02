@@ -154,6 +154,7 @@ const markerModes = [
   "usage-omitted",
   "model-rerouted",
   "turn-start-mutates",
+  "turn-start-input-too-large",
   "turn-failed-mutates",
   "cancel-active-mutates",
   "cancel-active-hung",
@@ -497,6 +498,17 @@ function handleMarker(message) {
     message.method === "turn/start" &&
     isNumber(message.id)
   ) {
+    if (mode === "turn-start-input-too-large") {
+      send({
+        id: message.id,
+        error: {
+          code: -32602,
+          message: "Input exceeds the maximum length of 1048576 characters.",
+          data: { input_error_code: "input_too_large", max_chars: 1048576, actual_chars: 1108922 },
+        },
+      });
+      return;
+    }
     if (mode === "turn-start-mutates") {
       writeFileSync("codex-mutated.txt", "provider mutation\n");
       markerError(message);
@@ -822,10 +834,14 @@ function handleMarker(message) {
       });
     };
     if (mode === "completion-after-cancel-usage") {
+      // review-runner.test.ts pairs this mode with a 500ms abort-reconciliation idle window. Each
+      // event lands within one window of the last, but completion lands after the first window
+      // would have expired, so only usage extending the window lets the turn complete.
+      const gapMs = 300;
       setTimeout(() => {
         sendUsage();
-        setTimeout(sendCompletion, 40);
-      }, 20);
+        setTimeout(sendCompletion, gapMs);
+      }, gapMs);
       return;
     }
     sendUsage();

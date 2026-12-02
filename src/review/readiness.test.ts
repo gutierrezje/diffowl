@@ -415,6 +415,163 @@ describe("review readiness", () => {
     });
   });
 
+  describe("merges of the base (#242)", () => {
+    async function moveMain(path: string, content: string) {
+      await git("checkout", "main");
+      await writeFile(join(root, path), content);
+      await git("add", path);
+      await git("commit", "-m", `main changes ${path}`);
+      await git("checkout", "feature");
+    }
+
+    it("carries a checkpoint across a clean merge of the base without another review", async () => {
+      await reviewBranch();
+      await moveMain("other.ts", "export const other = 1;\n");
+      await git("merge", "--no-ff", "main", "-m", "merge main");
+      head = await git("rev-parse", "HEAD");
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("ignores an old failed review of a clean merge of the base", async () => {
+      await reviewBranch();
+      await moveMain("other.ts", "export const other = 1;\n");
+      await git("merge", "--no-ff", "main", "-m", "merge main");
+      head = await git("rev-parse", "HEAD");
+      const queue = join(root, ".diffowl", "pending-reviews");
+      await mkdir(queue, { recursive: true });
+      await writeFile(
+        join(queue, head),
+        JSON.stringify({ sha: head, queuedAt: new Date().toISOString() }),
+      );
+      await writeFile(
+        join(queue, `${head}.result.json`),
+        JSON.stringify({ exitCode: 1, timestamp: new Date().toISOString(), commit: head }),
+      );
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("requires a review of the conflict resolution in a merge of the base", async () => {
+      await reviewBranch();
+      await moveMain("price.ts", "export const price = 11;\n");
+      await expect(git("merge", "main")).rejects.toThrow();
+      await writeFile(join(root, "price.ts"), "export const price = 12;\n");
+      await git("add", "price.ts");
+      await git("commit", "--no-edit");
+      head = await git("rev-parse", "HEAD");
+      const objectsBefore = await git("count-objects", "-v");
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        reason: "stale-coverage",
+        next_action: "review-uncovered-change",
+        coverage: { uncovered_commits: [head] },
+      });
+      // The query is read-only, including the merge it synthesizes to classify the commit.
+      expect(await git("count-objects", "-v")).toBe(objectsBefore);
+
+      await pipelineReview([], { kind: "commit", ref: head });
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("requires a review of a conflicted merge even when its result matches one side", async () => {
+      await reviewBranch();
+      await git("checkout", "main");
+      await git("rm", "-q", "price.ts");
+      await git("commit", "-m", "main deletes price");
+      await git("checkout", "feature");
+      await expect(git("merge", "main")).rejects.toThrow();
+      await git("add", "price.ts");
+      await git("commit", "--no-edit");
+      head = await git("rev-parse", "HEAD");
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        reason: "stale-coverage",
+        coverage: { uncovered_commits: [head] },
+      });
+    });
+
+    it("requires a branch review when a merge brings in history outside the base", async () => {
+      await reviewBranch();
+      await git("checkout", "-b", "side", base);
+      await writeFile(join(root, "side.ts"), "export const side = 1;\n");
+      await git("add", "side.ts");
+      await git("commit", "-m", "side change");
+      await git("checkout", "feature");
+      await git("merge", "--no-ff", "side", "-m", "merge side");
+      head = await git("rev-parse", "HEAD");
+      await pipelineReview([], { kind: "commit", ref: head });
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "not-ready",
+        next_action: "review-branch",
+      });
+      await reviewBranch();
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("does not carry a checkpoint to a base the branch has not merged", async () => {
+      await reviewBranch();
+      await moveMain("other.ts", "export const other = 1;\n");
+      await git("merge", "--no-ff", "main", "-m", "merge main");
+      head = await git("rev-parse", "HEAD");
+      await moveMain("later.ts", "export const later = 1;\n");
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "not-ready",
+        next_action: "review-branch",
+      });
+    });
+  });
+
+  it("lets a newer branch review at the same head replace a failed commit review", async () => {
+    await reviewBranch();
+    const commitReview = await pipelineReview([], { kind: "commit", ref: head });
+    if (commitReview.kind !== "completed") throw new Error("Commit review did not complete.");
+    const state = await openStateDatabase(join(root, ".diffowl"));
+    const operation = getReviewOperationById(
+      state.db,
+      getReviewById(state.db, commitReview.persisted.reviewId)!.operationId,
+    )!;
+    closeStateDatabase(state);
+    const assignment = createSingleReviewAssignment(
+      {
+        backend: "codex",
+        requestedModel: "test",
+        source: { backend: "command", model: "command" },
+      },
+      { kind: "backend-default" },
+    );
+    const journal = await startReviewExecutionJournal(join(root, ".diffowl"), {
+      operation,
+      assignment,
+      telemetry: createReviewExecutionTelemetry(),
+    });
+    try {
+      journal.finish(createFailedReviewExecutionProvenance(assignment, "failed"));
+    } finally {
+      journal.close();
+    }
+    // A retry that fails after the branch review is a newer failure; an older proof cannot hide it.
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "review-failed",
+    });
+
+    await reviewBranch();
+
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+    });
+  });
+
   async function pipelineReview(
     findings: ReviewFinding[] = [],
     target: ReviewTarget = { kind: "base", ref: "main" },
@@ -657,8 +814,10 @@ describe("review readiness", () => {
       { length: 80_000 },
       (_, index) => `line ${index} ${"x".repeat(32)}`,
     );
-    await writeFile(join(root, "README.md"), `${changedLines.join("\n")}\n`);
-    await git("add", "README.md");
+    // Git truncates the lockfile, which sorts after README.md; the rendered input stays small.
+    await writeFile(join(root, "README.md"), "reviewable change\n");
+    await writeFile(join(root, "package-lock.json"), `${changedLines.join("\n")}\n`);
+    await git("add", "README.md", "package-lock.json");
     await git("commit", "-m", "large changed diff");
     head = await git("rev-parse", "HEAD");
     const pipeline = await pipelineReview();

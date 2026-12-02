@@ -157,9 +157,15 @@ describe("executeCodexReview", () => {
   });
 
   it("accepts completion when in-flight usage crosses the cancellation grace", async () => {
+    // The mock sends usage, then completion, 300ms after the previous event. Two gaps exceed the
+    // 500ms idle window, so completion arrives only because usage extended the window. The
+    // margins are hundreds of milliseconds because loaded Windows runners delayed the previous
+    // 20ms and 40ms gaps past the default 50ms window.
     const controller = new AbortController();
     const outcome = await executeCodexReview({
       ...makeInput("completion-after-cancel-usage"),
+      timeoutMs: 10_000,
+      abortReconciliation: { idleMs: 500, maxMs: 5_000 },
       signal: controller.signal,
       onProgress: (event) => {
         if (event.type === "output") controller.abort();
@@ -338,6 +344,19 @@ describe("executeCodexReview", () => {
       });
     },
   );
+
+  it("reports an oversized review input with the provider's limit", async () => {
+    await expect(executeCodexReview(makeInput("turn-start-input-too-large"))).rejects.toMatchObject(
+      {
+        kind: "input-too-large",
+        actualChars: 1_108_922,
+        maxChars: 1_048_576,
+        message: expect.stringMatching(
+          /^Review input has 1,108,922 characters; the limit is 1,048,576\./,
+        ),
+      },
+    );
+  });
 
   it("preserves validated failed-turn details", async () => {
     await expect(executeCodexReview(makeInput("turn-failed"))).rejects.toMatchObject({

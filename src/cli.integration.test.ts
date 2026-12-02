@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import {
@@ -18,6 +18,12 @@ import { pathToFileURL } from "node:url";
 import { execa } from "execa";
 import { z } from "zod";
 import { removeTempDir } from "./test/helpers.js";
+import { createSingleReviewAssignment } from "./review/provenance.js";
+import { assignReviewExecutor } from "./review/executor.js";
+import { defaultReviewPipelineDeps, runReviewPipeline } from "./review/run.js";
+import type { ReviewFinding } from "./review/types.js";
+import * as processLease from "./state/process-lease.js";
+import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
 import {
   applyMigrations,
   closeDatabaseConnection,
@@ -375,6 +381,29 @@ describe("readiness CLI", () => {
         expect.objectContaining({ actor: "agent", reason: "Needs product decision" }),
       ]),
     );
+    const reopened = await run(
+      "findings",
+      "reopen",
+      findingId,
+      "--reason",
+      "Decision made",
+      "--actor",
+      "agent",
+    );
+    expect(reopened.exitCode, reopened.stderr).toBe(0);
+    const refixed = await run(
+      "findings",
+      "fix",
+      findingId,
+      "--note",
+      "Applied decision",
+      "--verified-by",
+      "fixture assertion: price is 13",
+      "--actor",
+      "agent",
+    );
+    expect(refixed.exitCode, refixed.stderr).toBe(0);
+    expect(await query()).toMatchObject({ result: "ready", blockers: { deferred: 0 } });
   }, 60_000);
 
   it("emits one deterministic JSON document and distinguishes missing evidence from operational failure", async () => {
@@ -1940,6 +1969,124 @@ describe.skipIf(process.platform !== "linux" || !hasUtilLinuxScript())(
     }, 30_000);
   },
 );
+
+describe("numbered report findings", () => {
+  it("resolves latest:N to the finding this checkout's report shows as Finding N", async () => {
+    const repo = await createRepo("diffowl-numbered-findings-");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await mkdir(join(repo, "src"));
+    await writeFile(join(repo, "src/app.ts"), "first();\nsecond();\nthird();\n");
+    await commitAll(repo, "initial");
+    const run = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd });
+    // The third finding quotes no code, so it has no durable identity.
+    const findings: ReviewFinding[] = ["first()", "second()", ""].map((evidence, index) => ({
+      file: "src/app.ts",
+      line: index + 1,
+      severity: "warning",
+      confidence: "high",
+      title: `Concern ${index + 1}`,
+      body: "Check this call.",
+      evidence,
+    }));
+    const config = {
+      ...(await loadConfigFromRoot(repo)),
+      model: "test",
+      reasoning: { kind: "backend-default" as const },
+    };
+    const assignment = createSingleReviewAssignment(
+      {
+        backend: "codex",
+        requestedModel: "test",
+        source: { backend: "command", model: "command" },
+      },
+      config.reasoning,
+    );
+    const review = async (cwd: string) => {
+      const previous = process.cwd();
+      process.chdir(cwd);
+      resetSharedDiffOwlDirForTests();
+      const probe = vi.spyOn(processLease, "isProcessLeaseAlive").mockResolvedValue(true);
+      const lease = vi.spyOn(processLease, "startProcessLease").mockResolvedValue({
+        identity: { schemaVersion: 1, port: 1, token: "f6a8aef7-654b-4008-9649-e25ba1bf0045" },
+        close() {},
+      });
+      try {
+        const result = await runReviewPipeline(
+          {
+            target: { kind: "last-commit" },
+            config,
+            projectRoot: process.cwd(),
+            diffOwlDir: join(repo, ".diffowl"),
+            depth: "default",
+            verbose: false,
+            timings: [],
+            persistEmptyDiff: false,
+          },
+          {
+            ...defaultReviewPipelineDeps,
+            createExecutor: () =>
+              assignReviewExecutor(assignment, {
+                execute: async () => ({
+                  review: { report: { summary: "Reviewed", findings }, sessionId: "numbered" },
+                  timings: [],
+                }),
+              }),
+          },
+        );
+        if (result.kind !== "completed") throw new Error("Expected a published report");
+        return readFile(result.reportPath, "utf8");
+      } finally {
+        probe.mockRestore();
+        lease.mockRestore();
+        process.chdir(previous);
+        resetSharedDiffOwlDirForTests();
+      }
+    };
+    const findingIdIn = (report: string, ordinal: number) =>
+      new RegExp(`#### Finding ${ordinal} \\(\`(fnd_[\\w-]+)\`\\)`).exec(report)?.[1];
+
+    const firstReport = await review(repo);
+    await run(repo, "findings", "dismiss", "latest:1", "--reason", "Already validated.");
+    const dismissedId = findingIdIn(firstReport, 1);
+
+    // The repeated review hides the dismissed finding and renumbers the rest.
+    const report = await review(repo);
+    const shownId = findingIdIn(report, 1);
+    expect(shownId).toBeDefined();
+    expect(shownId).not.toBe(dismissedId);
+    expect(report).toMatch(/#### Finding 2\r?\n/);
+    const fix = await run(
+      repo,
+      "findings",
+      "fix",
+      "latest:1",
+      "--note",
+      "Handled.",
+      "--verified-by",
+      "pnpm test",
+    );
+    expect(JSON.parse(fix.stdout)).toMatchObject({ finding: { id: shownId, status: "fixed" } });
+    await expect(run(repo, "findings", "show", "latest:2")).rejects.toThrow("no durable identity");
+
+    // A newer review of another commit in a linked worktree does not move latest here.
+    const linked = await mkdtemp(join(tmpdir(), "diffowl-numbered-linked-"));
+    tempDirs.push(linked);
+    await execa("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: repo });
+    await writeFile(join(linked, "src/app.ts"), "first();\nsecond();\nthird();\nfourth();\n");
+    await commitAll(linked, "linked change");
+    await review(linked);
+    const show = await run(repo, "findings", "show", "latest:1", "--format", "json");
+    expect(JSON.parse(show.stdout)).toMatchObject({ finding: { id: shownId } });
+
+    // After a new commit, the earlier report no longer describes this checkout.
+    await writeFile(join(repo, "README.md"), "moved on\n");
+    await commitAll(repo, "next");
+    await expect(run(repo, "findings", "show", "latest:1")).rejects.toThrow(
+      "No review of this checkout's HEAD commit",
+    );
+  }, 30_000);
+});
 
 describe("diffowl findings summary", () => {
   it("surfaces a reachable open finding, then nothing once it is resolved", async () => {

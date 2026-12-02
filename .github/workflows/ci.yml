@@ -39,8 +39,11 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
 
+      # On Windows, TypeScript resolves files with fs.realpathSync.native, which can return the
+      # pnpm store's extensionless name for a hard-linked file and fail with TS6231. Copies have
+      # a single name.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile ${{ matrix.os == 'windows-2022' && '--package-import-method=copy' || '' }}
 
       - name: Run linter & static typecheck
         run: pnpm run lint

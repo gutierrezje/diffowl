@@ -177,7 +177,9 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("Changed AST symbols");
   });
 
-  it("keeps first-parent source changes when a merge conflict only touches an ignored lockfile", async () => {
+  // #165/#169 reviewed main's incoming changes here; #242 deliberately narrows a merge commit to
+  // what the merge itself changed, because a branch's merged-in base history is already reviewed.
+  it("reviews only the merge's own resolution when it merges base history", async () => {
     const root = await createGitRepository();
     await writeFile(join(root, "pnpm-lock.yaml"), "base\n", "utf-8");
     await commitAll(root, "base");
@@ -198,8 +200,10 @@ describe("buildReviewContext", () => {
     process.chdir(root);
     const context = await buildReviewContext({ kind: "commit", ref: "HEAD" }, config, "shallow");
 
-    expect(context.changedFiles.map((file) => file.file.path)).toEqual(["main-only.ts"]);
+    expect(context.changedFiles).toEqual([]);
     expect(context.skippedFiles.map((file) => file.path)).toEqual(["pnpm-lock.yaml"]);
+    expect(context.diagnostics.join("\n")).toContain("automatic merge of its parents");
+    expect(context.degradations).toEqual([]);
   });
 
   it("renders synthetic diff --combined sections", async () => {

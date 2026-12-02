@@ -25,11 +25,11 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | ------------------------------- | ----------------------------------------------------- |
 | `diffowl`                       | The last commit against its first parent              |
 | `diffowl review --staged`       | Staged changes against `HEAD`                         |
-| `diffowl review --commit <ref>` | One commit against its first parent                   |
+| `diffowl review --commit <ref>` | One commit against its first parent; see merges below |
 | `diffowl review --base`         | The merge base with the default branch through `HEAD` |
 | `diffowl review --base <ref>`   | The merge base with `<ref>` through `HEAD`            |
 
-Commit review compares a commit with its first parent. For a merge commit, the diff is the set of changes that the merge brought into its first-parent branch. That diff is not the pull-request diff.
+Commit review compares a commit with its first parent. A two-parent merge commit is compared with Git's automatic merge of its parents instead, so the review covers only conflict resolutions and edits no parent made, not the changes the merge brought in. A clean merge has nothing to review. That diff is not the pull-request diff, and it does not check whether the merged sides work together; run your tests and type checks for that.
 
 Branch review matches the committed diff of a pull request. Commit review and branch review do not include staged or unstaged changes.
 
@@ -66,6 +66,13 @@ DiffOwl identifies a finding by its file and the code that the review quotes as 
 
 Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
 
+`latest:N` names the finding shown as "Finding N" under Issues Found in the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews in linked worktrees, do not change it. If two checkouts review the same commit, the newer report wins. It fails with a message when:
+
+- no review exists for `HEAD`, for example after a new commit or for a staged review;
+- the number belongs to a finding that quoted no code and has no durable ID, or falls outside Issues Found, such as a finding in the `--verbose` Suppressed section.
+
+In those cases, use the `fnd_` ID printed beside the finding.
+
 ### States
 
 | State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness |
@@ -90,12 +97,14 @@ Check each one. If the change left the file wrong, fix it in the same branch.
 
 ### Disposition commands
 
-| Command                                                           | Result      |
-| ----------------------------------------------------------------- | ----------- |
-| `diffowl findings fix <id> --note <text> --verified-by <command>` | `fixed`     |
-| `diffowl findings dismiss <id> --reason <text>`                   | `dismissed` |
-| `diffowl findings defer <id> --reason <text>`                     | `deferred`  |
-| `diffowl findings reopen <id> --reason <text>`                    | `open`      |
+| Command                                                           | Accepts             | Result      |
+| ----------------------------------------------------------------- | ------------------- | ----------- |
+| `diffowl findings fix <id> --note <text> --verified-by <command>` | `open`, `regressed` | `fixed`     |
+| `diffowl findings dismiss <id> --reason <text>`                   | `open`, `regressed` | `dismissed` |
+| `diffowl findings defer <id> --reason <text>`                     | `open`, `regressed` | `deferred`  |
+| `diffowl findings reopen <id> --reason <text>`                    | `fixed`, `deferred` | `open`      |
+
+A deferred finding blocks readiness until you reopen it and then fix or dismiss it.
 
 `--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
 

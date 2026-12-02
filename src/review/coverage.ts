@@ -10,7 +10,7 @@ export interface ReviewCoverageEvidence {
 }
 
 /** Increment when review scope, prompt contract, or input interpretation changes. */
-const REVIEW_POLICY_VERSION = 3;
+const REVIEW_POLICY_VERSION = 5;
 
 const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
   "changed-file-truncated",
@@ -19,6 +19,7 @@ const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
   "render-ast-symbol-omitted",
   "render-ast-symbol-truncated",
   "render-file-truncated",
+  "render-reference-excerpt-omitted",
 ]);
 
 export function blockingContextDegradations(

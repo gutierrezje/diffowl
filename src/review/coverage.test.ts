@@ -1,13 +1,31 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { reviewPolicySha256 } from "./coverage.js";
+import { blockingContextDegradations, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("keeps existing coverage valid when focus is unset", () => {
+  it("hashes version 5 without focus when focus is unset", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
-    // Version 3 policy identity before review focus existed; existing checkpoints must still match.
     const legacy = createHash("sha256")
+      .update(
+        JSON.stringify({
+          version: 5,
+          depth: "default",
+          include: config.include,
+          exclude: config.exclude,
+          rules: config.rules,
+          minConfidence: config.min_confidence,
+          skipDocOnly: config.skip_doc_only,
+        }),
+      )
+      .digest("hex");
+
+    expect(reviewPolicySha256(config, "default")).toBe(legacy);
+  });
+
+  it("does not reuse version 3 checkpoints, which treated reference excerpts as required", () => {
+    const config = DiffOwlConfigSchema.parse({});
+    const version3 = createHash("sha256")
       .update(
         JSON.stringify({
           version: 3,
@@ -21,7 +39,15 @@ describe("reviewPolicySha256", () => {
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).toBe(legacy);
+    expect(reviewPolicySha256(config, "default")).not.toBe(version3);
+  });
+});
+
+describe("blockingContextDegradations", () => {
+  it("accepts budget-omitted reference excerpts as supplemental", () => {
+    expect(
+      blockingContextDegradations([{ code: "render-reference-excerpt-omitted", count: 2 }]),
+    ).toEqual([]);
   });
 
   it("changes with review focus and its order", () => {

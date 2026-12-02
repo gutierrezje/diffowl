@@ -28,6 +28,7 @@ import {
   CodexReviewError,
   CodexTimeoutError,
   codexProtocolError as protocolError,
+  inputTooLargeError,
 } from "./errors.js";
 import {
   resolveCodexModelCapabilities,
@@ -56,9 +57,17 @@ export type CodexReviewInput = ReviewOptions & {
   interruptTimeoutMs: number;
   closeTimeoutMs: number;
   includeIgnoredRepositoryPaths: boolean;
+  /**
+   * How long a cancelled turn may keep delivering already-emitted events before it is interrupted:
+   * `idleMs` after each event, `maxMs` in total. Defaults to 50ms and 150ms; tests widen both so
+   * the reconciliation path does not depend on sub-50ms scheduling.
+   */
+  abortReconciliation?: AbortReconciliationWindow;
   onWarning?: (message: string) => void;
   onTelemetry?: (event: ReviewExecutionTelemetryEvent) => void;
 };
+
+export type AbortReconciliationWindow = { idleMs: number; maxMs: number };
 
 export type CodexInterruptEvidence = {
   deadlineMs: number;
@@ -292,8 +301,7 @@ type ActiveCancellation = {
 };
 
 const ABORT_SIGNAL = Symbol("codex-review-abort");
-const ABORT_RECONCILIATION_IDLE_MS = 50;
-const ABORT_RECONCILIATION_MAX_MS = 150;
+const DEFAULT_ABORT_RECONCILIATION: AbortReconciliationWindow = { idleMs: 50, maxMs: 150 };
 const REVIEW_PASSIVE_ITEM_TYPES = new Set([
   "agentMessage",
   "contextCompaction",
@@ -325,7 +333,10 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   };
   if (input.args !== undefined) peerOptions.args = input.args;
   const peer = startAppServerPeer(peerOptions);
-  const reader = new NotificationReader(peer);
+  const reader = new NotificationReader(
+    peer,
+    input.abortReconciliation ?? DEFAULT_ABORT_RECONCILIATION,
+  );
   let close: AppServerCloseResult | undefined;
   let failure: ThrownValue | undefined;
   let cancelled: ActiveCancellation | undefined;
@@ -908,10 +919,22 @@ async function startTurn(
   const params =
     reasoningVariant === undefined ? baseParams : { ...baseParams, effort: reasoningVariant };
   events.push("sent:turn/start");
-  const turn = asRecord(
-    await requestWithin(peer, "turn/start", params, deadline, "turn/start", input.signal),
-    "turn/start",
-  );
+  let response: CodexJsonValue | undefined;
+  try {
+    response = await requestWithin(
+      peer,
+      "turn/start",
+      params,
+      deadline,
+      "turn/start",
+      input.signal,
+    );
+  } catch (error) {
+    const tooLarge =
+      error instanceof AppServerPeerError ? inputTooLargeError(error.rpcError) : undefined;
+    throw tooLarge ?? error;
+  }
+  const turn = asRecord(response, "turn/start");
   events.push("received:turn/start");
   const turnValue = asRecord(turn["turn"], "turn/start.turn");
   if (requiredString(turnValue, "status", "turn/start.turn.status") !== "inProgress") {
@@ -1145,6 +1168,14 @@ function validateInput(input: CodexReviewInput): void {
   }
   if (!Number.isFinite(input.interruptTimeoutMs) || input.interruptTimeoutMs <= 0) {
     throw new RangeError("interruptTimeoutMs must be positive");
+  }
+  if (input.abortReconciliation !== undefined) {
+    const { idleMs, maxMs } = input.abortReconciliation;
+    if (!Number.isFinite(idleMs) || idleMs <= 0 || !Number.isFinite(maxMs) || maxMs < idleMs) {
+      throw new RangeError(
+        "abortReconciliation needs a positive idleMs and a maxMs at least as long",
+      );
+    }
   }
   if (!isBoolean(input.includeIgnoredRepositoryPaths)) {
     throw new TypeError("includeIgnoredRepositoryPaths must be boolean");
@@ -1390,7 +1421,10 @@ class NotificationReader {
   private failure: ThrownValue | undefined;
   private cancellationHardDeadline: number | undefined;
 
-  constructor(private readonly peer: AppServerPeer) {
+  constructor(
+    private readonly peer: AppServerPeer,
+    private readonly abortReconciliation: AbortReconciliationWindow,
+  ) {
     void this.pump();
   }
 
@@ -1452,8 +1486,8 @@ class NotificationReader {
 
   private cancellationRejectionDeadline(deadline: number): number {
     const now = performance.now();
-    this.cancellationHardDeadline ??= Math.min(deadline, now + ABORT_RECONCILIATION_MAX_MS);
-    return Math.min(this.cancellationHardDeadline, now + ABORT_RECONCILIATION_IDLE_MS);
+    this.cancellationHardDeadline ??= Math.min(deadline, now + this.abortReconciliation.maxMs);
+    return Math.min(this.cancellationHardDeadline, now + this.abortReconciliation.idleMs);
   }
 
   private async pump(): Promise<void> {

@@ -24,7 +24,37 @@ the same. A readiness query on an unborn branch is an operational error.
 A complete successful branch review is a checkpoint. Exact commit reviews can
 extend it through a contiguous first-parent chain, provided each repair is
 compatible with the checkpoint's review policy. Every intervening commit must
-be covered. A merge commit uses the existing first-parent review semantics.
+be covered.
+
+Status: accepted on 2026-12-01. Tracks #242; narrows the first-parent merge
+scope chosen in #165/#169 and one forced-full-review case in Plan 030.
+
+A two-parent merge commit's review covers only what the merge itself changed:
+the diff from Git's automatic merge of its parents to the commit, which holds
+conflict resolutions and edits no parent made. Coverage treats each merge on
+the first-parent chain by its second parent:
+
+- A merge of base history (the second parent is an ancestor of the resolved
+  base) is covered by an exact review of the merge commit. It needs no review
+  when the automatic merge equals the commit, because the merge changed
+  nothing.
+- A merge of other history cannot be covered by a commit review, because that
+  review omits the incoming changes. Only a branch checkpoint at or after the
+  merge covers it.
+- An octopus merge keeps first-parent review scope.
+
+A checkpoint reviewed against an older base carries over to the current base
+only when its base is an ancestor of the current base, the branch has merged
+exactly the current base tip, and the chain from the checkpoint crosses that
+merge with every intervening commit covered. Otherwise a moved base still
+invalidates the checkpoint.
+
+A clean merge's review no longer examines how the two sides combine. Changes
+that merge without textual conflict can still conflict semantically, for
+example a test fixture from one side that lacks a field the other side made
+required. CI and type checking cover that gap for now; impact closure (Plan 030,
+#160) is the intended answer.
+
 When no chain is complete, report the compatible chain with the fewest uncovered
 commits so the next action does not request already covered work.
 Rebases and rewritten history cannot reuse a disconnected checkpoint. Staged
@@ -43,14 +73,21 @@ evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
 persisted attempts do not establish coverage. Intentional policy exclusions
 must be distinguished from collection failures and truncated review inputs.
 
-Input policy version 2 permits intentional limits on supplemental excerpts:
-related files, rendered file copies, and AST symbols (including shallow-depth
-symbol selection). Their truncation/omission counts remain in the captured
-context manifest. A shortened full-file copy that is not rendered is not missing
-review input. The complete changed diff is required; truncated changed hunks,
-unavailable changed files, parser/index collection failures, and other unaccepted
-degradations still prevent complete coverage. This interpretation changes the
-policy hash; older reviews are not upgraded.
+Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
+(including shallow-depth symbol selection), and import-reference source
+excerpts. Their truncation/omission counts remain in the captured context
+manifest. A review's input must fit the 1,048,576-character provider input
+limit, the Codex App Server's measured limit and the strictest known. The
+supplemental excerpts fill whatever the prompt frame and the required content
+leave, and are omitted in that order, largest first, when they do not fit. The
+required content is the complete changed diff and every reference location. If
+the required content alone exceeds the limit, the review fails before any
+provider call with an input-too-large error and establishes no coverage. A
+shortened full-file copy that is not rendered is not missing review input.
+Truncated changed hunks, unavailable changed files, parser/index collection
+failures, and other unaccepted degradations still prevent complete coverage.
+Each interpretation change changes the policy hash; older reviews are not
+upgraded.
 
 A successful newer compatible attempt can replace a failed attempt at the same
 input. An unresolved newer failure must not be hidden behind an older successful

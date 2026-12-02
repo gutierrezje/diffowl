@@ -31,6 +31,7 @@ export const ReviewContextDegradationCodeSchema = z.enum([
   "render-ast-symbol-omitted",
   "render-ast-symbol-truncated",
   "render-diff-truncated",
+  "render-reference-excerpt-omitted",
   "render-file-truncated",
   "related-file-truncated",
 ]);
@@ -93,6 +94,8 @@ export interface ReferenceMatch {
 
 export interface RenderReviewContextOptions {
   depth?: ReviewContextDepth;
+  /** Character budget for the rendered context; supplemental excerpts are omitted to fit it. */
+  maxChars?: number;
 }
 
 export interface RenderedReviewContext {

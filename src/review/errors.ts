@@ -15,6 +15,21 @@ export class ReviewTimeoutError extends Error {
   }
 }
 
+export class ReviewInputTooLargeError extends Error {
+  override name = "ReviewInputTooLargeError";
+  readonly kind = "input-too-large";
+  readonly actualChars: number;
+  readonly maxChars: number;
+
+  constructor(actualChars: number, maxChars: number) {
+    super(
+      `Review input has ${actualChars.toLocaleString("en-US")} characters; the limit is ${maxChars.toLocaleString("en-US")}. Supplemental context is omitted to fit, but the changed diff is never truncated, so review a smaller change: split it into smaller commits or a narrower range.`,
+    );
+    this.actualChars = actualChars;
+    this.maxChars = maxChars;
+  }
+}
+
 export const ReviewExecutionFailureSchema = z.union([
   z.instanceof(ReviewCancelledError).transform((cause) => ({
     cause,

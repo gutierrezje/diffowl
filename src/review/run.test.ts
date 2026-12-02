@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AssignedReviewExecutor } from "./types.js";
 import { ReviewExecutionIdSchema, ReviewOperationIdSchema, ReviewerIdSchema } from "./ids.js";
-import { ReviewCancelledError, ReviewTimeoutError } from "./errors.js";
+import { ReviewCancelledError, ReviewInputTooLargeError, ReviewTimeoutError } from "./errors.js";
+import { renderReviewContextDocument } from "./context-render.js";
 import {
   createSingleReviewAssignment,
   type ReviewExecutionRuntimeProvenance,
@@ -820,6 +821,62 @@ describe("runReviewPipeline", () => {
       expect.objectContaining({
         symbolKeys: ["ts-v1|method:handle/method:handle"],
       }),
+    );
+  });
+
+  it("sends supplemental context only within the provider input limit", async () => {
+    const snapshot = makeSnapshot([codeFile()]);
+    const deps = makeDeps(snapshot);
+    deps.renderReviewContextDocument = renderReviewContextDocument;
+    vi.mocked(deps.buildReviewContextFromDiff).mockResolvedValue({
+      ...makeReviewContext(snapshot),
+      diff: { ...snapshot.diff, raw: "diff --git a/src/app.ts b/src/app.ts\n+DIFF_LINE" },
+      relatedFiles: [
+        {
+          path: "src/app.test.ts",
+          reason: "test",
+          content: "HUGE_RELATED".padEnd(1_100_000, "h"),
+          truncated: false,
+        },
+      ],
+    });
+
+    await runReviewPipeline(skipInput(), deps);
+
+    const review = vi.mocked(deps.executor.execute).mock.calls[0]![0].review;
+    expect(review.localContext).toContain("DIFF_LINE");
+    expect(review.localContext).not.toContain("HUGE_RELATED");
+    expect(review.localContext?.length).toBeLessThan(1_048_576);
+    expect(deps.captureReviewOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        renderedContext: expect.objectContaining({
+          degradations: [{ code: "related-file-truncated", count: 1 }],
+        }),
+      }),
+    );
+  });
+
+  it("fails before calling the provider when the changed diff alone exceeds the limit", async () => {
+    const snapshot = makeSnapshot([codeFile()]);
+    const deps = makeDeps(snapshot);
+    deps.renderReviewContextDocument = renderReviewContextDocument;
+    vi.mocked(deps.buildReviewContextFromDiff).mockResolvedValue({
+      ...makeReviewContext(snapshot),
+      diff: {
+        ...snapshot.diff,
+        raw: `diff --git a/src/app.ts b/src/app.ts\n+${"d".repeat(1_100_000)}`,
+      },
+    });
+
+    await expect(runReviewPipeline(skipInput(), deps)).rejects.toThrow(ReviewInputTooLargeError);
+    await expect(runReviewPipeline(skipInput(), deps)).rejects.toMatchObject({
+      kind: "input-too-large",
+      maxChars: 1_048_576,
+      message: expect.stringMatching(/limit is 1,048,576.*smaller commits/),
+    });
+    expect(deps.executor.execute).not.toHaveBeenCalled();
+    expect(deps.journal.finish).toHaveBeenCalledWith(
+      expect.objectContaining({ terminalOutcome: "failed" }),
     );
   });
 });

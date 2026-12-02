@@ -55,9 +55,11 @@ import {
 } from "./operation.js";
 import {
   ReviewExecutionFailureSchema,
+  ReviewInputTooLargeError,
   ReviewTimeoutError,
   type ReviewExecutionFailure,
 } from "./errors.js";
+import { REVIEW_INPUT_LIMIT_CHARS, reviewPromptFrameChars } from "./prompt.js";
 import { reasoningVariant } from "./reasoning.js";
 import type { EffectiveReviewConfig } from "./runtime-config.js";
 import { createReviewExecutionTelemetry } from "./execution-telemetry.js";
@@ -211,7 +213,14 @@ export async function runReviewPipeline(
     recordReviewTiming(timings, "context-build", "Local review context build", contextStart);
 
     const contextRenderStart = performance.now();
-    const renderedContext = deps.renderReviewContextDocument(reviewContext, { depth: input.depth });
+    const frameChars = reviewPromptFrameChars(snapshot.target, input.config, {
+      depth: input.depth,
+      changedFiles: reviewContext.changedFiles.map((file) => file.file.path),
+    });
+    const renderedContext = deps.renderReviewContextDocument(reviewContext, {
+      depth: input.depth,
+      maxChars: REVIEW_INPUT_LIMIT_CHARS - frameChars,
+    });
     localContext = renderedContext.text;
     recordReviewTiming(
       timings,
@@ -230,6 +239,12 @@ export async function runReviewPipeline(
       createdAt: pendingOperation.createdAt,
     });
     executionJournal.captureContext(operation);
+    // Only the diff and reference locations remain over budget; never truncate them. The check
+    // follows context capture so the failed attempt records what was too large.
+    const inputChars = frameChars + localContext.length;
+    if (inputChars > REVIEW_INPUT_LIMIT_CHARS) {
+      throw new ReviewInputTooLargeError(inputChars, REVIEW_INPUT_LIMIT_CHARS);
+    }
   } catch (error) {
     finishFailedExecutionJournal(executionJournal, executor, null, input.onWarning);
     throw error;

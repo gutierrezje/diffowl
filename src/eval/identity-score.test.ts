@@ -727,15 +727,20 @@ describe("scoreEvalIdentity integration", () => {
       {},
       {
         getFindingsForStep: async (ctx) => {
-          if (ctx.stepIndex === 1) {
+          const review = await getFindingsForStep(ctx);
+          if (ctx.stepIndex === 0) {
+            const id = review.findings[1]?.durable?.id;
+            if (!id) throw new Error("Expected a durable second finding.");
             await withFindingDatabase(ctx.diffOwlDir, (db) =>
-              dismissFindingByLocator(db, "latest:2", {
-                actor: "user",
-                reason: "Lifecycle suppression fixture.",
-              }),
+              dismissFindingByLocator(
+                db,
+                id,
+                { actor: "user", reason: "Lifecycle suppression fixture." },
+                { head: null },
+              ),
             );
           }
-          return getFindingsForStep(ctx);
+          return review;
         },
       },
     );
