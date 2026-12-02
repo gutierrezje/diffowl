@@ -4,20 +4,20 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 
 ## Commands
 
-| Command              | Purpose                                                   |
-| -------------------- | --------------------------------------------------------- |
-| `diffowl init`       | Configure DiffOwl in the current repository               |
-| `diffowl review`     | Run a review. The default command when none is given      |
-| `diffowl readiness`  | Check branch review coverage and findings without changes |
+| Command                 | Purpose                                                               |
+| ----------------------- | --------------------------------------------------------------------- |
+| `diffowl init`          | Configure DiffOwl in the current repository                           |
+| `diffowl review`        | Run a review. The default command when none is given                  |
+| `diffowl readiness`     | Check branch review coverage and findings without changes             |
 | `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
-| `diffowl findings`   | Inspect and update durable findings                       |
-| `diffowl backend`    | View or change the local review backend                   |
-| `diffowl model`      | View or change the model for the selected backend         |
-| `diffowl reasoning`  | View or change reasoning for the selected model           |
-| `diffowl cursor`     | Sign in to the Cursor SDK and list its models             |
-| `diffowl hook`       | Manage the post-commit hook                               |
-| `diffowl agent-hook` | Manage agent client session hooks                         |
-| `diffowl server`     | Manage the local OpenCode server                          |
+| `diffowl findings`      | Inspect and update durable findings                                   |
+| `diffowl backend`       | View or change the local review backend                               |
+| `diffowl model`         | View or change the model for the selected backend                     |
+| `diffowl reasoning`     | View or change reasoning for the selected model                       |
+| `diffowl cursor`        | Sign in to the Cursor SDK and list its models                         |
+| `diffowl hook`          | Manage the post-commit hook                                           |
+| `diffowl agent-hook`    | Manage agent client session hooks                                     |
+| `diffowl server`        | Manage the local OpenCode server                                      |
 
 ## Review scopes
 
