@@ -7,6 +7,15 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-02
+
+Large changes and merge commits now review reliably, and readiness flags a
+branch that loosens its own review policy.
+
+**Upgrade note:** the review policy version moves from 2 to 5. Review coverage
+recorded by 0.5.4 no longer establishes readiness, so run one full branch review
+(`diffowl review --base <ref>`) on each open branch after upgrading.
+
 ### Added
 
 - `diffowl readiness` now compares the branch's review policy with the policy at the
@@ -19,7 +28,41 @@ increments that may include backward-compatible features and fixes.
 - `rules` entries can be scoped to path globs and are sent only when a reviewed
   file matches. `diffowl eval --focus` measures a focus against a baseline.
 
+### Changed
+
+- Reviews send the complete changed diff instead of cutting it at 80,000
+  characters. Supplemental context (related tests, full-file copies, symbol and
+  reference excerpts) is trimmed to fit the provider's input limit, and each
+  omission is recorded in the review. A diff too large to send fails before any
+  provider call, with an error that says to review a smaller change.
+- A merge commit's review covers only what the merge introduced: conflict
+  resolutions and edits neither parent made. Readiness needs no review for a
+  clean merge of the base branch, and a review of the merge commit when it
+  resolved conflicts. A clean merge can still combine changes that break
+  together without a textual conflict; tests and type checks remain the guard
+  for that.
+- The managed agent instructions report the finding-blocker total
+  (`open + regressed + deferred + untracked`) separately from dirty-worktree and
+  operational blockers.
+
 ### Fixed
+
+- Large reviews no longer fail with `App Server request failed.` on the Codex
+  backend. App Server errors now report their method, code, and message.
+- `diffowl findings show|fix|dismiss|defer|reopen latest:N` acts on the finding the
+  newest report for the current commit shows as "Finding N", or points to its
+  `fnd_` ID. Before, it could act on a different finding, which could mark the wrong
+  finding fixed and produce a false ready.
+- `diffowl findings reopen` accepts deferred findings and moves them to `open`.
+  Before, a deferred finding could not be cleared without editing the database.
+- Interactive OpenCode model selection stops the server it started when the
+  model query fails or finds no connected providers, instead of leaving it running.
+- On Windows, stopping or replacing the OpenCode server matches its listening
+  port exactly, so a request for port 4096 no longer selects a process on 40960
+  or 14096.
+- `diffowl readiness` explains that it needs a writable temporary directory when a
+  read-only sandbox blocks its database snapshot, instead of failing with a bare
+  `ENOTDIR` or `EACCES`.
 
 - Reviews no longer discard problems the reviewer reports in files the change did
   not edit, such as stale docs or agent guidance. The report lists them under
@@ -359,6 +402,7 @@ reviewer prompt; the measurement machinery itself is internal tooling.
 
 See the Git history and release notes for versions at and before `v0.3.1`.
 
+[0.5.5]: https://github.com/gutierrezje/diffowl/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/gutierrezje/diffowl/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/gutierrezje/diffowl/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/gutierrezje/diffowl/compare/v0.5.1...v0.5.2
