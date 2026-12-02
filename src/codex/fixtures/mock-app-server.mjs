@@ -822,10 +822,14 @@ function handleMarker(message) {
       });
     };
     if (mode === "completion-after-cancel-usage") {
+      // review-runner.test.ts pairs this mode with a 500ms abort-reconciliation idle window. Each
+      // event lands within one window of the last, but completion lands after the first window
+      // would have expired, so only usage extending the window lets the turn complete.
+      const gapMs = 300;
       setTimeout(() => {
         sendUsage();
-        setTimeout(sendCompletion, 40);
-      }, 20);
+        setTimeout(sendCompletion, gapMs);
+      }, gapMs);
       return;
     }
     sendUsage();
