@@ -125,6 +125,39 @@ export function listObservationsForReview(
     .map((row) => ObservationRowSchema.parse(row));
 }
 
+/**
+ * Finding IDs in the order the review's report numbers them under "Issues Found".
+ *
+ * A review hides a finding that was dismissed or deferred when it was observed. Its
+ * observation is stored without that flag, so it is recovered from the append-only
+ * event log: the last lifecycle event before the review's `observed` event gives the
+ * status at observation time. Every status change writes one of these events.
+ */
+export function listReportedFindingIds(db: SqliteDatabase, reviewId: string): string[] {
+  return db
+    .prepare(`
+      SELECT obs.finding_id AS findingId
+      FROM finding_observations AS obs
+      JOIN finding_events AS seen
+        ON seen.finding_id = obs.finding_id
+       AND seen.review_id = obs.review_id
+       AND seen.event_type = 'observed'
+      WHERE obs.review_id = ?
+        AND COALESCE((
+          SELECT prior.event_type
+          FROM finding_events AS prior
+          WHERE prior.finding_id = obs.finding_id
+            AND prior.id < seen.id
+            AND prior.event_type IN ('dismissed', 'deferred', 'fixed', 'reopened', 'regressed')
+          ORDER BY prior.id DESC
+          LIMIT 1
+        ), 'open') NOT IN ('dismissed', 'deferred')
+      ORDER BY obs.ordinal ASC
+    `)
+    .all(reviewId)
+    .map((row) => z.object({ findingId: z.string() }).parse(row).findingId);
+}
+
 export function getObservationById(
   db: SqliteDatabase,
   observationId: number,

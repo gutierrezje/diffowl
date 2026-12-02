@@ -117,7 +117,7 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
    diffowl findings
    ```
 
-2. Read one finding in full. You can name it by ID, by a unique ID prefix, or as `latest:N`:
+2. Read one finding in full. You can name it by ID, by a unique ID prefix, or as `latest:N`, the number shown in the newest report for your current commit:
 
    ```bash
    diffowl findings show fnd_abc

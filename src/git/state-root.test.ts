@@ -217,10 +217,15 @@ describe("getSharedDiffOwlDir", () => {
     process.chdir(repo);
     await withFindingDatabase(await getSharedDiffOwlDir(), (db) => {
       expect(listUnresolvedFindings(db)).toHaveLength(1);
-      dismissFindingByLocator(db, findingId, {
-        actor: "user",
-        reason: "False positive in main checkout.",
-      });
+      dismissFindingByLocator(
+        db,
+        findingId,
+        {
+          actor: "user",
+          reason: "False positive in main checkout.",
+        },
+        { head: null },
+      );
     });
 
     process.chdir(worktree);

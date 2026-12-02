@@ -1,4 +1,4 @@
-import type { FindingObservationRecord, FindingRecord } from "../state/types.js";
+import type { FindingRecord } from "../state/types.js";
 
 export class LocatorNotFoundError extends Error {
   override name = "LocatorNotFoundError";
@@ -51,13 +51,17 @@ export function resolveFindingIdFromCandidates(
   throw new LocatorNotFoundError(`Finding locator not found: ${trimmed}`);
 }
 
+/**
+ * Maps "Finding N" in a report to a durable ID. The report lists tracked findings
+ * first (`reportedIds`), then findings that quoted no code and have no ID.
+ */
 export function resolveLatestOrdinalFindingId(
   ordinal: number,
-  observations: FindingObservationRecord[],
+  reportedIds: readonly string[],
 ): string {
-  const match = observations.find((observation) => observation.ordinal === ordinal);
-  if (!match) {
-    throw new LocatorNotFoundError(`Finding ${ordinal} was not found in the latest review.`);
-  }
-  return match.findingId;
+  const id = reportedIds[ordinal - 1];
+  if (id !== undefined) return id;
+  throw new LocatorNotFoundError(
+    `Finding ${ordinal} in the latest report has no durable identity or is outside its issues. Use the fnd_ ID printed beside the finding.`,
+  );
 }
