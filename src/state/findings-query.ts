@@ -20,7 +20,6 @@ import {
   getLatestObservationForFinding,
   listReportedFindingIds,
 } from "./repositories/observations.js";
-import { getUntrackedActionableCount } from "./repositories/coverage.js";
 import { getLatestReviewOfCommit } from "./repositories/reviews.js";
 import { isActionableStatus } from "./reconcile.js";
 import type {
@@ -84,7 +83,7 @@ export function getFindingDetail(db: SqliteDatabase, findingId: string): Finding
 
 /** The checkout a `latest:N` locator is read from. */
 export interface LocatorScope {
-  /** Commit at HEAD where the command runs; null when HEAD has no commit. */
+  /** Commit at HEAD where the command runs; null when unknown or not needed. */
   head: string | null;
 }
 
@@ -101,11 +100,7 @@ export function resolveFindingLocator(
         "No review of this checkout's HEAD commit. latest:N reads the newest report for HEAD; use the fnd_ ID printed beside the finding.",
       );
     }
-    return resolveLatestOrdinalFindingId(
-      latestOrdinal,
-      listReportedFindingIds(db, review.id),
-      getUntrackedActionableCount(db, review.id) ?? 0,
-    );
+    return resolveLatestOrdinalFindingId(latestOrdinal, listReportedFindingIds(db, review.id));
   }
 
   return resolveFindingIdFromCandidates(locator, listAllFindings(db));

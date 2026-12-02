@@ -15,8 +15,13 @@ import {
   withFindingDatabase,
 } from "./findings-query.js";
 import { reconcileReviewFindings } from "./reconcile.js";
-import { insertReviewCoverage } from "./repositories/coverage.js";
-import { insertTestReview as insertReview, removeTempStateDir } from "./test-helpers.js";
+import { listReportedFindingIds } from "./repositories/observations.js";
+import type { ReviewFinding } from "../review/types.js";
+import {
+  insertTestReview as insertReview,
+  persistTestReview,
+  removeTempStateDir,
+} from "./test-helpers.js";
 import type { FindingCandidate } from "./types.js";
 
 let tempDirs: string[] = [];
@@ -214,18 +219,46 @@ describe("findings query", () => {
     });
   });
 
-  it("rejects a number the report gave to a finding without a durable identity", async () => {
+  it("numbers exactly the findings persistence kept actionable, for every lifecycle path", async () => {
     const dir = await createTempDir();
+    const finding = (name: string): ReviewFinding => ({
+      file: `src/${name}.ts`,
+      line: 1,
+      severity: "warning",
+      confidence: "high",
+      title: name,
+      body: `${name} body.`,
+      evidence: `${name}();`,
+    });
+    const names = ["dismissed", "deferred", "reopened", "regressed", "open"];
+    const first = await persistTestReview(dir, {
+      ...baseReview(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      findings: names.map(finding),
+    });
+    const id = (index: number) => first.reconcile.observations[index]!.finding.id;
     await withFindingDatabase(dir, (db) => {
-      const review = insertReview(db, baseReview());
-      reconcileReviewFindings(db, review.id, [candidate]);
-      insertReviewCoverage(db, review.id, {
-        policySha256: "0".repeat(64),
-        inputVerified: true,
-        untrackedActionableCount: 1,
-      });
+      const reason = { actor: "user" as const, reason: "Fixture." };
+      dismissFindingByLocator(db, id(0), reason, HEAD);
+      deferFindingByLocator(db, id(1), reason, HEAD);
+      deferFindingByLocator(db, id(2), reason, HEAD);
+      reopenFindingByLocator(db, id(2), reason, HEAD);
+      fixFindingByLocator(db, id(3), { actor: "user", note: "Fixed.", verifiedBy: ["test"] }, HEAD);
+    });
 
-      expect(() => requireFindingDetail(db, "latest:2", HEAD)).toThrow("no durable identity");
+    const second = await persistTestReview(dir, {
+      ...baseReview(),
+      createdAt: "2026-01-02T00:00:00.000Z",
+      findings: [...names, "new"].map(finding),
+    });
+    // Reconcile's in-memory suppression decides what the report shows.
+    const shown = second.reconcile.observations
+      .filter((observation) => !observation.suppressed)
+      .map((observation) => observation.finding.id);
+    expect(shown).toHaveLength(4);
+    await withFindingDatabase(dir, (db) => {
+      expect(listReportedFindingIds(db, second.reviewId)).toEqual(shown);
+      expect(requireFindingDetail(db, "latest:4", HEAD).finding.id).toBe(shown[3]);
     });
   });
 

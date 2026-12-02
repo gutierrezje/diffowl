@@ -42,6 +42,7 @@ import {
   inspectCodexModelAvailability,
 } from "./codex/model-availability.js";
 import { getAvailableModels } from "./opencode/client.js";
+import { parseLatestOrdinalLocator } from "./output/locator.js";
 import { ReviewCancelledError } from "./review/errors.js";
 import type { ReviewProgressEvent, ReviewTiming, ReviewUsage } from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
@@ -1763,7 +1764,7 @@ findingsCmd
     await loadConfigOrExit();
     const format = resolveReviewOutputFormat(options.format);
     try {
-      const scope = await readLocatorScope();
+      const scope = await readLocatorScope(locator);
       const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
         requireFindingDetail(db, locator, scope),
       );
@@ -1785,7 +1786,7 @@ findingsCmd
   .option("--actor <actor>", "Actor: user or agent", "user")
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(options.format, (db, scope) =>
+    await runFindingMutation(locator, options.format, (db, scope) =>
       dismissFindingByLocator(
         db,
         locator,
@@ -1803,7 +1804,7 @@ findingsCmd
   .option("--actor <actor>", "Actor: user or agent", "user")
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(options.format, (db, scope) =>
+    await runFindingMutation(locator, options.format, (db, scope) =>
       deferFindingByLocator(
         db,
         locator,
@@ -1848,7 +1849,7 @@ findingsCmd
       if (options.commit) {
         input.commitRef = options.commit;
       }
-      await runFindingMutation(options.format, (db, scope) =>
+      await runFindingMutation(locator, options.format, (db, scope) =>
         fixFindingByLocator(db, locator, input, scope),
       );
     },
@@ -1862,7 +1863,7 @@ findingsCmd
   .option("--actor <actor>", "Actor: user or agent", "user")
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(options.format, (db, scope) =>
+    await runFindingMutation(locator, options.format, (db, scope) =>
       reopenFindingByLocator(
         db,
         locator,
@@ -1875,13 +1876,14 @@ findingsCmd
 program.parse();
 
 async function runFindingMutation(
+  locator: string,
   formatValue: string | undefined,
   mutate: (db: SqliteDatabase, scope: LocatorScope) => FindingDetail,
 ): Promise<void> {
   await loadConfigOrExit();
   const format = resolveReviewOutputFormat(formatValue);
   try {
-    const scope = await readLocatorScope();
+    const scope = await readLocatorScope(locator);
     const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
       mutate(db, scope),
     );
@@ -1895,8 +1897,9 @@ async function runFindingMutation(
   }
 }
 
-/** `latest:N` reads the newest review of this checkout's HEAD; null before the first commit. */
-async function readLocatorScope(): Promise<LocatorScope> {
+/** `latest:N` reads the newest review of this checkout's HEAD; other locators need no Git call. */
+async function readLocatorScope(locator: string): Promise<LocatorScope> {
+  if (parseLatestOrdinalLocator(locator) === null) return { head: null };
   return { head: await resolveCommitRef("HEAD", getProjectRoot()).catch(() => null) };
 }
 

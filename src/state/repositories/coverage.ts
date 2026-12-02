@@ -8,14 +8,6 @@ export const ReviewCoverageEvidenceSchema = z.object({
   untrackedActionableCount: z.number().int().nonnegative(),
 });
 
-/** Untracked findings the review reported as actionable, or null for reviews without coverage evidence. */
-export function getUntrackedActionableCount(db: SqliteDatabase, reviewId: string): number | null {
-  const row = db
-    .prepare(`SELECT untracked_actionable_count AS count FROM review_coverage WHERE review_id = ?`)
-    .get(reviewId);
-  return row === undefined ? null : z.object({ count: z.number().int() }).parse(row).count;
-}
-
 export function insertReviewCoverage(
   db: SqliteDatabase,
   reviewId: string,

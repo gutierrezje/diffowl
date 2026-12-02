@@ -124,8 +124,9 @@ export function getReviewById(db: SqliteDatabase, id: string): ReviewRecord | un
 }
 
 /**
- * Newest committed review of `headCommit`. Linked worktrees share the database, so
- * scoping by commit keeps another checkout's review from becoming "latest" here.
+ * Newest review whose head is `headCommit`; staged reviews record no head. Linked
+ * worktrees share the database, so this keeps a review of another commit from
+ * becoming "latest" here.
  */
 export function getLatestReviewOfCommit(
   db: SqliteDatabase,

@@ -66,15 +66,10 @@ describe("resolveLatestOrdinalFindingId", () => {
   const reported = [findingA.id, findingB.id];
 
   it("maps the report's Finding N to the Nth tracked finding", () => {
-    expect(resolveLatestOrdinalFindingId(2, reported, 1)).toBe(findingB.id);
+    expect(resolveLatestOrdinalFindingId(2, reported)).toBe(findingB.id);
   });
 
-  it("rejects a number that the report gave to an untracked finding", () => {
-    expect(() => resolveLatestOrdinalFindingId(3, reported, 1)).toThrow("no durable identity");
-  });
-
-  it("rejects a number past the report's issues", () => {
-    expect(() => resolveLatestOrdinalFindingId(4, reported, 1)).toThrow(LocatorNotFoundError);
-    expect(() => resolveLatestOrdinalFindingId(4, reported, 1)).not.toThrow("no durable identity");
+  it("rejects a number after the tracked findings", () => {
+    expect(() => resolveLatestOrdinalFindingId(3, reported)).toThrow("no durable identity");
   });
 });

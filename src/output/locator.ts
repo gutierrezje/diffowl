@@ -58,16 +58,10 @@ export function resolveFindingIdFromCandidates(
 export function resolveLatestOrdinalFindingId(
   ordinal: number,
   reportedIds: readonly string[],
-  untrackedCount: number,
 ): string {
   const id = reportedIds[ordinal - 1];
   if (id !== undefined) return id;
-  if (ordinal <= reportedIds.length + untrackedCount) {
-    throw new LocatorNotFoundError(
-      `Finding ${ordinal} in the latest report has no durable identity, so it cannot be shown or given a disposition.`,
-    );
-  }
   throw new LocatorNotFoundError(
-    `Finding ${ordinal} was not found in the latest report's issues. Use the fnd_ ID for a suppressed finding.`,
+    `Finding ${ordinal} in the latest report has no durable identity or is outside its issues. Use the fnd_ ID printed beside the finding.`,
   );
 }
