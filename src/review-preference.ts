@@ -1,8 +1,9 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
+import { ensureDiffOwlDir } from "./config.js";
 import {
   BackendModelSelectionSchema,
   formatReviewBackend,
@@ -189,7 +190,7 @@ async function writeReviewPreferences(preferences: CurrentReviewPreferences): Pr
   const input: CurrentPreferenceFile = { models };
   if (preferences.selectedBackend !== undefined) input.backend = preferences.selectedBackend;
   const value = CurrentPreferenceFileSchema.parse(input);
-  await mkdir(dir, { recursive: true });
+  await ensureDiffOwlDir(dir);
   await writeFile(temporaryPath, stringify(value), { encoding: "utf8", mode: 0o600 });
   await rename(temporaryPath, path);
   return path;

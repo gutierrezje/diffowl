@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -164,6 +164,45 @@ describe("enableAgentPath", () => {
     expect(markdown).toContain(AGENT_PATH_INSTRUCTION);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "updates an in-project link target and leaves it untouched on reruns",
+    async () => {
+      const projectRoot = await makeProject();
+      const target = join(projectRoot, "CLAUDE.md");
+      const path = agentsMarkdownPath(projectRoot);
+      await writeFile(target, "Shared team instructions.\n");
+      await symlink("CLAUDE.md", path);
+      const options = { projectRoot, writeInstruction: true, installHook: false };
+      await enableAgentPath(options);
+      expect(await readlink(path)).toBe("CLAUDE.md");
+      const text = await readFile(target, "utf8");
+      expect(text).toContain("Shared team instructions.");
+      expect(text).toContain(AGENT_PATH_INSTRUCTION);
+      const before = await stat(target);
+      await enableAgentPath(options);
+      expect(await readlink(path)).toBe("CLAUDE.md");
+      expect((await stat(target)).ino).toBe(before.ino);
+      expect(await readFile(target, "utf8")).toBe(text);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves external and dangling instruction links",
+    async () => {
+      const projectRoot = await makeProject();
+      const target = join(await makeProject(), "shared.md");
+      const path = agentsMarkdownPath(projectRoot);
+      await symlink(target, path);
+      const options = { projectRoot, writeInstruction: true, installHook: false };
+      await expect(enableAgentPath(options)).rejects.toThrow(/AGENTS\.md.*link.*target/i);
+      expect(await readlink(path)).toBe(target);
+      await writeFile(target, "Outside project.\n");
+      await expect(enableAgentPath(options)).rejects.toThrow(/AGENTS\.md.*outside.*project/i);
+      expect(await readlink(path)).toBe(target);
+      expect(await readFile(target, "utf8")).toBe("Outside project.\n");
+    },
+  );
+
   it("replaces an existing managed block instead of duplicating it", async () => {
     const projectRoot = await makeProject();
     const path = agentsMarkdownPath(projectRoot);
@@ -179,8 +218,7 @@ describe("enableAgentPath", () => {
         AGENT_PATH_INSTRUCTION_END,
         "",
         "Keep going.",
-        "",
-      ].join("\n"),
+      ].join("\r\n"),
       "utf-8",
     );
 
@@ -202,9 +240,45 @@ describe("enableAgentPath", () => {
     expect(first).toBe(second);
     expect(first.match(new RegExp(AGENT_PATH_INSTRUCTION_START, "g"))).toHaveLength(1);
     expect(first).toContain("`diffowl readiness --base <base-ref> --format json`");
-    expect(first).toContain("Keep going.");
+    expect(first.endsWith("\r\n\r\nKeep going.")).toBe(true);
+    expect(first.replaceAll("\r\n", "")).not.toContain("\n");
     expect(first).not.toContain("stale pointer");
   });
+
+  it.each([
+    { label: "unclosed block", markers: [AGENT_PATH_INSTRUCTION_START] },
+    { label: "unmatched closing marker", markers: [AGENT_PATH_INSTRUCTION_END] },
+    {
+      label: "out-of-order pair",
+      markers: [AGENT_PATH_INSTRUCTION_END, AGENT_PATH_INSTRUCTION_START],
+    },
+    {
+      label: "nested blocks",
+      markers: [
+        AGENT_PATH_INSTRUCTION_START,
+        AGENT_PATH_INSTRUCTION_START,
+        AGENT_PATH_INSTRUCTION_END,
+        AGENT_PATH_INSTRUCTION_END,
+      ],
+    },
+    {
+      label: "marker embedded in a sentence",
+      markers: [`Example: ${AGENT_PATH_INSTRUCTION_START}`, AGENT_PATH_INSTRUCTION_END],
+    },
+  ])(
+    "preserves AGENTS.md and explains how to repair malformed markers ($label)",
+    async ({ markers }) => {
+      const projectRoot = await makeProject();
+      const path = agentsMarkdownPath(projectRoot);
+      const original = ["# Project", ...markers, "Keep this instruction."].join("\n");
+      await writeFile(path, original);
+
+      await expect(
+        enableAgentPath({ projectRoot, writeInstruction: true, installHook: false }),
+      ).rejects.toThrow(/AGENTS\.md.*START.*END.*diffowl init/);
+      expect(await readFile(path, "utf8")).toBe(original);
+    },
+  );
 
   it("installs the Claude session hook when accepted, even without Claude markers", async () => {
     const projectRoot = await makeProject();

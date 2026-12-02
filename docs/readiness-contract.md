@@ -60,6 +60,13 @@ Replacement evidence includes compatible publications outside the selected
 coverage chain. A manual retry can supersede a hook failure, but a remaining
 hook marker still represents queued work and prevents handoff.
 
+An empty branch diff or a documentation-only branch review skipped under the
+current policy produces a diagnostic explaining why a retry cannot provide a
+checkpoint. If a recorded documentation-only skip prevents an exact repair,
+readiness preserves the checkpoint and uncovered commits in its response.
+It recommends a full branch review only when the aggregate diff includes an
+in-scope code change.
+
 ## Branch policy changes
 
 Status: accepted on 2026-11-02. Tracks #215.
@@ -138,7 +145,8 @@ Actionable means warning or error after the review's confidence policy. Relevant
 findings with open, regressed, or deferred status block readiness. Fixed and
 dismissed findings do not block; informational findings do not block. Actionable
 output without durable identity blocks because its disposition cannot be proved.
-Version 1 preserves its count and cannot record a lifecycle disposition for an
+The `blocking_findings` array gives the durable ID and current status of each counted open, regressed, or deferred finding in branch scope. Untracked findings have no entry in that array.
+Version 1 preserves the untracked count and cannot record a lifecycle disposition for an
 untracked concern; a later omission does not clear that blocker.
 Finding relevance includes merged side-branch commits, while coverage repairs
 follow the first-parent chain. Absence from a later review never resolves a

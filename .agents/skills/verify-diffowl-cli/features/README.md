@@ -19,6 +19,7 @@ verification artifacts; product-state mutations stay in the scratch.
 | `diffowl agent-hook install --client claude` | `agent-hook-install-summary` |
 | Claude backend selection and `review --backend claude` | Manual [Claude Code recipe](claude-code.md); no automated Claude controller surface |
 | `diffowl server start|status|stop` | Routed to `opencode-server-owned-lifecycle` in the OpenCode map |
+| `diffowl reports [--commit <ref>]` | Manual report lookup from a linked worktree. See the [findings recipe](findings.md). |
 | `diffowl findings list|summary|show` | `findings-inspect` |
 | `diffowl readiness [--base <ref>] [--format json]` | Manual [readiness recipe](readiness.md); `findings-inspect` supplies scratch setup only |
 | `diffowl findings dismiss|defer|fix|reopen` | `finding-disposition` |

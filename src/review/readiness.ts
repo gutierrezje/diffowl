@@ -1,6 +1,6 @@
 import { execa } from "execa";
-import { loadConfigFromRoot, type ReviewContextDepth } from "../config.js";
-import { resolveCommitRef, resolveDefaultBranchRef } from "../git/diff.js";
+import { loadConfigFromRoot, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
+import { isDocFile, resolveCommitRef, resolveDefaultBranchRef } from "../git/diff.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
@@ -61,6 +61,7 @@ export interface ReadinessResult {
     uncovered_commits: string[];
   };
   blockers: { open: number; regressed: number; deferred: number; untracked: number };
+  blocking_findings: { id: string; status: "open" | "regressed" | "deferred" }[];
   diagnostic: string | null;
 }
 
@@ -77,6 +78,7 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     worktree_clean: null,
     coverage: { checkpoint_review_id: null, repair_review_ids: [], uncovered_commits: [] },
     blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
+    blocking_findings: [],
     diagnostic: null,
   };
   try {
@@ -156,6 +158,7 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
           finding.status === "deferred")
       ) {
         result.blockers[finding.status]++;
+        result.blocking_findings.push({ id: finding.id, status: finding.status });
       }
     }
     result.blockers.untracked = reviews
@@ -227,6 +230,26 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     }
     if (pending || queue.pending.some((commit) => ancestry.has(commit) || commit === head))
       reason = "review-pending";
+    if (reason === "stale-coverage" && config.skip_doc_only) {
+      result.diagnostic = await describeSkippedRepair(
+        options,
+        result.target,
+        result.coverage.uncovered_commits,
+        reviews,
+        parents,
+        config,
+      );
+      if (result.diagnostic !== null) reason = "incomplete-coverage";
+    } else if (NEXT_ACTION[reason] === "review-branch") {
+      result.diagnostic =
+        (await describeSkippedBranchReview(
+          options.projectRoot,
+          result.target,
+          reviews,
+          config.skip_doc_only,
+        )) ??
+        (reason === "incomplete-coverage" ? (coverageDiagnostic ?? selected.diagnostic) : null);
+    }
     const after = await readReviewCheckout(options.projectRoot);
     const baseAfter = await resolveCommitRef(
       options.base ?? (await resolveDefaultBranchRef(options.projectRoot)),
@@ -245,8 +268,6 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     }
     // Only gates an otherwise-ready result: other reasons already block handoff, and the
     // policy_change field keeps the difference visible while they are repaired.
-    result.diagnostic =
-      reason === "incomplete-coverage" ? (coverageDiagnostic ?? selected.diagnostic) : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
       result.diagnostic = describePolicyChange(
@@ -292,7 +313,9 @@ function selectCoverage(
   );
   let reason: ReadinessReason = reviews.length === 0 ? "missing-review" : "incomplete-coverage";
   let diagnostic: string | null = null;
-  const allBranchReviews = reviews.filter((review) => review.targetKind === "base");
+  const allBranchReviews = reviews.filter(
+    (review) => review.targetKind === "base" && review.skippedReason === null,
+  );
   if (allBranchReviews.length > 0) {
     const exactBranchReviews = allBranchReviews.filter(
       (review) =>
@@ -356,6 +379,83 @@ function isIncompleteCoverage(review: CoverageReview, policy: string): boolean {
     review.outcome === "completed" &&
     review.skippedReason === null
   );
+}
+
+async function describeSkippedBranchReview(
+  projectRoot: string,
+  target: NonNullable<ReadinessResult["target"]>,
+  reviews: CoverageReview[],
+  skipDocOnly: boolean,
+): Promise<string | null> {
+  const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
+  const { stdout } = await execa("git", ["rev-parse", `${mergeBase}^{tree}`, `${head}^{tree}`], {
+    cwd: projectRoot,
+  });
+  const [baseTree, headTree] = stdout.split(/\r?\n/);
+  if (baseTree === headTree) {
+    return "There are no committed changes between the merge base and HEAD. Confirm the intended base. With an empty diff, a branch review is skipped and cannot produce a handoff checkpoint.";
+  }
+  if (!skipDocOnly) return null;
+  const skipped = reviews.find(
+    (review) =>
+      review.targetKind === "base" &&
+      review.baseCommit === base &&
+      review.mergeBaseCommit === mergeBase &&
+      review.headCommit === head &&
+      review.skippedReason === "documentation-only",
+  );
+  if (skipped === undefined) return null;
+  const paths = await changedPaths(projectRoot, mergeBase, head);
+  if (paths.length === 0 || !paths.every(isDocFile)) return null;
+  return `Review ${skipped.id} skipped this documentation-only change because skip_doc_only is enabled. Report the missing checkpoint if this is the intended policy. Retrying the same review will skip it again.`;
+}
+
+async function describeSkippedRepair(
+  options: ReadinessOptions,
+  target: NonNullable<ReadinessResult["target"]>,
+  gaps: string[],
+  reviews: CoverageReview[],
+  parents: Map<string, string | null>,
+  config: DiffOwlConfig,
+): Promise<string | null> {
+  const uncovered = new Set(gaps);
+  const skipped = reviews.find(
+    (review) =>
+      (review.targetKind === "commit" || review.targetKind === "last-commit") &&
+      review.skippedReason === "documentation-only" &&
+      review.headCommit !== null &&
+      uncovered.has(review.headCommit) &&
+      review.baseCommit === parents.get(review.headCommit),
+  );
+  if (!skipped?.baseCommit || !skipped.headCommit) return null;
+  const repairPaths = await changedPaths(
+    options.projectRoot,
+    skipped.baseCommit,
+    skipped.headCommit,
+  );
+  if (repairPaths.length === 0 || !repairPaths.every(isDocFile)) return null;
+
+  const branchPaths = await changedPaths(
+    options.projectRoot,
+    target.merge_base_commit,
+    target.head_commit,
+  );
+  const { shouldReviewFile } = await import("./context.js");
+  const why = `Review ${skipped.id} skipped documentation-only repair ${skipped.headCommit} because skip_doc_only is enabled.`;
+  if (!branchPaths.some((path) => !isDocFile(path) && shouldReviewFile(path, config))) {
+    return `${why} The complete branch diff contains no in-scope code changes. Report the uncovered repair.`;
+  }
+  const depth = options.depth === undefined ? "" : ` --depth ${options.depth}`;
+  return `${why} The full branch diff includes code. Review it from the clean handoff checkout:\n  diffowl review --base ${target.base_commit}${depth}`;
+}
+
+async function changedPaths(projectRoot: string, base: string, head: string): Promise<string[]> {
+  const { stdout } = await execa(
+    "git",
+    ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", base, head, "--"],
+    { cwd: projectRoot },
+  );
+  return stdout.split("\0").filter(Boolean);
 }
 
 function describeIncompleteCoverage(review: CoverageReview): string {

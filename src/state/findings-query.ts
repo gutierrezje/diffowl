@@ -1,3 +1,8 @@
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { execaSync } from "execa";
+import { getProjectRoot } from "../config.js";
+import { locateReport } from "./reports.js";
 import type { SqliteDatabase } from "./sqlite.js";
 import {
   LocatorAmbiguousError,
@@ -67,8 +72,11 @@ export async function withFindingDatabaseForRead<T>(
   }
 }
 
-export function listUnresolvedFindings(db: SqliteDatabase): FindingListItem[] {
-  return listFindingsByStatuses(db, ["open", "regressed"]).map((finding) =>
+export function listFindingItems(
+  db: SqliteDatabase,
+  status?: FindingRecord["status"],
+): FindingListItem[] {
+  return listFindingsByStatuses(db, status ? [status] : ["open", "regressed"]).map((finding) =>
     toFindingListItem(db, finding),
   );
 }
@@ -88,8 +96,38 @@ export function resolveFindingLocator(db: SqliteDatabase, locator: string): stri
     if (!latestReview) {
       throw new LocatorNotFoundError("No reviews found for latest locator resolution.");
     }
-    const observations = listObservationsForReview(db, latestReview.id);
-    return resolveLatestOrdinalFindingId(latestOrdinal, observations);
+    if (latestReview.reportPath === null) {
+      throw new LocatorNotFoundError("The latest review has no published report. Use a fnd_ ID.");
+    }
+    const root = getProjectRoot();
+    if (latestReview.targetCommit !== null) {
+      const head = execaSync("git", ["rev-parse", "--verify", "HEAD"], {
+        cwd: root,
+        reject: false,
+      });
+      if (head.exitCode !== 0 || head.stdout !== latestReview.targetCommit) {
+        throw new LocatorNotFoundError(
+          "The latest review targets a different commit from this checkout. Use the fnd_ ID printed in your report.",
+        );
+      }
+    }
+    let markdown: string;
+    try {
+      const { report_path } = locateReport(dirname(db.filePath), latestReview.reportPath);
+      if (report_path === null) throw new Error("Missing report file.");
+      markdown = readFileSync(report_path, "utf8");
+    } catch {
+      throw new LocatorNotFoundError(
+        "Could not read the latest report. Use a fnd_ ID from your report or from diffowl findings list.",
+      );
+    }
+    return resolveLatestOrdinalFindingId(
+      latestOrdinal,
+      markdown,
+      latestReview.id,
+      root,
+      listObservationsForReview(db, latestReview.id),
+    );
   }
 
   return resolveFindingIdFromCandidates(locator, listAllFindings(db));

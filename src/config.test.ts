@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import { getProjectRoot, loadConfig, loadConfigWithDiagnostics, saveConfig } from "./config.js";
 
@@ -63,6 +64,20 @@ describe("config", () => {
     process.chdir(child);
 
     expect(await realpath(getProjectRoot())).toBe(await realpath(root));
+  });
+
+  it("keeps setup inside a nested Git repository when only the outer project has a policy", async () => {
+    const outer = await mkdtemp(join(tmpdir(), "diffowl-nested-config-"));
+    tempDirs.push(outer);
+    const inner = join(outer, "inner");
+    const outerPolicy = "# outer project\ntimeout: 42\n";
+    await writeFile(join(outer, ".diffowl.yml"), outerPolicy);
+    await execa("git", ["init", "--quiet", inner]);
+    process.chdir(inner);
+
+    await saveConfig(await loadConfig());
+    expect(await readFile(join(outer, ".diffowl.yml"), "utf8")).toBe(outerPolicy);
+    expect(await realpath(getProjectRoot())).toBe(await realpath(inner));
   });
 
   it("saves back to the discovered parent config", async () => {

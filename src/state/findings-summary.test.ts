@@ -16,7 +16,7 @@ import {
   logSummaryDegradation,
   type FindingSummaryOptions,
 } from "./findings-summary.js";
-import { listUnresolvedFindings, withFindingDatabase } from "./findings-query.js";
+import { listFindingItems, withFindingDatabase } from "./findings-query.js";
 import { deferFinding, dismissFinding, fixFinding } from "./lifecycle.js";
 import { computeDiffHash } from "./persist.js";
 import { reconcileReviewFindings } from "./reconcile.js";
@@ -399,7 +399,7 @@ describe("getFindingSummary includeUnreachable", () => {
     expect(summary.openCount).toBe(0);
 
     // Still on record and still reachable through the command D-03 points at.
-    const listed = await withFindingDatabase(diffOwlDir, listUnresolvedFindings);
+    const listed = await withFindingDatabase(diffOwlDir, listFindingItems);
     expect(listed).toHaveLength(1);
   });
 
@@ -497,7 +497,7 @@ describe("getFindingSummary staged-review gate", () => {
     expect(inWorktreeA.openCount).toBe(1);
 
     // D-04: excluded from the summary, never hidden from `diffowl findings list`.
-    const unresolved = await withFindingDatabase(diffOwlDir, listUnresolvedFindings);
+    const unresolved = await withFindingDatabase(diffOwlDir, listFindingItems);
     expect(unresolved).toHaveLength(1);
   });
 
@@ -755,7 +755,7 @@ describe("getFindingSummary status counting", () => {
     // Every unresolved finding in this fixture is admitted: the committed ones are reachable from
     // HEAD and the staged one still hashes to the reviewed staging area. Asserting the sum against
     // that independently derived count keeps the property true if the fixture changes.
-    const admitted = await withFindingDatabase(diffOwlDir, listUnresolvedFindings);
+    const admitted = await withFindingDatabase(diffOwlDir, listFindingItems);
     expect(summary.openCount + summary.regressedCount).toBe(admitted.length);
     expect(admitted.length).toBe(4);
   });

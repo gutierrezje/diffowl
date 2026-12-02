@@ -15,6 +15,7 @@ type ReviewMetadata = {
   review_id: string;
   session_id: string;
   project_root: string;
+  finding_ids?: (string | null)[];
   target: {
     kind: ReviewInputIdentity["targetKind"];
     ref: string | null;

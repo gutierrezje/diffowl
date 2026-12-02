@@ -387,15 +387,17 @@ export async function runReviewPipeline(
   const writeStart = performance.now();
   let reportPath: string;
   try {
-    reportPath = await deps.writeMarkdownReport(
-      markdown,
-      buildReportMetadata({
+    reportPath = await deps.writeMarkdownReport(markdown, {
+      ...buildReportMetadata({
         operation,
         reviewId: persisted.reviewId,
         sessionId: reviewResult.sessionId,
         projectRoot: input.projectRoot,
       }),
-    );
+      finding_ids: [...report.findings, ...(report.suppressedFindings ?? [])].map(
+        (finding) => finding.durable?.id ?? null,
+      ),
+    });
     const publication: UpdatePersistedReviewInput = { reportPath, diagnostics };
     if (checkoutBefore !== null) {
       const checkoutAfter = await deps.readReviewCheckout(input.projectRoot);

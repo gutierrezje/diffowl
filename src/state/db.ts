@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { ensureDiffOwlDir } from "../config.js";
 import { MIGRATION_001_INITIAL_SCHEMA } from "./migrations/001-initial-schema.js";
 import { MIGRATION_002_BASE_REVIEW_TARGET } from "./migrations/002-base-review-target.js";
 import { MIGRATION_003_POSSIBLE_DUPLICATES } from "./migrations/003-possible-duplicates.js";
@@ -143,7 +143,7 @@ export async function openStateDatabase(
   diffOwlDir: string,
   options: OpenStateDatabaseOptions = {},
 ): Promise<StateDatabase> {
-  await mkdir(diffOwlDir, { recursive: true });
+  await ensureDiffOwlDir(diffOwlDir);
   const path = getStateDbPath(diffOwlDir);
   const db = await openSqliteDatabase(path);
   try {

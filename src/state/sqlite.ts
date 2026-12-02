@@ -22,6 +22,7 @@ export interface SqliteStatement {
 
 export interface SqliteDatabase {
   readonly open: boolean;
+  readonly filePath: string;
   exec(sql: string): void;
   prepare(sql: string): SqliteStatement;
   pragma(sql: string, options?: { simple?: boolean }): SqliteRow[] | SqliteValue | undefined;
@@ -36,7 +37,7 @@ export async function openSqliteDatabase(
   options: { readOnly?: boolean } = {},
 ): Promise<SqliteDatabase> {
   const { DatabaseSync } = await loadSqliteModule();
-  return new NodeSqliteDatabase(new DatabaseSync(path, options));
+  return new NodeSqliteDatabase(new DatabaseSync(path, options), path);
 }
 
 async function loadSqliteModule(): Promise<SqliteModule> {
@@ -72,7 +73,10 @@ class NodeSqliteDatabase implements SqliteDatabase {
   #open = true;
   #transactionDepth = 0;
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    readonly filePath: string,
+  ) {}
 
   get open(): boolean {
     return this.#open;

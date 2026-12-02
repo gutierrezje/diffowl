@@ -138,6 +138,29 @@ export function getLatestReview(db: SqliteDatabase): ReviewRecord | undefined {
   return mapReviewRow(ReviewRowSchema.parse(rawRow));
 }
 
+const PublishedReportSchema = z.object({
+  review_id: ReviewIdSchema,
+  target_kind: z.enum(["commit", "last-commit", "base"]),
+  base_commit: z.string().nullable(),
+  merge_base_commit: z.string().nullable(),
+  created_at: z.string(),
+  report_path: z.string(),
+  skipped_reason: z.string().nullable(),
+});
+
+export function listPublishedReportsForCommit(db: SqliteDatabase, commit: string) {
+  const rows = db
+    .prepare(`
+    SELECT r.id AS review_id, r.created_at, r.report_path, r.skipped_reason,
+           o.target_kind, o.base_commit, o.merge_base_commit
+    FROM reviews r JOIN review_operations o ON o.id = r.operation_id
+    WHERE o.head_commit = ? AND o.target_kind != 'staged' AND r.report_path IS NOT NULL
+    ORDER BY r.created_at DESC, r.id DESC
+  `)
+    .all(commit);
+  return PublishedReportSchema.array().parse(rows);
+}
+
 export interface UpdateReviewInput {
   reportPath?: string | null;
   diagnostics?: string[];

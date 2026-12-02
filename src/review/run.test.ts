@@ -480,6 +480,7 @@ describe("runReviewPipeline", () => {
     await runReviewPipeline(skipInput(), deps);
 
     expect(deps.writeMarkdownReport).toHaveBeenCalledWith("markdown", {
+      finding_ids: [],
       schema_version: 2,
       review_id: "rev_1",
       session_id: "session",

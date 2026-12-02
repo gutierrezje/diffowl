@@ -131,13 +131,14 @@ export const execaHookWorkerProcess: HookWorkerProcess = {
   },
 };
 
-export async function checkRecentHookFailure(): Promise<HookFailure | undefined> {
+export async function checkRecentHookFailure(
+  pending?: readonly PendingReview[],
+): Promise<HookFailure | undefined> {
   const dir = getDiffOwlDir();
-  const pending = await listPendingReviews(dir);
-  for (const item of pending) {
+  for (const item of pending ?? (await listPendingReviews(dir))) {
     const result = await readHookResult(join(dir, "pending-reviews", `${item.sha}.result.json`));
     if (result && result.exitCode !== 0 && result.message !== "Review started.") {
-      return result;
+      return { ...result, commit: result.commit ?? item.sha };
     }
   }
 
@@ -279,7 +280,9 @@ export async function runHookReview(options: RunHookReviewOptions = {}): Promise
   await enqueuePendingReview(dir, commit);
 
   if (!acquireHookReviewLock(lockFile)) {
-    console.log(`diffowl: review queued for ${commit}; another hook review is already running`);
+    console.log(
+      `diffowl: review queued for ${commit}; another hook review is already running. Find the report with: diffowl reports --commit ${commit}`,
+    );
     return;
   }
 
@@ -332,7 +335,7 @@ export async function runHookReview(options: RunHookReviewOptions = {}): Promise
     subprocess.unref();
 
     console.log(
-      `diffowl: review queued for ${commit}; worker started in background; log: ${logFile}; reviews: ${reviewsDir}`,
+      `diffowl: review queued for ${commit}; worker started in background; log: ${logFile}. Find the report with: diffowl reports --commit ${commit}`,
     );
   } catch (err) {
     releaseHookReviewLock(lockFile);

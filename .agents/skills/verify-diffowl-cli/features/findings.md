@@ -53,3 +53,5 @@ Preconditions:
   arbitrary finding.
 - Persistence proof requires a second read. The mutation's success line alone is
   insufficient.
+
+For commit-specific report lookup, run `diffowl reports --commit <sha> --format json` from a linked worktree. Confirm that each returned review targets that commit and its path opens the expected file. The CLI integration tests cover archived and missing reports and a second worktree at a different HEAD.

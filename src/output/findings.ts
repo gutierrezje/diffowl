@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import type { FindingDetail, FindingListItem } from "../state/findings-query.js";
 import type { FindingSummary } from "../state/findings-summary.js";
+import type { FindingStatus } from "../state/types.js";
 import type { PossibleDuplicateDetail } from "../state/possible-duplicates.js";
 
 const ID_WIDTH = 12;
@@ -15,6 +16,7 @@ const MAX_LOCATION_SHARE = 0.4;
 export interface FormatFindingListOptions {
   columns?: number;
   color?: boolean;
+  status?: FindingStatus | undefined;
 }
 
 export function shortenFindingId(id: string): string {
@@ -37,9 +39,9 @@ export function formatFindingList(
   const layout = computeListLayout(columns);
   const lines: string[] = [];
 
-  lines.push(
-    color ? chalk.bold(`Open findings: ${items.length}`) : `Open findings: ${items.length}`,
-  );
+  const status = options.status ?? "open";
+  const heading = `${status.charAt(0).toUpperCase()}${status.slice(1)} findings: ${items.length}`;
+  lines.push(color ? chalk.bold(heading) : heading);
   lines.push(
     color
       ? chalk.dim("Durable backlog; absence from later reviews does not auto-fix findings.")
@@ -73,11 +75,10 @@ export function formatFindingList(
   }
 
   lines.push("");
-  lines.push(
-    color
-      ? chalk.dim("Mark resolved: diffowl findings fix <id> --note <text> --verified-by <command>")
-      : "Mark resolved: diffowl findings fix <id> --note <text> --verified-by <command>",
-  );
+  const hint = options.status
+    ? "Inspect: diffowl findings show <id>"
+    : "Mark resolved: diffowl findings fix <id> --note <text> --verified-by <command>";
+  lines.push(color ? chalk.dim(hint) : hint);
 
   return lines.join("\n");
 }

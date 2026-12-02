@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import chalk from "chalk";
 import ora from "ora";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   loadConfig,
   saveConfig,
@@ -11,8 +12,8 @@ import {
   getDiffOwlDir,
   getProjectRoot,
   parseReviewContextDepth,
+  ReviewContextDepthSchema,
   type DiffOwlConfig,
-  type ReviewContextDepth,
 } from "./config.js";
 import {
   loadEffectiveReviewConfig,
@@ -43,7 +44,12 @@ import {
 } from "./codex/model-availability.js";
 import { getAvailableModels } from "./opencode/client.js";
 import { ReviewCancelledError } from "./review/errors.js";
-import type { ReviewProgressEvent, ReviewTiming, ReviewUsage } from "./review/types.js";
+import {
+  FindingStatusSchema,
+  type ReviewProgressEvent,
+  type ReviewTiming,
+  type ReviewUsage,
+} from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
 import { runEvalCommand } from "./eval/command.js";
 import { canSelectModelInteractively, selectModel } from "./opencode/model-selection.js";
@@ -68,7 +74,7 @@ import {
   releaseHookReviewLock,
   writeHookStatus,
 } from "./git/hooks.js";
-import { isGitRepo, hasCommits } from "./git/diff.js";
+import { isGitRepo, hasCommits, resolveCommitRef } from "./git/diff.js";
 import {
   agentInstructionExists,
   defaultInstallHook,
@@ -113,7 +119,7 @@ import {
   deferFindingByLocator,
   dismissFindingByLocator,
   fixFindingByLocator,
-  listUnresolvedFindings,
+  listFindingItems,
   LocatorAmbiguousError,
   LocatorNotFoundError,
   reopenFindingByLocator,
@@ -129,6 +135,7 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
+import { getReportsForCommit } from "./state/reports.js";
 import type { SqliteDatabase } from "./state/sqlite.js";
 import type {
   FindingActor,
@@ -153,6 +160,7 @@ import { createSingleReviewAssignment } from "./review/provenance.js";
 import type { ReviewTarget } from "./review/target.js";
 import { inspectReviewRuntimes } from "./review/runtime.js";
 import { getReviewBackendFailureGuidance } from "./review/guidance.js";
+import { ProcessLeaseStartupError } from "./state/process-lease.js";
 import { getReadiness, type ReadinessOptions } from "./review/readiness.js";
 import { renderReadiness } from "./output/readiness.js";
 import {
@@ -197,14 +205,36 @@ program
   .description("Check review coverage and findings for the committed branch without changing state")
   .option("--base <ref>", "Base ref; defaults to the locally detected default branch")
   .option("--depth <depth>", "Expected review context depth: shallow or default")
+  .option(
+    "--wait <seconds>",
+    "Wait up to this many seconds while a relevant review is pending",
+    (value) => {
+      const seconds = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(seconds * 1000)) {
+        throw new InvalidArgumentError("Expected a nonnegative whole number of seconds.");
+      }
+      return seconds;
+    },
+    0,
+  )
   .option("--format <format>", "Output format: text or json", "text")
-  .action(async (options: { base?: string; depth?: string; format: string }) => {
+  .action(async (options: { base?: string; depth?: string; format: string; wait: number }) => {
     const format = resolveReviewOutputFormat(options.format);
     const request: ReadinessOptions = { projectRoot: getProjectRoot(), cwd: process.cwd() };
     if (options.base !== undefined) request.base = options.base;
     if (options.depth !== undefined) request.depth = parseReviewContextDepth(options.depth);
-    const result = await getReadiness(request);
-    console.log(format === "json" ? JSON.stringify(result) : renderReadiness(result));
+    const deadline = performance.now() + options.wait * 1000;
+    let result = await getReadiness(request);
+    if (result.next_action === "wait" && options.wait > 0 && format === "text") {
+      console.error(`Waiting for the pending review (up to ${options.wait}s)...`);
+    }
+    while (result.next_action === "wait" && performance.now() < deadline) {
+      await delay(Math.min(2_000, deadline - performance.now()));
+      result = await getReadiness(request);
+    }
+    console.log(
+      format === "json" ? JSON.stringify(result) : renderReadiness(result, request.depth),
+    );
     process.exitCode = result.exit_code;
   });
 
@@ -293,9 +323,11 @@ policyCmd
     }
   });
 
-// Default command: review last commit
+// Keep bare review flags working while letting Commander diagnose misspelled commands.
 program
-  .command("review", { isDefault: true })
+  .command("review", {
+    isDefault: process.argv[2] === undefined || process.argv[2].startsWith("-"),
+  })
   .description("Review the last commit, staged changes, or committed branch changes")
   .option("--staged", "Review staged changes instead of last commit")
   .option("--commit <ref>", "Review a specific commit ref instead of HEAD")
@@ -319,6 +351,29 @@ program
       process.once("exit", () => releaseHookReviewLock(hookLock));
     }
 
+    const scopes = [
+      options.staged && "--staged",
+      commitRequested && "--commit",
+      options.base !== undefined && "--base",
+    ].filter(Boolean);
+    if (scopes.length > 1) {
+      await failReview(format, `Cannot use ${scopes.join(" and ")} together`, {
+        hook: options.hook,
+        hookCommit,
+      });
+    }
+    const requestedDepth = ReviewContextDepthSchema.optional().safeParse(options.depth);
+    if (!requestedDepth.success) {
+      return failReview(
+        format,
+        `Invalid review depth: ${options.depth}. Expected one of: ${ReviewContextDepthSchema.options.join(", ")}.`,
+        {
+          hook: options.hook,
+          hookCommit,
+        },
+      );
+    }
+
     if (options.hook) {
       await writeHookStatus(0, hookCommit, "Review started.");
     }
@@ -332,6 +387,18 @@ program
     timings.push(createCliTiming("git-repo-check", "Git repository check", gitRepoStart));
     if (!isRepo) {
       await failReview(format, "Not a git repository", { hook: options.hook, hookCommit });
+    }
+    if (!options.staged) {
+      const hasCommitsStart = performance.now();
+      const commitsExist = await hasCommits();
+      timings.push(createCliTiming("git-commit-check", "Git commit check", hasCommitsStart));
+      if (!commitsExist) {
+        await failReview(
+          format,
+          "No commits found in this repository. Use `diffowl review --staged` to review staged changes before your first commit.",
+          { hook: options.hook, hookCommit },
+        );
+      }
     }
 
     const reviewOverrides: Parameters<typeof loadEffectiveReviewConfigOrExit>[0] = {};
@@ -365,25 +432,6 @@ program
     const reviewWarnings = [...effective.warnings];
     const projectRoot = getProjectRoot();
     const diffOwlDir = await getSharedDiffOwlDir();
-    const baseRequested = options.base !== undefined;
-    if (options.staged && commitRequested) {
-      await failReview(format, "Cannot use --staged and --commit together", {
-        hook: options.hook,
-        hookCommit,
-      });
-    }
-    if (options.staged && baseRequested) {
-      await failReview(format, "Cannot use --staged and --base together", {
-        hook: options.hook,
-        hookCommit,
-      });
-    }
-    if (commitRequested && baseRequested) {
-      await failReview(format, "Cannot use --commit and --base together", {
-        hook: options.hook,
-        hookCommit,
-      });
-    }
 
     let target: ReviewTarget;
     if (options.staged) {
@@ -398,20 +446,8 @@ program
     } else {
       target = { kind: "last-commit" };
     }
-    const depth = resolveReviewDepth(options.depth, config);
+    const depth = requestedDepth.data ?? config.context.depth;
     const verbose = Boolean(config.verbose || options.verbose);
-
-    if (target.kind !== "staged") {
-      const hasCommitsStart = performance.now();
-      const commitsExist = await hasCommits();
-      timings.push(createCliTiming("git-commit-check", "Git commit check", hasCommitsStart));
-      if (!commitsExist) {
-        await failReview(format, "No commits found in this repository", {
-          hook: options.hook,
-          hookCommit,
-        });
-      }
-    }
 
     if (!jsonMode) {
       printHeader();
@@ -641,9 +677,11 @@ program
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      const backendName = formatReviewBackend(selection.backend);
       const guidance = getReviewBackendFailureGuidance(selection.backend, err);
-      const failureMessage = `${backendName} review failed: ${message}`;
+      const failureMessage =
+        err instanceof ProcessLeaseStartupError
+          ? message
+          : `${formatReviewBackend(selection.backend)} review failed: ${message}`;
       if (jsonMode) {
         writeJsonError(
           appendReviewWarnings(
@@ -695,23 +733,6 @@ async function describeNodeRuntime(node: string): Promise<string> {
     }
   } catch {}
   return node;
-}
-
-function resolveReviewDepth(
-  value: Parameters<typeof parseReviewContextDepth>[0],
-  config: DiffOwlConfig,
-): ReviewContextDepth {
-  if (value === undefined) {
-    return config.context.depth;
-  }
-
-  try {
-    return parseReviewContextDepth(value);
-  } catch {
-    console.error(chalk.red(`Invalid review depth: ${String(value)}`));
-    console.error(chalk.dim("Expected one of: shallow, default"));
-    process.exit(1);
-  }
 }
 
 function createCliTiming(phase: string, label: string, start: number): ReviewTiming {
@@ -769,15 +790,14 @@ async function runInit(backendOverride?: string) {
   const currentModel = preferences.models.find((selection) => selection.backend === backend)?.model;
   console.log(`${chalk.bold("Review backend:")} ${formatReviewBackend(backend)} (${source})`);
   console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
-  const modelOptions: Parameters<typeof selectModelInteractively>[1] = {
-    allowKeepCurrent: false,
-    backend,
-  };
-  if (currentModel !== undefined) {
-    modelOptions.currentModel = currentModel;
+  if (currentModel === undefined) {
+    await selectModelInteractively(config, { allowKeepCurrent: false, backend });
+  } else {
+    console.log(`Using saved model: ${currentModel}. Run \`diffowl model\` to change it.`);
   }
-  await selectModelInteractively(config, modelOptions);
-  console.log(chalk.green(`✓ Config saved to ${await saveConfig(config)}`));
+  if (!configExists()) {
+    console.log(chalk.green(`✓ Config saved to ${await saveConfig(config)}`));
+  }
   await enableAgentPathFromCli();
 }
 
@@ -893,7 +913,11 @@ async function installPostCommitHookFromCli(): Promise<void> {
   console.log(chalk.dim(`Hook Node: ${await describeNodeRuntime(command.node)}`));
   console.log(chalk.dim(`Hook Entrypoint: ${command.cli}`));
   console.log(chalk.dim("Reviews will run automatically after each commit (non-blocking)"));
-  console.log(chalk.dim("Hook output: .diffowl/hook.log; reports: .diffowl/reviews/"));
+  console.log(
+    chalk.dim(
+      "Hook output: .diffowl/hook.log. Find a saved report with `diffowl reports --commit <sha>`.",
+    ),
+  );
 }
 
 function printAgentPathResult(result: AgentPathResult): void {
@@ -903,6 +927,9 @@ function printAgentPathResult(result: AgentPathResult): void {
       break;
     case "updated":
       console.log(chalk.green(`✓ Agent instructions updated in ${result.instruction.path}`));
+      break;
+    case "current":
+      console.log(chalk.green(`✓ Agent instructions are up to date in ${result.instruction.path}`));
       break;
     case "skipped":
       console.log(chalk.dim("Skipped AGENTS.md instructions."));
@@ -1106,10 +1133,9 @@ program
       });
       return;
     }
-    const config = effective.config;
-
     console.log(formatEffectiveModel(effective.selection));
-    await selectModelInteractively(config, {
+    if (!canSelectModelInteractively(process.stdin.isTTY, process.stdout.isTTY)) return;
+    await selectModelInteractively(effective.config, {
       allowKeepCurrent: true,
       backend,
       currentModel: effective.selection.requestedModel,
@@ -1347,7 +1373,7 @@ hookCmd
 
 hookCmd
   .command("status")
-  .description("Check if the post-commit hook is installed and up to date")
+  .description("Show post-commit hook installation, queued reviews, and recorded failures")
   .option("--format <format>", "Output format: text or json", "text")
   .action(async (options: { format?: string }) => {
     const format = resolveReviewOutputFormat(options.format);
@@ -1355,9 +1381,10 @@ hookCmd
       checkHookStale(),
       listPendingReviews(getDiffOwlDir()),
     ]);
+    const failure = await checkRecentHookFailure(pending);
 
     if (format === "json") {
-      process.stdout.write(renderHookStatusJson(status, pending));
+      process.stdout.write(renderHookStatusJson(status, pending, failure));
       return;
     }
 
@@ -1367,12 +1394,23 @@ hookCmd
       console.log(chalk.yellow("⚠ Hook is installed but stale"));
       console.log(chalk.dim(`Reason: ${status.reason}`));
       console.log(chalk.dim("Run `diffowl hook install` to update it."));
+    } else if (status.reason) {
+      console.log(chalk.yellow(status.reason));
     } else {
       console.log(chalk.green("✓ Hook is installed and up to date"));
     }
 
     for (const item of pending) {
       console.log(formatPendingReview(item));
+    }
+    if (failure) {
+      const target = failure.commit ? ` for ${failure.commit}` : "";
+      console.log(
+        chalk.yellow(
+          `Hook review failed${target} at ${failure.timestamp} (exit ${failure.exitCode})`,
+        ),
+      );
+      if (failure.message) console.log(failure.message);
     }
   });
 
@@ -1533,26 +1571,80 @@ serverCmd
     }
   });
 
+program
+  .command("reports")
+  .description("List saved review reports for one commit, newest first")
+  .option("--commit <ref>", "Commit or Git ref to look up", "HEAD")
+  .option("--format <format>", "Output format: text or json", "text")
+  .action(async (options: { commit: string; format: string }) => {
+    const format = resolveReviewOutputFormat(options.format);
+    try {
+      if (!(await isGitRepo())) throw new Error("Not a git repository");
+      if (options.commit === "HEAD" && !(await hasCommits())) {
+        throw new Error("No commit at HEAD. Create a commit or pass --commit <ref>.");
+      }
+      const commit = await resolveCommitRef(options.commit);
+      const reports = await getReportsForCommit(await getSharedDiffOwlDir(), commit);
+      if (format === "json") {
+        console.log(
+          JSON.stringify({ schema_version: 1, commit, count: reports.length, reports }, null, 2),
+        );
+        return;
+      }
+      if (!reports.length) {
+        console.log(`No saved review reports for ${commit}.`);
+        return;
+      }
+      console.log(`Review reports for ${commit} (newest first)`);
+      for (const report of reports) {
+        const base = report.base_commit ? ` from ${report.base_commit}` : "";
+        const skipped = report.skipped_reason ? ` — skipped (${report.skipped_reason})` : "";
+        const location = report.location === "recorded" ? "" : ` (${report.location})`;
+        console.log(
+          `${report.created_at}  ${report.target_kind}${base}${skipped}\n  ${report.review_id}  ${report.report_path ?? report.recorded_path}${location}`,
+        );
+      }
+    } catch (error) {
+      const message = CliErrorSchema.parse(error).message;
+      if (format === "json") writeJsonError(message);
+      else console.error(chalk.red(message));
+      process.exitCode = 1;
+    }
+  });
+
 // Findings commands
 const findingsCmd = program.command("findings").description("Inspect and manage durable findings");
 
 findingsCmd
   .command("list", { isDefault: true })
-  .description("List unresolved findings")
+  .description("List durable findings (open and regressed by default)")
+  .option("--status <status>", `Filter by status: ${FindingStatusSchema.options.join(", ")}`)
   .option("--format <format>", "Output format: text or json", "text")
-  .action(async (options: { format?: string }) => {
+  .action(async (options: { status?: string; format?: string }) => {
     await loadConfigOrExit();
     const format = resolveReviewOutputFormat(options.format);
-    const items = await withFindingDatabase(await getSharedDiffOwlDir(), listUnresolvedFindings);
+    const parsed = FindingStatusSchema.optional().safeParse(options.status);
+    if (!parsed.success) {
+      failFindingsCommand(
+        format,
+        new Error(
+          `Invalid finding status: ${options.status}. Expected ${FindingStatusSchema.options.join(", ")}.`,
+        ),
+      );
+    }
+    const status = parsed.data;
+    const items = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
+      listFindingItems(db, status),
+    );
     if (format === "json") {
       process.stdout.write(renderFindingListJson(items));
       return;
     }
     if (items.length === 0) {
-      console.log(chalk.green("No unresolved findings."));
+      console.log(chalk.green(`No ${status ?? "unresolved"} findings.`));
       return;
     }
-    console.log(formatFindingList(items));
+    console.log(formatFindingList(items, { status }));
   });
 
 findingsCmd

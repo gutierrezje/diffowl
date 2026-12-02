@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { saveReviewBackendPreference } from "../review-preference.js";
+import { writeHookStatus } from "./hooks.js";
 import {
   dismissFindingByLocator,
-  listUnresolvedFindings,
+  listFindingItems,
   withFindingDatabase,
 } from "../state/findings-query.js";
 import { persistTestReview as persistReviewRun } from "../state/test-helpers.js";
@@ -44,6 +46,23 @@ describe("getSharedDiffOwlDir", () => {
     await expect(getSharedDiffOwlDir()).resolves.toBe(join(repo, ".diffowl"));
   });
 
+  it("keeps preferences and checkout-local hook state out of Git without project ignore rules", async () => {
+    const repo = await createGitProject();
+    await git(["config", "core.excludesFile", join(repo, ".git", "info", "exclude")], repo);
+    const worktree = await createWorktree(repo);
+    process.chdir(worktree);
+
+    await saveReviewBackendPreference("claude");
+    await writeHookStatus(0, undefined, undefined, null);
+
+    for (const cwd of [repo, worktree]) {
+      const { stdout } = await execa("git", ["status", "--porcelain", "--untracked-files=all"], {
+        cwd,
+      });
+      expect(stdout).toBe("");
+    }
+  });
+
   it("keeps monorepo package configs isolated under the primary checkout", async () => {
     const repo = await createGitProject("packages/api");
     const worktree = await createWorktree(repo);
@@ -69,7 +88,7 @@ describe("getSharedDiffOwlDir", () => {
     await expect(getSharedDiffOwlDir()).resolves.toBe(join(root, ".diffowl"));
   });
 
-  it("falls back locally when the config root is above the git toplevel", async () => {
+  it("keeps state in the nested repository when only the enclosing directory has a config", async () => {
     const parent = await createProject("diffowl-state-root-parent-");
     await writeConfig(parent);
     const repo = join(parent, "repo");
@@ -77,7 +96,7 @@ describe("getSharedDiffOwlDir", () => {
     await git(["init"], repo);
     process.chdir(repo);
 
-    await expect(getSharedDiffOwlDir()).resolves.toBe(join(parent, ".diffowl"));
+    await expect(getSharedDiffOwlDir()).resolves.toBe(join(repo, ".diffowl"));
   });
 
   it("uses the common dir directly for bare or exotic git layouts", async () => {
@@ -204,6 +223,7 @@ describe("getSharedDiffOwlDir", () => {
 
   it("shares persisted findings and lifecycle mutations across linked worktrees", async () => {
     const repo = await createGitProject();
+    await git(["config", "core.excludesFile", join(repo, ".git", "info", "exclude")], repo);
     const worktree = await createWorktree(repo);
     process.chdir(worktree);
     const diffOwlDir = await getSharedDiffOwlDir();
@@ -216,7 +236,7 @@ describe("getSharedDiffOwlDir", () => {
 
     process.chdir(repo);
     await withFindingDatabase(await getSharedDiffOwlDir(), (db) => {
-      expect(listUnresolvedFindings(db)).toHaveLength(1);
+      expect(listFindingItems(db)).toHaveLength(1);
       dismissFindingByLocator(db, findingId, {
         actor: "user",
         reason: "False positive in main checkout.",
@@ -231,6 +251,10 @@ describe("getSharedDiffOwlDir", () => {
 
     expect(second.actionableFindings).toHaveLength(0);
     expect(second.lifecycleSuppressedFindings).toHaveLength(1);
+    const { stdout } = await execa("git", ["status", "--porcelain", "--untracked-files=all"], {
+      cwd: repo,
+    });
+    expect(stdout).toBe("");
   });
 });
 

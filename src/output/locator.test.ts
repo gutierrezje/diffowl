@@ -48,6 +48,10 @@ describe("resolveFindingIdFromCandidates", () => {
     expect(resolveFindingIdFromCandidates("fnd_aaaaaaaa", [findingA, findingB])).toBe(findingA.id);
   });
 
+  it.each(["", "  "])("rejects a blank locator even with one finding", (locator) => {
+    expect(() => resolveFindingIdFromCandidates(locator, [findingA])).toThrow("Enter a finding ID");
+  });
+
   it("throws when a prefix is ambiguous", () => {
     expect(() => resolveFindingIdFromCandidates("fnd_", [findingA, findingB])).toThrow(
       LocatorAmbiguousError,
@@ -95,11 +99,31 @@ describe("resolveLatestOrdinalFindingId", () => {
     },
   ];
 
-  it("resolves findings by latest review ordinal", () => {
-    expect(resolveLatestOrdinalFindingId(2, observations)).toBe(findingB.id);
+  const markdown = [
+    "---",
+    "diffowl:",
+    "  review_id: rev_test",
+    "  project_root: /project",
+    "---",
+    `#### Finding 1 (\`${findingA.id}\`) — **new**`,
+    `#### Finding 2 (\`${findingB.id}\`) — **new**`,
+  ].join("\n");
+  const resolve = (ordinal: number, report = markdown) =>
+    resolveLatestOrdinalFindingId(ordinal, report, "rev_test", "/project", observations);
+
+  it("accepts legacy reports whose printed numbers agree with the observations", () => {
+    expect(resolve(2)).toBe(findingB.id);
+    expect(() => resolve(3, `${markdown}\n#### Finding 3`)).toThrow("no durable identity");
+  });
+
+  it("rejects an unverifiable report or a numbering change without a published index", () => {
+    expect(() => resolve(1, "broken report")).toThrow(LocatorNotFoundError);
+    expect(() => resolve(1, markdown.replace(findingA.id, findingB.id))).toThrow(
+      LocatorNotFoundError,
+    );
   });
 
   it("throws when the ordinal is missing", () => {
-    expect(() => resolveLatestOrdinalFindingId(9, observations)).toThrow(LocatorNotFoundError);
+    expect(() => resolve(9)).toThrow(LocatorNotFoundError);
   });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { installClaudeCodeHook } from "./claude-code.js";
 
 export const AGENT_PATH_INSTRUCTION_START = "<!-- DIFFOWL:AGENT-PATH:START -->";
@@ -12,10 +12,10 @@ export const AGENT_PATH_INSTRUCTION = [
   "",
   "Before declaring completion, handing off, or opening a pull request, run `diffowl readiness --base <base-ref> --format json` for the intended branch base (omit --base only when the local default branch is intended). Preserve the process exit status and JSON. Keep the intended base ref on re-queries, and pass the same --depth as the reviews when explicitly selected. This read-only query never starts a review. Re-query immediately before launching any review. Follow its `next_action`:",
   "",
-  "- `wait`: wait for the existing queued/running review, then re-query. Do not launch a duplicate review.",
-  "- `review-branch`: repair any reported input-coverage problem before retrying; do not repeat an unchanged review that cannot establish coverage. Report an unresolved diagnostic as blocked. Run one `diffowl review --base <base_commit>` using the returned target; first confirm HEAD still equals `target.head_commit` and the checkout is clean.",
+  "- `wait`: repeat the same readiness command with --wait 60 to wait up to one minute for the existing review. Follow its final JSON and exit status. If it still returns `wait`, work is pending.",
+  "- `review-branch`: read the diagnostic first. Confirm the intended base for an empty diff. If the diff is empty at that base or policy skips the entire branch, report the missing checkpoint. A skipped repair can require a full branch review; follow the diagnostic. Repair any collection problem before retrying. Run one `diffowl review --base <base_commit>` using the returned target; first confirm HEAD still equals `target.head_commit` and the checkout is clean.",
   "- `review-uncovered-change`: review only `coverage.uncovered_commits` with `diffowl review --commit <sha>`, each from a clean checkout at that SHA (use a detached linked worktree for historical commits). Preserve the checkpoint and existing repair coverage; re-query from the original handoff checkout before each review.",
-  "- `disposition-findings`: inspect `diffowl findings` and `diffowl findings show <id> --format json`. Use this task's exact review/finding receipts to establish relevance; if scope cannot be proved from CLI evidence and those receipts, report the discovery gap instead of mutating unrelated findings. Verify candidates, then explicitly record fix (with --verified-by), dismiss, or defer through `diffowl findings`, with evidence/reason and --actor agent. The list omits deferred findings: when blockers.deferred is nonzero, inspect IDs from prior lifecycle receipts if available, otherwise report the count and unavailable IDs as a blocker. To act on a deferred finding, reopen it with `diffowl findings reopen <id> --reason <text> --actor agent`, then fix or dismiss it; omission from a later review never resolves a finding. Untracked blockers require an explicit blocked handoff because they have no lifecycle ID.",
+  "- `disposition-findings`: use the IDs and statuses in `blocking_findings` for this branch. Inspect each with `diffowl findings show <id> --format json`. Record a verified fix (--verified-by), dismissal, or deferral through `diffowl findings` with evidence and --actor agent. To act on a deferred finding, reopen it with a reason first. Report any untracked blockers separately because they have no lifecycle ID.",
   "- `commit-or-restore`: handle only authorized local changes, preserving unrelated work, then re-query. If commit or restore authority is missing, report that blocker.",
   "- `inspect-failure` or `repair-dependency`: inspect the failure/diagnostic, repair within scope, then re-query before retrying the exact missing review. Report unresolved failures as blocked.",
   "- `acknowledge-policy-change`: the branch's `.diffowl.yml` produces a different review policy than the merge base's (`policy_change.base_policy_sha256` and `policy_sha256` are the two sides). Never change or loosen review policy (include/exclude, rules, min_confidence, depth, skip_doc_only) to reach readiness, and do not edit, script, or fake the acknowledgement. Stop and tell the user what changed and that they must review it and run themselves in a terminal the exact command in `diagnostic`, `diffowl policy accept --base <target.base_commit>` plus `--depth <depth>` when readiness used `--depth`; it refuses non-interactive callers. Any further policy edit needs a new acknowledgement. If the policy change was not requested, revert it instead.",
@@ -36,6 +36,7 @@ export type AgentPathHookResult =
 export type AgentPathInstructionResult =
   | { kind: "created"; path: string }
   | { kind: "updated"; path: string }
+  | { kind: "current"; path: string }
   | { kind: "skipped" };
 
 export type AgentPathResult = {
@@ -129,7 +130,28 @@ async function upsertAgentInstruction(projectRoot: string): Promise<AgentPathIns
   const path = agentsMarkdownPath(projectRoot);
   const existing = await readOptionalFile(path);
   const next = mergeAgentInstruction(existing);
-  await writeFileAtomic(path, next.content);
+  if (existing === next.content) return { kind: "current", path };
+  let destination = path;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (existing === null) {
+      throw new Error(
+        "AGENTS.md is a dangling symlink. Repair its target, then rerun diffowl init.",
+      );
+    }
+    destination = await realpath(path);
+    const withinProject = relative(await realpath(projectRoot), destination);
+    if (
+      withinProject === ".." ||
+      withinProject.startsWith(`..${sep}`) ||
+      isAbsolute(withinProject)
+    ) {
+      throw new Error(
+        "AGENTS.md links outside this project. Update the shared instructions manually, or point the link at an in-project file and rerun diffowl init.",
+      );
+    }
+  }
+  const mode = existing === null ? undefined : (await stat(destination)).mode;
+  await writeFileAtomic(destination, next.content, mode);
   return { kind: next.kind, path };
 }
 
@@ -142,13 +164,29 @@ function mergeAgentInstruction(existing: string | null): AgentInstructionChange 
     return { content: block, kind: "updated" };
   }
 
-  const start = existing.indexOf(AGENT_PATH_INSTRUCTION_START);
-  if (start !== -1) {
-    const end = existing.indexOf(AGENT_PATH_INSTRUCTION_END, start);
-    const before = existing.slice(0, start);
-    const after =
-      end === -1 ? "" : existing.slice(end + AGENT_PATH_INSTRUCTION_END.length).replace(/^\n/, "");
-    return { content: ensureTrailingNewline(`${before}${block}${after}`), kind: "updated" };
+  const markers = existing
+    .split(/\r?\n/)
+    .filter((line) => line.includes("<!-- DIFFOWL:AGENT-PATH:"));
+  if (markers.length > 0) {
+    if (
+      markers.length !== 2 ||
+      markers[0] !== AGENT_PATH_INSTRUCTION_START ||
+      markers[1] !== AGENT_PATH_INSTRUCTION_END
+    ) {
+      throw new Error(
+        `Repair the DiffOwl block in AGENTS.md. Put exactly one ${AGENT_PATH_INSTRUCTION_START} before one ${AGENT_PATH_INSTRUCTION_END}, each on its own line around the managed instructions, then rerun diffowl init.`,
+      );
+    }
+    const start = existing.indexOf(AGENT_PATH_INSTRUCTION_START);
+    const end = existing.indexOf(AGENT_PATH_INSTRUCTION_END) + AGENT_PATH_INSTRUCTION_END.length;
+    const newline = existing.startsWith("\r\n", start + AGENT_PATH_INSTRUCTION_START.length)
+      ? "\r\n"
+      : "\n";
+    return {
+      content:
+        existing.slice(0, start) + block.trimEnd().replaceAll("\n", newline) + existing.slice(end),
+      kind: "updated",
+    };
   }
 
   const prefix = existing.endsWith("\n") ? existing : `${existing}\n`;
@@ -160,10 +198,6 @@ function renderInstructionBlock(): string {
   return `${AGENT_PATH_INSTRUCTION_START}\n${AGENT_PATH_INSTRUCTION}\n${AGENT_PATH_INSTRUCTION_END}\n`;
 }
 
-function ensureTrailingNewline(content: string): string {
-  return content.endsWith("\n") ? content : `${content}\n`;
-}
-
 async function readOptionalFile(path: string): Promise<string | null> {
   try {
     return await readFile(path, "utf-8");
@@ -173,9 +207,13 @@ async function readOptionalFile(path: string): Promise<string | null> {
   }
 }
 
-async function writeFileAtomic(path: string, content: string): Promise<void> {
+async function writeFileAtomic(
+  path: string,
+  content: string,
+  mode: number | undefined,
+): Promise<void> {
   const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf-8");
+  await writeFile(tempPath, content, { encoding: "utf-8", mode });
   try {
     await rename(tempPath, path);
   } catch (error) {

@@ -82,6 +82,8 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
    When the review finishes, DiffOwl prints a count of errors, warnings, and suggestions, and the path of the new report file, such as `.diffowl/reviews/review-<timestamp>-<id>.md`. If the model finds nothing, DiffOwl prints `No issues found.` That is a valid result.
 
+   To find that report later, run `diffowl reports` for the current commit or `diffowl reports --commit <sha>` for an earlier one. The same commands find reports produced by the post-commit hook.
+
 5. List the open findings:
 
    ```bash

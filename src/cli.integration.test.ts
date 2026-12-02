@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import {
@@ -9,6 +9,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -30,6 +31,12 @@ import { MIGRATION_001_INITIAL_SCHEMA } from "./state/migrations/001-initial-sch
 import { MIGRATION_002_BASE_REVIEW_TARGET } from "./state/migrations/002-base-review-target.js";
 import { suggestPossibleDuplicates } from "./state/possible-duplicates.js";
 import { reconcileReviewFindings } from "./state/reconcile.js";
+import { createSingleReviewAssignment } from "./review/provenance.js";
+import { assignReviewExecutor } from "./review/executor.js";
+import { defaultReviewPipelineDeps, runReviewPipeline } from "./review/run.js";
+import * as processLease from "./state/process-lease.js";
+import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
+import type { ReviewFinding } from "./review/types.js";
 import { getBranchDiff, getCommitComparison } from "./git/diff.js";
 import { loadConfigFromRoot } from "./config.js";
 import { reviewPolicySha256 } from "./review/coverage.js";
@@ -116,6 +123,22 @@ const ClaudeSettingsSchema = z.object({
 let tempDirs: string[] = [];
 
 describe("first-run setup CLI", () => {
+  it("reuses the saved model and preserves project policy when setup runs again", async () => {
+    const repo = await createRepo("diffowl-repeat-init-", { localModel: false });
+    const policy = "# Give our slower reviewer extra time.\ntimeout: 480\n";
+    await writeFile(join(repo, ".diffowl.yml"), policy);
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd: repo, env: { DIFFOWL_MODEL: "" } });
+    await run("backend", "claude");
+    await run("model", "sonnet");
+
+    const setup = await run("init");
+
+    expect(setup.stdout).toContain("sonnet");
+    expect(setup.stdout).toContain("Skipped setup prompts (no terminal)");
+    expect(await readFile(join(repo, ".diffowl.yml"), "utf8")).toBe(policy);
+  });
+
   it.each([
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
@@ -181,6 +204,64 @@ describe("first-run setup CLI", () => {
 });
 
 describe("readiness CLI", () => {
+  it("waits for queued work and prints the next action once it settles", async () => {
+    const repo = await createRepo("diffowl-wait-");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await commitAll(repo, "base");
+    await writeFile(join(repo, "price.ts"), "export const price = 12;\n");
+    await commitAll(repo, "change");
+    const head = (await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout;
+    const queue = join(repo, ".diffowl", "pending-reviews");
+    await mkdir(queue);
+    const marker = join(queue, head);
+    await writeFile(marker, JSON.stringify({ sha: head, queuedAt: new Date().toISOString() }));
+
+    const args = [cliPath, "readiness", "--base", "HEAD~1", "--depth", "shallow"];
+    const json = (...extra: string[]) =>
+      execa(process.execPath, [...args, "--format", "json", ...extra], {
+        cwd: repo,
+        reject: false,
+        timeout: 15_000,
+      });
+    const pending = await json();
+    const started = performance.now();
+    const timedOut = await json("--wait", "1");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(990);
+    expect(timedOut.exitCode).toBe(1);
+    expect(timedOut.stderr).toBe("");
+    expect(JSON.parse(timedOut.stdout)).toEqual(JSON.parse(pending.stdout));
+    expect(JSON.parse(timedOut.stdout)).toMatchObject({ next_action: "wait", exit_code: 1 });
+
+    const waiting = execa(process.execPath, [...args, "--wait", "15"], {
+      cwd: repo,
+      reject: false,
+    });
+    for await (const line of waiting.iterable({ from: "stderr" })) {
+      if (line.includes("Waiting for the pending review")) await unlink(marker);
+    }
+    const result = await waiting;
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("diffowl review --base");
+    expect(result.stdout).toContain("--depth shallow");
+    const settled = await json("--wait", "300");
+    expect(settled.exitCode).toBe(1);
+    expect(JSON.parse(settled.stdout)).toMatchObject({
+      next_action: "review-branch",
+      exit_code: 1,
+    });
+    expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(false);
+  }, 30_000);
+
+  it("rejects an invalid readiness wait duration before querying", async () => {
+    const result = await execa(process.execPath, [cliPath, "readiness", "--wait", "1second"], {
+      reject: false,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Expected a nonnegative whole number of seconds");
+  });
+
   // Sequential CLI/Git launches can exceed 30s on Windows CI; allow 60s.
   it("drives agent handoff through waiting, exact coverage, and auditable dispositions", async () => {
     const repo = await createRepo("diffowl-handoff-cli-", { localModel: false });
@@ -248,6 +329,8 @@ describe("readiness CLI", () => {
     };
 
     expect(await query()).toMatchObject({ result: "not-ready", next_action: "review-branch" });
+    const branchAdvice = await run("readiness", "--base", "main", "--depth", "shallow");
+    expect(branchAdvice.stdout).toContain(`diffowl review --base ${base} --depth shallow`);
     const queue = join(repo, ".diffowl", "pending-reviews");
     await mkdir(queue);
     const pendingPath = join(queue, head);
@@ -276,6 +359,10 @@ describe("readiness CLI", () => {
     });
     const backlog = JSON.parse((await run("findings", "list", "--format", "json")).stdout);
     const findingId = backlog.findings[0].finding.id;
+    expect((await query()).blocking_findings).toEqual([{ id: findingId, status: "open" }]);
+    expect((await run("readiness", "--base", "main")).stdout).toContain(
+      `diffowl findings show ${findingId}`,
+    );
     const fixed = await run(
       "findings",
       "fix",
@@ -312,6 +399,7 @@ describe("readiness CLI", () => {
       worktree_clean: true,
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [], uncovered_commits: [] },
       blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
+      blocking_findings: [],
       diagnostic: null,
     });
     await writeFile(join(repo, "price.ts"), "export const price = 13;\n");
@@ -366,6 +454,7 @@ describe("readiness CLI", () => {
       result: "not-ready",
       next_action: "disposition-findings",
       blockers: { deferred: 1 },
+      blocking_findings: [{ id: findingId, status: "deferred" }],
     });
     const deferredDetail = JSON.parse(
       (await run("findings", "show", findingId, "--format", "json")).stdout,
@@ -398,6 +487,18 @@ describe("readiness CLI", () => {
     );
     expect(refixed.exitCode, refixed.stderr).toBe(0);
     expect(await query()).toMatchObject({ result: "ready", blockers: { deferred: 0 } });
+
+    const gaps: string[] = [];
+    for (const price of [14, 15]) {
+      await writeFile(join(repo, "price.ts"), `export const price = ${price};\n`);
+      await commitAll(repo, `change price to ${price}`);
+      gaps.push((await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout);
+    }
+    const repairAdvice = await run("readiness", "--base", "main", "--depth", "default");
+    expect(repairAdvice.stdout.match(/diffowl review [^\n]+/g)).toEqual(
+      gaps.map((commit) => `diffowl review --commit ${commit} --depth default`),
+    );
+    expect(repairAdvice.stdout).toContain("detached");
   }, 60_000);
 
   it("emits one deterministic JSON document and distinguishes missing evidence from operational failure", async () => {
@@ -428,6 +529,7 @@ describe("readiness CLI", () => {
       schema_version: 1,
       reason: "missing-review",
       exit_code: 1,
+      diagnostic: expect.stringContaining("no committed changes"),
     });
     const repeat = await execa(process.execPath, args, { cwd: repo, reject: false });
     expect(repeat.stdout).toBe(first.stdout);
@@ -436,8 +538,8 @@ describe("readiness CLI", () => {
       reject: false,
     });
     expect(human.exitCode).toBe(first.exitCode);
-    expect(human.stdout).toContain("Not ready: missing review.");
-    expect(human.stdout).toContain("Run a full branch review");
+    expect(human.stdout).toContain("no committed changes");
+    expect(human.stdout).not.toContain("diffowl review --base");
     expect(human.stdout).toContain(JSON.parse(first.stdout).target.head_commit.slice(0, 12));
     expect(await readdir(join(repo, ".diffowl"))).toEqual([]);
     await writeFile(join(repo, ".diffowl", "state.db"), "invalid database");
@@ -490,6 +592,39 @@ describe("readiness CLI", () => {
       "policy-acknowledgements.json",
     );
   });
+
+  it("explains why a skipped documentation-only branch cannot establish coverage", async () => {
+    const repo = await createRepo("diffowl-readiness-skip-", { skipDocOnly: true });
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd: repo, reject: false });
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n.diffowl.yml\n");
+    await commitAll(repo, "base with local review settings");
+    await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+    await writeFile(join(repo, "README.md"), "Describe this project.\n");
+    await commitAll(repo, "describe project");
+    const skipped = await run("review", "--base", "main", "--format", "json");
+    expect(skipped.exitCode, skipped.stderr).toBe(0);
+    expect(JSON.parse(skipped.stdout).review.skipped_reason).toBe("documentation-only");
+    const readiness = await run("readiness", "--base", "main", "--format", "json");
+    expect(JSON.parse(readiness.stdout)).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+      diagnostic: expect.stringContaining("skip_doc_only"),
+    });
+    expect((await run("readiness", "--base", "main")).stdout).not.toContain(
+      "diffowl review --base",
+    );
+    const configPath = join(repo, ".diffowl.yml");
+    const config = await readFile(configPath, "utf8");
+    await writeFile(configPath, config.replace("skip_doc_only: true", "skip_doc_only: false"));
+    expect((await run("readiness", "--base", "main")).stdout).toContain("diffowl review --base");
+    await writeFile(configPath, config);
+    await writeFile(join(repo, "price.ts"), "export const price = 2;\n");
+    await commitAll(repo, "change code");
+    const actionable = await run("readiness", "--base", "main");
+    expect(actionable.stdout).toContain("diffowl review --base");
+    expect(actionable.stdout).not.toContain("skip_doc_only");
+  }, 30_000);
 });
 
 beforeAll(async () => {
@@ -554,9 +689,15 @@ describe("diffowl CLI", () => {
       ].join("\n"),
     );
 
-    const interactive = await run("model");
-    expect(interactive.exitCode).toBe(1);
-    expect(interactive.stderr).toContain("diffowl model sonnet");
+    const current = await run("model");
+    expect(current.exitCode).toBe(0);
+    expect(current.stdout).toContain("Claude model: sonnet (local)");
+    expect(current.stderr).toBe("");
+
+    await run("model", "--reset");
+    const unset = await run("model");
+    expect(unset.exitCode).toBe(1);
+    expect(unset.stderr).toContain("diffowl model sonnet");
   });
 
   it("includes Claude in backend help and runtime status", async () => {
@@ -674,6 +815,12 @@ describe("diffowl CLI", () => {
         stale: false,
         reason: "No post-commit hook found",
       },
+      failure: {
+        commit: "failed-a",
+        exit_code: 1,
+        timestamp: "2026-09-01T00:01:00.000Z",
+        message: "Review timed out after 900s",
+      },
       queue: {
         pending_count: 4,
         first_attempt_count: 1,
@@ -707,7 +854,34 @@ describe("diffowl CLI", () => {
     expect(text.stdout).toContain("Retry: failed-a");
     expect(text.stdout).toContain("In progress: active-c");
     expect(text.stdout).toContain("Retry: stale-d");
+    expect(text.stdout).toContain("failed-a at 2026-09-01T00:01:00.000Z (exit 1)");
+    expect(text.stdout).toContain("Review timed out after 900s");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "shows when an ordinary Git hook cannot execute",
+    async () => {
+      const repo = await createRepo("diffowl-cli-hook-permissions-");
+      await execa(process.execPath, [cliPath, "hook", "install"], { cwd: repo });
+      const hook = join(repo, ".git", "hooks", "post-commit");
+      await chmod(hook, 0o644);
+      const args = [cliPath, "hook", "status"];
+      const text = await execa(process.execPath, args, { cwd: repo });
+      expect(text.stdout).toContain("not executable");
+      expect(text.stdout).not.toContain("up to date");
+      const json = await execa(process.execPath, [...args, "--format", "json"], { cwd: repo });
+      expect(JSON.parse(json.stdout)).toMatchObject({
+        hook: { installed: true, stale: true },
+        failure: null,
+      });
+
+      await unlink(hook);
+      await mkdir(hook);
+      const unreadable = await execa(process.execPath, args, { cwd: repo });
+      expect(unreadable.stdout).toContain("Cannot read hook file");
+      expect(unreadable.stdout).not.toContain("up to date");
+    },
+  );
 
   it("does not load model overrides for unrelated commands", async () => {
     const repo = await createRepo("diffowl-cli-server-model-");
@@ -1699,33 +1873,62 @@ describe("diffowl CLI", () => {
     expect(stdout).toContain("--fail-on-findings");
   });
 
-  it("treats the removed chat command as unknown", async () => {
+  it("identifies unknown commands and suggests the intended command for a typo", async () => {
     const { stdout } = await execa("node", [cliPath, "--help"]);
     const chatResult = await execa("node", [cliPath, "chat"], { reject: false });
-    const unknownResult = await execa("node", [cliPath, "not-a-command"], { reject: false });
+    const typo = await execa("node", [cliPath, "reeview"], { reject: false });
 
     expect(stdout).not.toMatch(/^\s+chat(?:\s|$)/m);
-    expect(chatResult).toMatchObject({
-      exitCode: unknownResult.exitCode,
-      stderr: unknownResult.stderr,
-    });
+    expect(chatResult.exitCode).toBe(1);
+    expect(chatResult.stderr).toContain("unknown command 'chat'");
+    expect(typo.exitCode).toBe(1);
+    expect(typo.stderr).toContain("unknown command 'reeview'");
+    expect(typo.stderr).toContain("Did you mean review?");
   });
 
   it.each([
-    { args: ["--staged", "--commit", "HEAD"], message: "--staged and --commit" },
-    { args: ["--staged", "--base"], message: "--staged and --base" },
-    { args: ["--commit", "HEAD", "--base"], message: "--commit and --base" },
-    { args: ["--commit", "", "--base"], message: "--commit and --base" },
-  ])("rejects conflicting review targets: $message", async ({ args, message }) => {
-    const repo = await createRepo("diffowl-cli-conflict-");
+    { args: ["--staged", "--commit", "HEAD"], message: "--staged and --commit", model: "" },
+    { args: ["--staged", "--base"], message: "--staged and --base", model: "provider/model" },
+    { args: ["--commit", "HEAD", "--base"], message: "--commit and --base", model: "" },
+    { args: ["--commit", "", "--base"], message: "--commit and --base", model: "" },
+  ])(
+    "rejects conflicting review targets before first-time setup: $message",
+    async ({ args, message, model }) => {
+      const repo = await mkdtemp(join(tmpdir(), "diffowl-cli-conflict-"));
+      tempDirs.push(repo);
+      await execa("git", ["init"], { cwd: repo });
+      const result = await execa("node", [cliPath, ...args, "--format", "json"], {
+        cwd: repo,
+        reject: false,
+        env: { DIFFOWL_BACKEND: "opencode", DIFFOWL_MODEL: model },
+      });
 
-    const result = await execa("node", [cliPath, "review", ...args], {
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stderr).error.message).toBe(`Cannot use ${message} together`);
+      expect(await readdir(repo)).toEqual([".git"]);
+    },
+  );
+
+  it.each([
+    {
+      label: "an invalid depth",
+      args: ["--depth", "deep"],
+      message: /Invalid review depth: deep.*shallow.*default/,
+    },
+    { label: "an unborn HEAD", args: [], message: /No commits found.*--staged/ },
+  ])("reports $label before first-time setup", async ({ args, message }) => {
+    const repo = await mkdtemp(join(tmpdir(), "diffowl-cli-preflight-"));
+    tempDirs.push(repo);
+    await execa("git", ["init"], { cwd: repo });
+    const result = await execa(process.execPath, [cliPath, "review", ...args, "--format", "json"], {
       cwd: repo,
       reject: false,
+      env: { DIFFOWL_MODEL: "" },
     });
 
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(`Cannot use ${message} together`);
+    expect(JSON.parse(result.stderr).error.message).toMatch(message);
+    expect(await readdir(repo)).toEqual([".git"]);
   });
 
   it.each([
@@ -1938,6 +2141,265 @@ describe.skipIf(process.platform !== "linux" || !hasUtilLinuxScript())(
     }, 30_000);
   },
 );
+
+describe("diffowl reports", () => {
+  it("finds published reports for the requested commit from a linked worktree", async () => {
+    const repo = await realpath(await createRepo("diffowl-reports-", { skipDocOnly: true }));
+    await writeFile(join(repo, "README.md"), "base\n");
+    await commitAll(repo, "base");
+    const base = (await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout;
+    const run = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd });
+    const empty = await run(repo, "reports", "--format", "json");
+    expect(JSON.parse(empty.stdout)).toEqual({
+      schema_version: 1,
+      commit: base,
+      count: 0,
+      reports: [],
+    });
+    expect(existsSync(join(repo, ".diffowl/state.db"))).toBe(false);
+
+    await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+    await writeFile(join(repo, "README.md"), "feature\n");
+    await commitAll(repo, "feature docs");
+    const head = (await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout;
+    const commitReport = JSON.parse(
+      (await run(repo, "review", "--commit", "HEAD", "--format", "json")).stdout,
+    );
+    const branchReport = JSON.parse(
+      (await run(repo, "review", "--base", "main", "--format", "json")).stdout,
+    );
+    // Also exercise older rows that stored the report path relative to its project.
+    await updatePersistedReview(join(repo, ".diffowl"), commitReport.review.id, {
+      reportPath: join(".diffowl", "reviews", basename(commitReport.review.report_path)),
+    });
+    await writeFile(join(repo, "README.md"), "staged\n");
+    await execa("git", ["add", "README.md"], { cwd: repo });
+    await run(repo, "review", "--staged", "--format", "json");
+
+    const worktree = join(dirname(repo), `${basename(repo)}-worktree`);
+    tempDirs.push(worktree);
+    await execa("git", ["worktree", "add", "--detach", worktree, base], { cwd: repo });
+    const foreign = await run(worktree, "reports", "--format", "json");
+    expect(JSON.parse(foreign.stdout)).toMatchObject({ commit: base, count: 0 });
+    const selected = await run(worktree, "reports", "--commit", "feature", "--format", "json");
+    expect(JSON.parse(selected.stdout)).toMatchObject({
+      commit: head,
+      count: 2,
+      reports: [
+        {
+          review_id: branchReport.review.id,
+          target_kind: "base",
+          base_commit: base,
+          skipped_reason: "documentation-only",
+          report_path: branchReport.review.report_path,
+        },
+        {
+          review_id: commitReport.review.id,
+          target_kind: "commit",
+          base_commit: base,
+          skipped_reason: "documentation-only",
+          report_path: commitReport.review.report_path,
+        },
+      ],
+    });
+    const human = await run(worktree, "reports", "--commit", "feature");
+    expect(human.stdout).toContain("skipped (documentation-only)");
+    expect(human.stdout).toContain(branchReport.review.report_path);
+    await expect(access(branchReport.review.report_path)).resolves.toBeUndefined();
+
+    const archived = join(
+      repo,
+      ".diffowl",
+      "reviews",
+      "resolved",
+      basename(branchReport.review.report_path),
+    );
+    await mkdir(dirname(archived));
+    await rename(branchReport.review.report_path, archived);
+    await unlink(commitReport.review.report_path);
+    const moved = await run(worktree, "reports", "--commit", "feature", "--format", "json");
+    expect(JSON.parse(moved.stdout).reports).toMatchObject([
+      {
+        location: "archived",
+        recorded_path: branchReport.review.report_path,
+        report_path: archived,
+      },
+      { location: "missing", report_path: null },
+    ]);
+    const missing = await run(worktree, "reports", "--commit", "feature");
+    expect(missing.stdout).toContain(archived);
+    expect(missing.stdout).toContain("missing");
+  }, 30_000);
+
+  it("distinguishes unavailable commits from commits with no reports", async () => {
+    const repo = await createRepo("diffowl-reports-unborn-");
+    for (const [ref, message] of [
+      ["HEAD", "No commit at HEAD"],
+      ["unknown-ref", "Invalid commit ref: unknown-ref"],
+    ] as const) {
+      const result = await execa(
+        process.execPath,
+        [cliPath, "reports", "--commit", ref, "--format", "json"],
+        {
+          cwd: repo,
+          reject: false,
+        },
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        error: { message: expect.stringContaining(message) },
+      });
+    }
+    expect(existsSync(join(repo, ".diffowl/state.db"))).toBe(false);
+  });
+});
+
+describe("diffowl findings list", () => {
+  it("lets a reviewer find a deferred item after it leaves the default backlog", async () => {
+    const repo = await createRepo("diffowl-cli-findings-filter-");
+    const { findingId } = await seedOpenFinding(repo, "fixture-head");
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, "findings", ...args], { cwd: repo });
+    await run("defer", findingId, "--reason", "Waiting for an upstream fix");
+
+    expect(JSON.parse((await run("list", "--format", "json")).stdout)).toEqual({
+      schema_version: 1,
+      count: 0,
+      findings: [],
+    });
+    const filtered = await run("list", "--status", "deferred", "--format", "json");
+    expect(JSON.parse(filtered.stdout)).toMatchObject({
+      schema_version: 1,
+      count: 1,
+      findings: [{ finding: { id: findingId, status: "deferred" } }],
+    });
+    expect((await run("list", "--status", "fixed")).stdout).toBe("No fixed findings.");
+    const human = await run("list", "--status", "deferred");
+    expect(human.stdout).toContain("Deferred findings: 1");
+    expect(human.stdout).not.toContain("findings fix");
+  });
+});
+
+describe("numbered report findings", () => {
+  it("resolves the number displayed by the current checkout's report", async () => {
+    const repo = await createRepo("diffowl-numbered-findings-");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await mkdir(join(repo, "src"));
+    await writeFile(join(repo, "src/app.ts"), "first();\nsecond();\nthird();\n");
+    await commitAll(repo, "initial");
+    const run = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd });
+    const findings: ReviewFinding[] = ["first()", "second()", ""].map((evidence, index) => ({
+      file: "src/app.ts",
+      line: index + 1,
+      severity: "warning",
+      confidence: "high",
+      title: `Concern ${index + 1}`,
+      body: "Check this call.",
+      evidence,
+    }));
+    const config = {
+      ...(await loadConfigFromRoot(repo)),
+      model: "test",
+      reasoning: { kind: "backend-default" as const },
+    };
+    const assignment = createSingleReviewAssignment(
+      {
+        backend: "codex",
+        requestedModel: "test",
+        source: { backend: "command", model: "command" },
+      },
+      config.reasoning,
+    );
+    const review = async (cwd: string) => {
+      const previous = process.cwd();
+      process.chdir(cwd);
+      resetSharedDiffOwlDirForTests();
+      const probe = vi.spyOn(processLease, "isProcessLeaseAlive").mockResolvedValue(true);
+      const lease = vi.spyOn(processLease, "startProcessLease").mockResolvedValue({
+        identity: { schemaVersion: 1, port: 1, token: "f6a8aef7-654b-4008-9649-e25ba1bf0045" },
+        close() {},
+      });
+      try {
+        const result = await runReviewPipeline(
+          {
+            target: { kind: "last-commit" },
+            config,
+            projectRoot: process.cwd(),
+            diffOwlDir: join(repo, ".diffowl"),
+            depth: "default",
+            verbose: true,
+            timings: [],
+            persistEmptyDiff: false,
+          },
+          {
+            ...defaultReviewPipelineDeps,
+            createExecutor: () =>
+              assignReviewExecutor(assignment, {
+                execute: async () => ({
+                  review: { report: { summary: "Reviewed", findings }, sessionId: "numbered" },
+                  timings: [],
+                }),
+              }),
+          },
+        );
+        if (result.kind !== "completed") throw new Error("Expected published report");
+        return result.reportPath;
+      } finally {
+        probe.mockRestore();
+        lease.mockRestore();
+        process.chdir(previous);
+        resetSharedDiffOwlDirForTests();
+      }
+    };
+    await review(repo);
+    const dismiss = await run(
+      repo,
+      "findings",
+      "dismiss",
+      "latest:1",
+      "--reason",
+      "Already validated.",
+    );
+    const firstId = z
+      .object({ finding: z.object({ id: z.string() }) })
+      .parse(JSON.parse(dismiss.stdout)).finding.id;
+    const reportPath = await review(repo);
+    const report = await readFile(reportPath, "utf8");
+    const secondId = /#### Finding 1 \(`(fnd_[\w-]+)`\)/.exec(report)?.[1];
+    expect(secondId).toBeDefined();
+    expect(report).toContain(`#### Finding 3 (\`${firstId}\`)`);
+    const archivedDir = join(dirname(reportPath), "resolved");
+    await mkdir(archivedDir, { recursive: true });
+    await rename(reportPath, join(archivedDir, basename(reportPath)));
+    const fix = await run(
+      repo,
+      "findings",
+      "fix",
+      "latest:1",
+      "--note",
+      "Handled.",
+      "--verified-by",
+      "pnpm test",
+    );
+    expect(JSON.parse(fix.stdout)).toMatchObject({ finding: { id: secondId, status: "fixed" } });
+    await expect(run(repo, "findings", "show", "latest:2")).rejects.toThrow("no durable");
+    const suppressed = await run(repo, "findings", "show", "latest:3", "--format", "json");
+    expect(JSON.parse(suppressed.stdout)).toMatchObject({ finding: { id: firstId } });
+
+    const linked = await mkdtemp(join(tmpdir(), "diffowl-numbered-linked-"));
+    tempDirs.push(linked);
+    await execa("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: repo });
+    await review(linked);
+    // The linked checkout's report reopens the fixed finding as regressed.
+    // A positional mutation in the original checkout must never target that report.
+    await expect(
+      run(repo, "findings", "dismiss", "latest:1", "--reason", "wrong checkout"),
+    ).rejects.toThrow("checkout");
+  }, 30_000);
+});
 
 describe("diffowl findings summary", () => {
   it("surfaces a reachable open finding, then nothing once it is resolved", async () => {

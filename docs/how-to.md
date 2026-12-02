@@ -6,6 +6,8 @@ These guides assume DiffOwl is installed and `diffowl init` has run in your repo
 
 DiffOwl uses OpenCode unless you select another backend. The backend and model choice stay in the gitignored `.diffowl/preferences.yml`, so each person picks their own. To select a backend before you run `diffowl init`, run `diffowl backend <name>` first.
 
+You can rerun `diffowl init` to configure agent instructions and hooks. Setup reuses the saved model for your selected backend and preserves your existing `.diffowl.yml`. To change models, run `diffowl model <model-id>` or choose one interactively with `diffowl model` in a terminal. In a script, `diffowl model` prints your effective selection.
+
 ### OpenCode
 
 1. Install OpenCode and connect a model provider:
@@ -117,7 +119,11 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
    diffowl findings
    ```
 
-2. Read one finding in full. You can name it by ID, by a unique ID prefix, or as `latest:N`:
+   To revisit postponed work, run `diffowl findings list --status deferred`.
+   The same filter accepts `open`, `regressed`, `dismissed`, and `fixed`.
+   When a deferral ends, use `diffowl findings reopen <id> --reason "<what changed>"` before recording the fix or dismissal.
+
+2. Read one finding in full. You can name it by ID, by a unique ID prefix, or by the number in your most recent report with `latest:N`. If another checkout has published a newer report, use the ID printed beside the finding.
 
    ```bash
    diffowl findings show fnd_abc
@@ -166,6 +172,8 @@ diffowl hook install
 
 The hook queues each commit and returns control to your terminal at once. Review output goes to `.diffowl/hook.log`. If a hook review fails, it stays pending and runs again after a later commit. The next foreground DiffOwl command also prints a retry command.
 
+Run `diffowl reports --commit <sha>` with the SHA from the hook message to find the saved Markdown. Use `diffowl reports` if you are still at that commit. From a linked worktree, these commands return paths to the shared checkout. If the list is empty, `diffowl hook status` shows queued and running reviews. When a failure is available, it prints the commit, timestamp, exit code, and recorded message. Scripts can read the `failure` field in `diffowl hook status --format json`.
+
 To check or remove the hook:
 
 ```bash
@@ -198,6 +206,8 @@ Agents use the JSON form and follow its `next_action` field:
 ```bash
 diffowl readiness --base main --format json
 ```
+
+When a review is already running or queued, `diffowl readiness --base main --wait 60 --format json` polls for up to 60 seconds. It prints one result when there is an action to take or the wait ends. If the review is still pending, the result says `wait` and the command exits 1. Use the same base and depth as your first query.
 
 The [agent handoff workflow](agent-handoff.md) has the full loop and adapters for Codex, Claude Code, Cursor, and other agents. `diffowl init` can add the same instructions to `AGENTS.md`. The [readiness contract](readiness-contract.md) defines the policy and its limits.
 

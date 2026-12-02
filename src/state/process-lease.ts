@@ -18,6 +18,10 @@ export interface OwnedProcessLease {
   close(): void;
 }
 
+export class ProcessLeaseStartupError extends Error {
+  override name = "ProcessLeaseStartupError";
+}
+
 export async function startProcessLease(): Promise<OwnedProcessLease> {
   const token = randomUUID();
   const server = createServer((socket) => {
@@ -29,11 +33,18 @@ export async function startProcessLease(): Promise<OwnedProcessLease> {
     // A failed listener makes the next lease probe stale without aborting the active review.
   });
 
-  const port = await listenOnLoopback(server);
+  const port = await listenOnLoopback(server).catch((cause: Error) => {
+    throw new ProcessLeaseStartupError(
+      `DiffOwl could not start its local review listener on ${LOOPBACK_ADDRESS}: ${cause.message}`,
+      { cause },
+    );
+  });
   const identity = ProcessLeaseSchema.parse({ schemaVersion: 1, port, token });
   if (!(await isProcessLeaseAlive(identity))) {
     server.close();
-    throw new Error("Could not verify the DiffOwl process lease.");
+    throw new ProcessLeaseStartupError(
+      `DiffOwl could not verify its local review listener on ${LOOPBACK_ADDRESS}.`,
+    );
   }
   server.unref();
 

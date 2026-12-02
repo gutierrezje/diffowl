@@ -1,5 +1,5 @@
-import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { access, chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
@@ -142,6 +142,19 @@ export async function checkHookStale(): Promise<HookStatus> {
 
   if (!content.includes(HOOK_MARKER)) {
     return { installed: false, stale: false, reason: "Hook exists but is not diffowl-managed" };
+  }
+
+  if (target.kind === "git" && process.platform !== "win32") {
+    try {
+      await access(hookPath, constants.X_OK);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        installed: true,
+        stale: true,
+        reason: `Post-commit hook is not executable: ${message}`,
+      };
+    }
   }
 
   let command: HookCommand;
@@ -367,7 +380,10 @@ else
   DIFFOWL_LOG_DIR=".diffowl"
 fi
 DIFFOWL_LOG_FILE="$DIFFOWL_LOG_DIR/hook.log"
-mkdir -p "$DIFFOWL_LOG_DIR"`;
+mkdir -p "$DIFFOWL_LOG_DIR"
+if [ ! -e "$DIFFOWL_LOG_DIR/.gitignore" ] && [ ! -L "$DIFFOWL_LOG_DIR/.gitignore" ]; then
+  (set -C; echo '*' > "$DIFFOWL_LOG_DIR/.gitignore") 2>/dev/null || :
+fi`;
 }
 
 function generateHookScript(command: HookCommand): string {

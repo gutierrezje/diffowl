@@ -17,10 +17,12 @@ export type ReviewSeverity = z.output<typeof ReviewSeveritySchema>;
 export type { ReviewConfidence } from "../config.js";
 export type { ReviewUsage, ReviewUsageTokens } from "./usage.js";
 
+export const FindingStatusSchema = z.enum(["open", "regressed", "deferred", "dismissed", "fixed"]);
+
 export const DurableFindingMetadataSchema = z.object({
   id: z.string(),
   classification: z.enum(["new", "existing", "regressed"]),
-  status: z.enum(["open", "deferred", "dismissed", "fixed", "regressed"]),
+  status: FindingStatusSchema,
   lifecycleSuppressed: z.boolean().optional(),
 });
 

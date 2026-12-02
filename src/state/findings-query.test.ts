@@ -7,7 +7,7 @@ import {
   deferFindingByLocator,
   dismissFindingByLocator,
   fixFindingByLocator,
-  listUnresolvedFindings,
+  listFindingItems,
   LocatorAmbiguousError,
   LocatorNotFoundError,
   reopenFindingByLocator,
@@ -41,7 +41,7 @@ describe("findings query", () => {
     await withFindingDatabase(dir, (db) => {
       const review = insertReview(db, baseReview());
       reconcileReviewFindings(db, review.id, [candidate]);
-      const items = listUnresolvedFindings(db);
+      const items = listFindingItems(db);
       expect(items).toHaveLength(1);
       expect(items[0]?.finding.status).toBe("open");
       expect(items[0]?.observation?.title).toBe(candidate.title);
@@ -49,7 +49,7 @@ describe("findings query", () => {
     });
   });
 
-  it("resolves full ids, prefixes, and latest ordinals", async () => {
+  it("resolves full ids and prefixes before a report is published", async () => {
     const dir = await createTempDir();
     await withFindingDatabase(dir, (db) => {
       const review = insertReview(db, baseReview());
@@ -61,7 +61,7 @@ describe("findings query", () => {
 
       expect(requireFindingDetail(db, findingId).finding.id).toBe(findingId);
       expect(requireFindingDetail(db, findingId.slice(0, 12)).finding.id).toBe(findingId);
-      expect(requireFindingDetail(db, "latest:1").finding.id).toBe(findingId);
+      expect(() => requireFindingDetail(db, "latest:1")).toThrow("no published report");
     });
   });
 
@@ -69,17 +69,18 @@ describe("findings query", () => {
     const dir = await createTempDir();
     await withFindingDatabase(dir, (db) => {
       const review = insertReview(db, baseReview());
-      reconcileReviewFindings(db, review.id, [candidate]);
+      const { observations } = reconcileReviewFindings(db, review.id, [candidate]);
+      const id = observations[0]!.finding.id;
 
-      const dismissed = dismissFindingByLocator(db, "latest:1", {
+      const dismissed = dismissFindingByLocator(db, id, {
         actor: "user",
         reason: "False positive.",
       });
       expect(dismissed.finding.status).toBe("dismissed");
-      expect(listUnresolvedFindings(db)).toHaveLength(0);
+      expect(listFindingItems(db)).toHaveLength(0);
 
       expect(() =>
-        dismissFindingByLocator(db, "latest:1", {
+        dismissFindingByLocator(db, id, {
           actor: "user",
           reason: "Again.",
         }),
@@ -137,7 +138,7 @@ describe("findings query", () => {
 
       expect(() => requireFindingDetail(db, "fnd_")).toThrow(LocatorAmbiguousError);
       expect(() => requireFindingDetail(db, "latest:9")).toThrow(LocatorNotFoundError);
-      expect(listUnresolvedFindings(db)).toHaveLength(2);
+      expect(listFindingItems(db)).toHaveLength(2);
     });
   });
 });

@@ -182,6 +182,42 @@ describe("review readiness", () => {
     });
   });
 
+  it("uses a branch review only when a skipped repair cannot cover the gap and the complete diff includes code", async () => {
+    await writeFile(join(root, ".diffowl.yml"), "skip_doc_only: true\n");
+    await git("add", ".");
+    await git("commit", "-m", "configure documentation skipping");
+    await git("branch", "-f", "main", "HEAD");
+    base = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.ts"), "export const price = 15;\n");
+    await git("commit", "-am", "update price");
+    head = await git("rev-parse", "HEAD");
+    const checkpoint = await reviewBranch();
+    await writeFile(join(root, "README.md"), "Describe the updated price.\n");
+    await git("add", "README.md");
+    await git("commit", "-m", "document price");
+    const gap = await git("rev-parse", "HEAD");
+    const query = () => getReadiness({ projectRoot: root, base: "main", depth: "default" });
+    expect(await query()).toMatchObject({ next_action: "review-uncovered-change" });
+    expect(await pipelineReview([], { kind: "commit", ref: gap })).toMatchObject({
+      kind: "skipped",
+      reason: "documentation-only",
+    });
+    expect(await query()).toMatchObject({
+      next_action: "review-branch",
+      diagnostic: expect.stringContaining(`diffowl review --base ${base} --depth default`),
+      coverage: { checkpoint_review_id: checkpoint, uncovered_commits: [gap] },
+    });
+    await git("restore", "--source=main", "price.ts");
+    await git("commit", "-am", "restore price");
+    const remaining = await query();
+    expect(remaining.diagnostic).toContain("documentation-only");
+    expect(remaining.diagnostic).not.toContain("diffowl review --base");
+    await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+    await git("add", "pnpm-lock.yaml");
+    await git("commit", "-m", "update lockfile");
+    expect((await query()).diagnostic).not.toContain("diffowl review --base");
+  }, 30_000);
+
   it("reports only the gap after the closest available full checkpoint", async () => {
     await reviewBranch();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");

@@ -1,8 +1,12 @@
-import type { HookStatus, PendingReview } from "../git/hooks.js";
+import type { HookFailure, HookStatus, PendingReview } from "../git/hooks.js";
 
 const HOOK_STATUS_SCHEMA_VERSION = 1 as const;
 
-export function renderHookStatusJson(hook: HookStatus, pending: readonly PendingReview[]): string {
+export function renderHookStatusJson(
+  hook: HookStatus,
+  pending: readonly PendingReview[],
+  failure: HookFailure | undefined,
+): string {
   const queued = pending.filter((item) => item.state === "pending");
   const firstAttemptCount = queued.filter((item) => item.attempt === "first-attempt").length;
 
@@ -14,6 +18,14 @@ export function renderHookStatusJson(hook: HookStatus, pending: readonly Pending
         stale: hook.stale,
         reason: hook.reason ?? null,
       },
+      failure: failure
+        ? {
+            commit: failure.commit ?? null,
+            timestamp: failure.timestamp,
+            exit_code: failure.exitCode,
+            message: failure.message ?? null,
+          }
+        : null,
       queue: {
         pending_count: pending.length,
         first_attempt_count: firstAttemptCount,

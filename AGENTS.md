@@ -3,7 +3,7 @@
 **Generated:** 2026-07-09
 **Commit:** 449f08c
 
-Local AI code review CLI. Orchestrates a headless OpenCode server and delegates repo analysis to a local agent.
+Local AI code review CLI for OpenCode, Codex, Claude Code, and Cursor. Git changes are reviewed by the selected backend. Findings, reports, and branch readiness are available through the CLI.
 
 ## Agent skills
 
@@ -128,7 +128,7 @@ reported gaps. An isolated commit or staged review is not a branch checkpoint.
 ## Cursor Cloud specific instructions
 
 - The base env supplies Node `>=22.14.0` and pnpm; bootstrap with `pnpm install --frozen-lockfile`.
-- Full `diffowl review`/`eval` needs an external OpenCode provider (`npm i -g opencode-ai`, then authenticate). Offline surfaces (`hook`, `findings`, config, build/lint/test) run without it.
+- A model-backed review needs a configured backend and model. Run `diffowl backend` to inspect the current checkout's selection. See [backend setup](docs/how-to.md#set-up-a-review-backend) for the supported choices. Report lookup, finding triage, and readiness work offline.
 - `pnpm run test` creates hundreds of throwaway git repos and commits. When the global git config enables commit signing (Cursor Cloud sets `commit.gpgsign=true` with an SSH signing program), every test commit blocks on the signer and the suite times out. Run tests with signing disabled:
 
   ```bash

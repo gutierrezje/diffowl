@@ -8,6 +8,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | ----------------------- | --------------------------------------------------------------------- |
 | `diffowl init`          | Configure DiffOwl in the current repository                           |
 | `diffowl review`        | Run a review. The default command when none is given                  |
+| `diffowl reports`       | Find saved Markdown reports for one commit                            |
 | `diffowl readiness`     | Check branch review coverage and findings without changes             |
 | `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
 | `diffowl findings`      | Inspect and update durable findings                                   |
@@ -32,6 +33,12 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 Commit review compares a commit with its first parent. For a merge commit, the diff is the set of changes that the merge brought into its first-parent branch. That diff is not the pull-request diff.
 
 Branch review matches the committed diff of a pull request. Commit review and branch review do not include staged or unstaged changes.
+
+## Find a report
+
+`diffowl reports` lists saved reports for `HEAD`, newest first. Use `--commit <ref>` to select another commit and `--format json` for review IDs, target kinds, base and merge-base commits, and absolute report paths. A branch review appears under its head commit. Reports from skipped reviews include the skip reason. An empty list means DiffOwl has no recorded report path for that commit. Use the path printed by `diffowl review --staged` to revisit a staged review.
+
+The JSON field `report_path` gives the current file location, including files moved into the shared `reviews/resolved/` archive. If the recorded file is missing from the known locations, `report_path` is null and `recorded_path` preserves the original reference.
 
 ## Review options
 
@@ -64,7 +71,7 @@ The default depth keeps the complete diff. `--depth shallow` caps the diff at 12
 
 DiffOwl identifies a finding by its file and the code that the review quotes as evidence. A later review that quotes the same code in the same file matches the existing finding, so the finding keeps its ID and history. A finding without quoted evidence has no durable identity. DiffOwl shows it as untracked, and it cannot receive a disposition.
 
-Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
+Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`. The number follows the latest report’s displayed order, including its optional suppressed section. Numbered lookup requires the latest review to have published a verifiable report from this checkout. A commit-targeted report must match the checkout’s current HEAD. If another worktree published the latest review or the numbering in an older report cannot be verified, use the printed `fnd_` ID. A finding with no durable ID cannot receive a lifecycle disposition.
 
 ### States
 
@@ -77,6 +84,8 @@ Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, 
 | `fixed`     | Fixed, with at least one verification command | No                          | No               |
 
 When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the report. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
+
+Use `diffowl findings list --status <state>` to list one state from the table. For example, `diffowl findings list --status deferred --format json` returns the IDs and latest observations of postponed findings across the repository.
 
 ### Disposition commands
 

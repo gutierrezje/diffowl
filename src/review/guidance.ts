@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProcessLeaseStartupError } from "../state/process-lease.js";
 import { getOpenCodeFailureGuidance } from "../opencode/guidance.js";
 import type { ReviewBackend } from "./backend-selection.js";
 
@@ -13,6 +14,7 @@ export function getReviewBackendFailureGuidance<Failure>(
   backend: ReviewBackend,
   error: Failure,
 ): string[] {
+  if (error instanceof ProcessLeaseStartupError) return [];
   const message = searchableErrorText(error);
   if (backend === "opencode") return getOpenCodeFailureGuidance(message);
 

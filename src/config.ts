@@ -1,6 +1,6 @@
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
 import { OpenCodeModelSchema } from "./review/backend-selection.js";
@@ -172,6 +172,7 @@ function findConfigPath(): string {
   while (true) {
     const candidate = join(dir, CONFIG_FILENAME);
     if (existsSync(candidate)) return candidate;
+    if (existsSync(join(dir, ".git"))) break;
     const parent = join(dir, "..");
     if (parent === dir) break;
     dir = parent;
@@ -251,12 +252,14 @@ export function getProjectRoot(): string {
   return dirname(findConfigPath());
 }
 
-export async function ensureDiffOwlDir(): Promise<string> {
-  const dir = getDiffOwlDir();
+export async function ensureDiffOwlDir(dir = getDiffOwlDir()): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  // The database also accepts custom directories. Only .diffowl is reserved for local state.
+  if (basename(dir) !== ".diffowl") return dir;
   try {
-    await access(dir);
-  } catch {
-    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, ".gitignore"), "*\n", { flag: "wx" });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
   }
   return dir;
 }

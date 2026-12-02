@@ -1,7 +1,26 @@
-import { describe, expect, it } from "vitest";
+import { Server } from "node:net";
+import { describe, expect, it, vi } from "vitest";
+import { startProcessLease } from "../state/process-lease.js";
 import { getReviewBackendFailureGuidance } from "./guidance.js";
 
 describe("getReviewBackendFailureGuidance", () => {
+  it("identifies a blocked local listener before offering backend advice", async () => {
+    const denied = new Error("listen EPERM: operation not permitted 127.0.0.1");
+    const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(() => {
+      throw denied;
+    });
+    try {
+      const failure = await startProcessLease().catch((error: Error) => error);
+      expect(failure).toMatchObject({
+        message: expect.stringContaining(`local review listener on 127.0.0.1: ${denied.message}`),
+        cause: denied,
+      });
+      expect(getReviewBackendFailureGuidance("claude", failure)).toEqual([]);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
   it("directs Cursor SDK authentication failures to its own login", () => {
     const guidance = getReviewBackendFailureGuidance("cursor", "Missing API key").join("\n");
     expect(guidance).toContain("diffowl cursor login");

@@ -339,6 +339,12 @@ describe("installHook", () => {
       expect(stdout).toContain("local hook launcher not found");
       expect(stdout).toContain("diffowl hook install");
       expect(log).toContain("local hook launcher not found");
+      const { stdout: untracked } = await execa(
+        "git",
+        ["ls-files", "--others", "--exclude-standard", "--", ".diffowl"],
+        { cwd: root },
+      );
+      expect(untracked).toBe("");
     },
   );
 

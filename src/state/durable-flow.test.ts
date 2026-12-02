@@ -9,7 +9,7 @@ import {
   deferFindingByLocator,
   dismissFindingByLocator,
   fixFindingByLocator,
-  listUnresolvedFindings,
+  listFindingItems,
 } from "./findings-query.js";
 import { listFindingEvents } from "./repositories/events.js";
 import { getFindingById } from "./repositories/findings.js";
@@ -67,7 +67,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const state = await openStateDatabase(diffOwlDir);
     try {
-      const items = listUnresolvedFindings(state.db);
+      const items = listFindingItems(state.db);
       expect(items).toHaveLength(1);
       expect(items[0]?.occurrence_count).toBe(2);
     } finally {
@@ -126,7 +126,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const stateAfter = await openStateDatabase(diffOwlDir);
     try {
-      expect(listUnresolvedFindings(stateAfter.db)).toHaveLength(0);
+      expect(listFindingItems(stateAfter.db)).toHaveLength(0);
       expect(dismissedReview.reconcile.observations[0]?.suppressed).toBe(true);
       expect(deferredReview.reconcile.observations[0]?.suppressed).toBe(true);
     } finally {
@@ -158,7 +158,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const stateAfterFix = await openStateDatabase(diffOwlDir);
     try {
-      expect(listUnresolvedFindings(stateAfterFix.db)).toHaveLength(0);
+      expect(listFindingItems(stateAfterFix.db)).toHaveLength(0);
     } finally {
       closeStateDatabase(stateAfterFix);
     }
@@ -174,7 +174,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const stateAfter = await openStateDatabase(diffOwlDir);
     try {
-      const backlog = listUnresolvedFindings(stateAfter.db);
+      const backlog = listFindingItems(stateAfter.db);
       expect(backlog).toHaveLength(1);
       expect(backlog[0]?.finding.id).toBe(findingId);
       const events = listFindingEvents(stateAfter.db, findingId).map((event) => event.eventType);
@@ -219,7 +219,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const stateAfter = await openStateDatabase(diffOwlDir);
     try {
-      expect(listUnresolvedFindings(stateAfter.db)).toHaveLength(0);
+      expect(listFindingItems(stateAfter.db)).toHaveLength(0);
       expect(getFindingById(stateAfter.db, repeatedId)?.status).toBe("dismissed");
       expect(getFindingById(stateAfter.db, regressionId)?.status).toBe("fixed");
     } finally {
@@ -242,7 +242,7 @@ describe("durable 0.3 lifecycle flow", () => {
 
     const stateAfter = await openStateDatabase(diffOwlDir);
     try {
-      const backlog = listUnresolvedFindings(stateAfter.db);
+      const backlog = listFindingItems(stateAfter.db);
       expect(backlog).toHaveLength(1);
       expect(backlog[0]?.finding.id).toBe(openId);
       expect(backlog[0]?.finding.status).toBe("open");
