@@ -10,6 +10,8 @@ import type { ReviewInputIdentity } from "./provenance.js";
 
 export const REPORT_SCHEMA_VERSION = 2 as const;
 
+const OUTSIDE_CHANGED_FILES_HEADING = "Outside Changed Files";
+
 type ReviewMetadata = {
   schema_version: typeof REPORT_SCHEMA_VERSION;
   review_id: string;
@@ -59,37 +61,21 @@ export function renderMarkdown(report: ReviewReport): string {
     for (const [index, finding] of report.findings.entries()) {
       lines.push(formatFindingHeading(index, finding));
       lines.push(`**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}**`);
-      lines.push(finding.title.trim());
-      lines.push("");
-      if (finding.evidence) {
-        lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
-        lines.push("");
-      }
-      lines.push(finding.body.trim());
-      lines.push("");
+      pushFindingContent(lines, finding);
     }
   }
 
   if (report.outsideChangedFiles && report.outsideChangedFiles.length > 0) {
     lines.push("");
-    lines.push("### Outside Changed Files");
+    lines.push(`### ${OUTSIDE_CHANGED_FILES_HEADING}`);
     lines.push(
       "The reviewer reported these in files this change did not edit. They are informational: they are not findings, do not affect the status, and do not block readiness. Check whether the change left them stale.",
     );
     lines.push("");
     for (const [index, finding] of report.outsideChangedFiles.entries()) {
       lines.push(`#### Note ${index + 1}`);
-      lines.push(
-        `**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}** (${finding.confidence} confidence)`,
-      );
-      lines.push(finding.title.trim());
-      lines.push("");
-      if (finding.evidence) {
-        lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
-        lines.push("");
-      }
-      lines.push(finding.body.trim());
-      lines.push("");
+      lines.push(formatQualifiedLocation(finding));
+      pushFindingContent(lines, finding);
     }
   }
 
@@ -100,17 +86,8 @@ export function renderMarkdown(report: ReviewReport): string {
     lines.push("");
     for (const [index, finding] of report.suppressedFindings.entries()) {
       lines.push(formatFindingHeading(report.findings.length + index, finding));
-      lines.push(
-        `**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}** (${finding.confidence} confidence)`,
-      );
-      lines.push(finding.title.trim());
-      lines.push("");
-      if (finding.evidence) {
-        lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
-        lines.push("");
-      }
-      lines.push(finding.body.trim());
-      lines.push("");
+      lines.push(formatQualifiedLocation(finding));
+      pushFindingContent(lines, finding);
     }
   }
 
@@ -127,6 +104,21 @@ export function renderMarkdown(report: ReviewReport): string {
   lines.push(resolveMarkdownReviewStatus(report.findings));
 
   return lines.join("\n");
+}
+
+function formatQualifiedLocation(finding: ReviewFinding): string {
+  return `**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}** (${finding.confidence} confidence)`;
+}
+
+function pushFindingContent(lines: string[], finding: ReviewFinding): void {
+  lines.push(finding.title.trim());
+  lines.push("");
+  if (finding.evidence) {
+    lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
+    lines.push("");
+  }
+  lines.push(finding.body.trim());
+  lines.push("");
 }
 
 function resolveMarkdownReviewStatus(
@@ -233,7 +225,7 @@ export function printFooter(report: ReviewReport, reportPath?: string): void {
   if (notes > 0) {
     console.log(
       chalk.cyan(
-        `${notes} informational note${notes > 1 ? "s" : ""} in files outside this change; see the report.`,
+        `${notes} informational note${notes === 1 ? "" : "s"} in files outside this change; see the report.`,
       ),
     );
   }
@@ -272,7 +264,7 @@ export function formatExcludedCandidateSummary(
   const reasons = [
     belowConfidence > 0 ? `${belowConfidence} below the confidence threshold` : undefined,
     outsideChangedFiles > 0
-      ? `${outsideChangedFiles} outside changed files (listed under Outside Changed Files)`
+      ? `${outsideChangedFiles} outside changed files (listed under ${OUTSIDE_CHANGED_FILES_HEADING})`
       : undefined,
   ].filter((reason): reason is string => reason !== undefined);
   // Only below-threshold candidates are gone; a fresh review is the way to get more of them.
