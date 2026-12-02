@@ -15,7 +15,12 @@ const corpusDir = join(import.meta.dirname, "../../eval/corpus");
 const baseConfig: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200, finding_recurrence_days: 14 },
+  retention: {
+    hook_log_kb: 1024,
+    failed_execution_days: 14,
+    failed_execution_limit: 200,
+    finding_recurrence_days: 14,
+  },
   gate: { fail_on_findings: false },
   timeout: 300,
   min_confidence: "medium",
@@ -109,7 +114,9 @@ describe("buildEvalReport", () => {
     expect(document.cases).toHaveLength(2);
     expect(document.aggregate.diffowl?.caseCount).toBe(2);
     expect(document.gates?.passed).toBe(true);
-    expect(parseEvalResultsDocument(parseEvalJson(JSON.stringify(document))).schema_version).toBe(1);
+    expect(parseEvalResultsDocument(parseEvalJson(JSON.stringify(document))).schema_version).toBe(
+      1,
+    );
   });
 
   it("rejects malformed nested result metrics", async () => {

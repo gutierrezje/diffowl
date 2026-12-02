@@ -169,10 +169,11 @@ describe("archived findings output", () => {
   const archivedAt = "2026-02-01T00:00:00.000Z";
 
   it("labels an archived list and points at show instead of fix", () => {
-    const output = formatFindingList(
-      [listItem({ finding: { status: "fixed", archivedAt } })],
-      { columns: 100, color: false, archived: true },
-    );
+    const output = formatFindingList([listItem({ finding: { status: "fixed", archivedAt } })], {
+      columns: 100,
+      color: false,
+      archived: true,
+    });
 
     expect(output).toContain("Archived findings: 1");
     expect(output).toContain("no longer matched against new reviews");
@@ -182,8 +183,12 @@ describe("archived findings output", () => {
   });
 
   it("shows when a finding was archived in its detail", () => {
-    const detail = { finding: { ...baseFinding, status: "fixed" as const, archivedAt },
-      observation: baseObservation, events: [], occurrence_count: 1 };
+    const detail = {
+      finding: { ...baseFinding, status: "fixed" as const, archivedAt },
+      observation: baseObservation,
+      events: [],
+      occurrence_count: 1,
+    };
 
     expect(formatFindingDetail(detail)).toContain(`Archived: ${archivedAt}`);
     expect(formatFindingDetail({ ...detail, finding: baseFinding })).not.toContain("Archived:");

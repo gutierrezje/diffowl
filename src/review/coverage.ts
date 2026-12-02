@@ -13,25 +13,48 @@ export interface ReviewCoverageEvidence {
 const REVIEW_POLICY_VERSION = 3;
 
 const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
-  "changed-file-truncated", "ast-symbol-truncated", "related-file-truncated",
-  "render-ast-symbol-omitted", "render-ast-symbol-truncated", "render-file-truncated",
+  "changed-file-truncated",
+  "ast-symbol-truncated",
+  "related-file-truncated",
+  "render-ast-symbol-omitted",
+  "render-ast-symbol-truncated",
+  "render-file-truncated",
 ]);
 
-export function blockingContextDegradations(degradations: readonly ReviewContextDegradation[]): ReviewContextDegradation[] {
+export function blockingContextDegradations(
+  degradations: readonly ReviewContextDegradation[],
+): ReviewContextDegradation[] {
   // Excerpts supplement the complete diff under the versioned input policy.
   // Collection failures, lost diff hunks, and new degradation codes fail closed.
-  return degradations.filter(degradation => !BOUNDED_CONTEXT_EXCERPTS.has(degradation.code));
+  return degradations.filter((degradation) => !BOUNDED_CONTEXT_EXCERPTS.has(degradation.code));
 }
 
-export async function readReviewCheckout(projectRoot: string): Promise<{ head: string; status: string }> {
+export async function readReviewCheckout(
+  projectRoot: string,
+): Promise<{ head: string; status: string }> {
   const options = { cwd: projectRoot, env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 };
   const { stdout: head } = await execa("git", ["rev-parse", "--verify", "HEAD"], options);
-  const { stdout: status } = await execa("git", ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], options);
+  const { stdout: status } = await execa(
+    "git",
+    [
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+    ],
+    options,
+  );
   return { head, status };
 }
 
-export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDepth): string {
-  return createHash("sha256").update(JSON.stringify({
+export type ReviewPolicyInput = ReturnType<typeof reviewPolicyInput>;
+
+/** The effective review policy. Anything that changes review scope or judgment belongs here. */
+export function reviewPolicyInput(config: DiffOwlConfig, depth: ReviewContextDepth) {
+  return {
     version: REVIEW_POLICY_VERSION,
     depth,
     include: config.include,
@@ -39,5 +62,11 @@ export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDe
     rules: config.rules,
     minConfidence: config.min_confidence,
     skipDocOnly: config.skip_doc_only,
-  })).digest("hex");
+  };
+}
+
+export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDepth): string {
+  return createHash("sha256")
+    .update(JSON.stringify(reviewPolicyInput(config, depth)))
+    .digest("hex");
 }

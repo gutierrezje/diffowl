@@ -2,12 +2,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  getProjectRoot,
-  loadConfig,
-  loadConfigWithDiagnostics,
-  saveConfig,
-} from "./config.js";
+import { getProjectRoot, loadConfig, loadConfigWithDiagnostics, saveConfig } from "./config.js";
 
 const retentionDefaults = {
   hook_log_kb: 1024,
@@ -44,7 +39,8 @@ describe("config", () => {
   });
 
   it.each(["failed_execution_days", "failed_execution_limit", "finding_recurrence_days"])(
-    "rejects negative and fractional retention.%s", async (key) => {
+    "rejects negative and fractional retention.%s",
+    async (key) => {
       const root = await mkdtemp(join(tmpdir(), "diffowl-retention-config-"));
       tempDirs.push(root);
       process.chdir(root);

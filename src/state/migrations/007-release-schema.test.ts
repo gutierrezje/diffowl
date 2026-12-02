@@ -36,20 +36,45 @@ describe("release schema migration", () => {
     const old = await openSqliteDatabase(getStateDbPath(dir));
     applyMigrations(old, 7);
     const review = insertTestReview(old, {
-      targetKind: "base", baseCommit: "a".repeat(40), mergeBaseCommit: "a".repeat(40),
-      targetCommit: "b".repeat(40), diffHash: "legacy-diff", model: "test", reasoning: null,
-      depth: "default", sessionId: "legacy", summary: "Legacy review", reportPath: "legacy.md",
+      targetKind: "base",
+      baseCommit: "a".repeat(40),
+      mergeBaseCommit: "a".repeat(40),
+      targetCommit: "b".repeat(40),
+      diffHash: "legacy-diff",
+      model: "test",
+      reasoning: null,
+      depth: "default",
+      sessionId: "legacy",
+      summary: "Legacy review",
+      reportPath: "legacy.md",
     });
     // Schema 7 has no archived_at, so the legacy rows are written directly rather than through
     // repositories that target the current schema.
-    old.prepare(`INSERT INTO findings (id, fingerprint, status, first_review_id, last_review_id,
+    old
+      .prepare(`INSERT INTO findings (id, fingerprint, status, first_review_id, last_review_id,
       created_at, updated_at) VALUES ('fnd_legacy', 'v2:legacy', 'dismissed', ?, ?, ?, ?)`)
       .run(review.id, review.id, "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z");
-    insertObservation(old, { reviewId: review.id, findingId: "fnd_legacy", file: "price.ts", line: 1,
-      severity: "warning", confidence: "high", title: "Price", body: "Unexpected price",
-      evidence: "const price = 12;", symbolKey: null, ordinal: 1, classification: "new" });
-    insertFindingEvent(old, { findingId: "fnd_legacy", reviewId: review.id, eventType: "dismissed",
-      actor: "user", reason: "Intended pricing" });
+    insertObservation(old, {
+      reviewId: review.id,
+      findingId: "fnd_legacy",
+      file: "price.ts",
+      line: 1,
+      severity: "warning",
+      confidence: "high",
+      title: "Price",
+      body: "Unexpected price",
+      evidence: "const price = 12;",
+      symbolKey: null,
+      ordinal: 1,
+      classification: "new",
+    });
+    insertFindingEvent(old, {
+      findingId: "fnd_legacy",
+      reviewId: review.id,
+      eventType: "dismissed",
+      actor: "user",
+      reason: "Intended pricing",
+    });
     const before = {
       findings: old.prepare("SELECT * FROM findings").all(),
       observations: old.prepare("SELECT * FROM finding_observations").all(),
@@ -64,12 +89,16 @@ describe("release schema migration", () => {
       expect(migrated.map(({ archived_at: _archivedAt, ...legacy }) => legacy)).toEqual(
         before.findings,
       );
-      expect(state.db.prepare("SELECT * FROM finding_observations").all()).toEqual(before.observations);
+      expect(state.db.prepare("SELECT * FROM finding_observations").all()).toEqual(
+        before.observations,
+      );
       expect(state.db.prepare("SELECT * FROM finding_events").all()).toEqual(before.events);
       expect(state.db.prepare("SELECT * FROM reviews").all()).toEqual(before.reviews);
       expect(state.db.prepare("SELECT * FROM review_coverage").all()).toEqual([]);
       expect(state.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-    } finally { closeStateDatabase(state); }
+    } finally {
+      closeStateDatabase(state);
+    }
   });
 
   it("upgrades the published schema 6 through identified additive migrations", async () => {

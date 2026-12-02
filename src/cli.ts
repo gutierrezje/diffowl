@@ -37,10 +37,11 @@ import {
   type ReviewSelection,
 } from "./review/backend-selection.js";
 import { parseReasoningVariant } from "./review/reasoning.js";
-import { formatMissingCodexModelWarning, inspectCodexModelAvailability } from "./codex/model-availability.js";
 import {
-  getAvailableModels,
-} from "./opencode/client.js";
+  formatMissingCodexModelWarning,
+  inspectCodexModelAvailability,
+} from "./codex/model-availability.js";
+import { getAvailableModels } from "./opencode/client.js";
 import { ReviewCancelledError } from "./review/errors.js";
 import type { ReviewProgressEvent, ReviewTiming, ReviewUsage } from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
@@ -50,6 +51,7 @@ import {
   ensureServer,
   getInstalledOpencodeVersion,
   getServerHealth,
+  readManagedServerPid,
   stopServer,
 } from "./opencode/server.js";
 import {
@@ -141,17 +143,24 @@ import {
   rejectPossibleDuplicate,
 } from "./state/possible-duplicates.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
-import { defaultReviewPipelineDeps, getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
+import {
+  defaultReviewPipelineDeps,
+  getReviewFailureExecution,
+  runReviewPipeline,
+} from "./review/run.js";
 import { getSlowestReviewExecutionPhase } from "./review/execution-telemetry.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
-import {
-  createSingleReviewAssignment,
-} from "./review/provenance.js";
+import { createSingleReviewAssignment } from "./review/provenance.js";
 import type { ReviewTarget } from "./review/target.js";
 import { inspectReviewRuntimes } from "./review/runtime.js";
 import { getReviewBackendFailureGuidance } from "./review/guidance.js";
 import { getReadiness, type ReadinessOptions } from "./review/readiness.js";
 import { renderReadiness } from "./output/readiness.js";
+import {
+  acceptPolicyChange,
+  type AcceptPolicyChangeOptions,
+  type AcceptPolicyChangeResult,
+} from "./review/policy-change.js";
 
 import { execa } from "execa";
 import { z } from "zod";
@@ -182,10 +191,7 @@ type ReviewCommandOptions = {
   format: string;
 };
 
-program
-  .name("diffowl")
-  .description("Local AI code review agent")
-  .version(packageJson.version);
+program.name("diffowl").description("Local AI code review agent").version(packageJson.version);
 
 program
   .command("readiness")
@@ -195,12 +201,97 @@ program
   .option("--format <format>", "Output format: text or json", "text")
   .action(async (options: { base?: string; depth?: string; format: string }) => {
     const format = resolveReviewOutputFormat(options.format);
-    const request: ReadinessOptions = { projectRoot: getProjectRoot() };
+    const request: ReadinessOptions = { projectRoot: getProjectRoot(), cwd: process.cwd() };
     if (options.base !== undefined) request.base = options.base;
     if (options.depth !== undefined) request.depth = parseReviewContextDepth(options.depth);
     const result = await getReadiness(request);
     console.log(format === "json" ? JSON.stringify(result) : renderReadiness(result));
     process.exitCode = result.exit_code;
+  });
+
+const policyCmd = program.command("policy").description("Manage the review policy gate");
+
+policyCmd
+  .command("accept")
+  .description(
+    "Acknowledge that this branch changed the review policy since it split from its base (terminal only)",
+  )
+  .option("--base <ref>", "Base ref; defaults to the locally detected default branch")
+  .option("--depth <depth>", "Expected review context depth: shallow or default")
+  .action(async (options: { base?: string; depth?: string }) => {
+    const request: AcceptPolicyChangeOptions = {
+      projectRoot: getProjectRoot(),
+      cwd: process.cwd(),
+    };
+    if (options.base !== undefined) request.base = options.base;
+    if (options.depth !== undefined) request.depth = parseReviewContextDepth(options.depth);
+    let result: AcceptPolicyChangeResult;
+    try {
+      result = await acceptPolicyChange(request, {
+        // Acknowledgement is a human decision: refuse unless a person is at a terminal.
+        interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        async confirm(change) {
+          console.log(
+            chalk.bold(
+              "This branch changes the review policy relative to where it split from the base:",
+            ),
+          );
+          for (const difference of change.differences) {
+            console.log(`  ${chalk.cyan(difference.field)}`);
+            console.log(`    base:   ${JSON.stringify(difference.base)}`);
+            console.log(`    branch: ${JSON.stringify(difference.branch)}`);
+          }
+          console.log(chalk.dim(`  base policy   ${change.base_policy_sha256}`));
+          console.log(chalk.dim(`  branch policy ${change.branch_policy_sha256}`));
+          console.log(chalk.dim(`  merge base    ${change.merge_base_commit}`));
+          const rl = createInterface({ input: process.stdin, output: process.stdout });
+          try {
+            return (
+              (
+                await rl.question(
+                  chalk.yellow("Type 'accept' to allow reviews under this policy: "),
+                )
+              ).trim() === "accept"
+            );
+          } finally {
+            rl.close();
+          }
+        },
+      });
+    } catch (error) {
+      // Git failures (an unknown --base, or no merge base in a shallow or unrelated history) end here.
+      console.error(
+        chalk.red(
+          `Could not check the review policy change: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+      process.exit(1);
+    }
+    switch (result.kind) {
+      case "not-interactive":
+        console.error(
+          chalk.red(
+            "`diffowl policy accept` requires an interactive terminal. A person must run it; agents and scripts must not acknowledge a policy change.",
+          ),
+        );
+        process.exit(1);
+      case "unchanged":
+        console.log(
+          "The branch's review policy matches the policy where it split from its base. Nothing to accept.",
+        );
+        return;
+      case "declined":
+        console.log("Policy change not accepted.");
+        process.exitCode = 1;
+        return;
+      case "accepted":
+        console.log(
+          chalk.green(
+            "✓ Policy change accepted for this base and branch policy pair. Any further policy edit requires a new acknowledgement.",
+          ),
+        );
+        return;
+    }
   });
 
 // Default command: review last commit
@@ -380,47 +471,50 @@ program
       const executor = createSelectedReviewExecutor(
         createSingleReviewAssignment(selection, config.reasoning),
       );
-      const outcome = await runReviewPipeline({
-        target,
-        config,
-        depth,
-        verbose,
-        projectRoot,
-        diffOwlDir,
-        timings,
-        persistEmptyDiff: jsonMode,
-        initialDiagnostics: effective.warnings,
-        signal: cancelController.signal,
-        onProgress: (event) => {
-          if (spinner) {
-            spinner.text = formatReviewProgress(event);
-          }
+      const outcome = await runReviewPipeline(
+        {
+          target,
+          config,
+          depth,
+          verbose,
+          projectRoot,
+          diffOwlDir,
+          timings,
+          persistEmptyDiff: jsonMode,
+          initialDiagnostics: effective.warnings,
+          signal: cancelController.signal,
+          onProgress: (event) => {
+            if (spinner) {
+              spinner.text = formatReviewProgress(event);
+            }
+          },
+          onDiagnostics: (diagnostics) => {
+            if (!spinner) {
+              return;
+            }
+            spinner.warn("Local review context built with warnings.");
+            for (const diagnostic of diagnostics) {
+              console.log(chalk.yellow(`  - ${diagnostic}`));
+            }
+            console.log();
+            spinner.start(`Connecting to ${formatReviewBackend(selection.backend)}...`);
+          },
+          onStatus: (message) => {
+            if (spinner) {
+              spinner.text = message;
+            }
+          },
+          onWarning: (message) => {
+            reviewWarnings.push(message);
+            if (spinner) {
+              const status = spinner.text;
+              spinner.warn(message);
+              spinner.start(status);
+            }
+          },
         },
-        onDiagnostics: (diagnostics) => {
-          if (!spinner) {
-            return;
-          }
-          spinner.warn("Local review context built with warnings.");
-          for (const diagnostic of diagnostics) {
-            console.log(chalk.yellow(`  - ${diagnostic}`));
-          }
-          console.log();
-          spinner.start(`Connecting to ${formatReviewBackend(selection.backend)}...`);
-        },
-        onStatus: (message) => {
-          if (spinner) {
-            spinner.text = message;
-          }
-        },
-        onWarning: (message) => {
-          reviewWarnings.push(message);
-          if (spinner) {
-            const status = spinner.text;
-            spinner.warn(message);
-            spinner.start(status);
-          }
-        },
-      }, { ...defaultReviewPipelineDeps, createExecutor: () => executor });
+        { ...defaultReviewPipelineDeps, createExecutor: () => executor },
+      );
       if (interruptForceExit !== undefined) clearTimeout(interruptForceExit);
 
       if (outcome.kind === "empty-diff") {
@@ -509,10 +603,7 @@ program
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }
-      const status = reviewStatusFromPersisted(
-        { skippedReason: null },
-        outcome.persisted,
-      );
+      const status = reviewStatusFromPersisted({ skippedReason: null }, outcome.persisted);
       const { exitCode, announceFailure } = resolveCompletedReviewExit({
         status,
         cliFlag: Boolean(options.failOnFindings),
@@ -1064,12 +1155,9 @@ program
     if (selection === undefined) {
       failConfigError(new MissingModelError(backend));
     }
-    const selectedVariant =
-      "reasoning" in selection ? selection.reasoning?.variant : undefined;
+    const selectedVariant = "reasoning" in selection ? selection.reasoning?.variant : undefined;
     console.log(
-      `${chalk.bold("Reasoning variant:")} ${chalk.cyan(
-        selectedVariant ?? "backend default",
-      )}`,
+      `${chalk.bold("Reasoning variant:")} ${chalk.cyan(selectedVariant ?? "backend default")}`,
     );
     console.log(chalk.dim(`Backend: ${formatReviewBackend(backend)}`));
     console.log(chalk.dim(`Model: ${selection.model}`));
@@ -1093,12 +1181,23 @@ async function selectModelInteractively(
     process.exit(1);
   }
 
+  const port = config.server.port;
+  const serverPidBefore = await readManagedServerPid();
+  // A failed selection must not leave behind a server this query started. Only a spawn by this
+  // invocation rewrites the PID file, so a server that already ran (or came up meanwhile) is spared.
+  const failSelection = async (): Promise<never> => {
+    if ((await readManagedServerPid()) !== serverPidBefore) {
+      await stopServer(port).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(chalk.yellow(`Could not stop the OpenCode server setup started: ${message}`));
+      });
+    }
+    process.exit(1);
+  };
   const spinner = ora("Querying available models from OpenCode...").start();
   let models: string[] = [];
   try {
-    models = await getAvailableModels(config.server.port, {
-      autoStart: config.server.auto_start,
-    });
+    models = await getAvailableModels(port, { autoStart: config.server.auto_start });
     spinner.stop();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -1106,7 +1205,7 @@ async function selectModelInteractively(
     for (const line of getOpenCodeFailureGuidance(message)) {
       console.error(chalk.dim(line));
     }
-    process.exit(1);
+    await failSelection();
   }
 
   let selectedModel = options.currentModel ?? models[0] ?? "";
@@ -1154,7 +1253,7 @@ async function selectModelInteractively(
   } else {
     console.error(chalk.red("\nNo active/connected providers found in OpenCode."));
     console.error(chalk.dim("Run opencode to configure a provider, then retry."));
-    process.exit(1);
+    await failSelection();
   }
 
   // Only update/save if a new model was selected or config is being initialized
@@ -1216,11 +1315,7 @@ async function selectNativeModelInteractively(options: {
 async function warnCodexModelAvailability(model: string): Promise<void> {
   const availability = await inspectCodexModelAvailability(model);
   if (availability === "not-advertised") {
-    console.warn(
-      chalk.yellow(
-        `⚠ ${formatMissingCodexModelWarning(model)}`,
-      ),
-    );
+    console.warn(chalk.yellow(`⚠ ${formatMissingCodexModelWarning(model)}`));
   } else if (availability === "not-chatgpt") {
     console.warn(
       chalk.yellow(
@@ -1519,7 +1614,9 @@ duplicateCmd
       const detail = await withFindingDatabaseForRead(await getSharedDiffOwlDir(), (db) => {
         const item = getPossibleDuplicateDetailById(db, duplicateId);
         if (!item) {
-          throw new InvalidFindingTransitionError(`Possible duplicate ${duplicateId} was not found.`);
+          throw new InvalidFindingTransitionError(
+            `Possible duplicate ${duplicateId} was not found.`,
+          );
         }
         return item;
       });
@@ -1564,24 +1661,32 @@ for (const decision of ["confirm", "reject"] as const) {
     .requiredOption("--reason <text>", "Decision reason")
     .option("--actor <actor>", "Actor: user or agent", "user")
     .option("--format <format>", "Output format: text or json", "json")
-    .action(async (duplicateId: string, options: { reason: string; actor?: string; format?: string }) => {
-      await loadConfigOrExit();
-      const format = resolveReviewOutputFormat(options.format);
-      try {
-        const updated = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-          decision === "confirm"
-            ? confirmPossibleDuplicate(db, duplicateId, { actor: parseFindingActor(options.actor), reason: options.reason })
-            : rejectPossibleDuplicate(db, duplicateId, { actor: parseFindingActor(options.actor), reason: options.reason }),
-        );
-        if (format === "json") {
-          process.stdout.write(renderPossibleDuplicateDetailJson(updated));
-        } else {
-          console.log(formatPossibleDuplicateDetail(updated));
+    .action(
+      async (duplicateId: string, options: { reason: string; actor?: string; format?: string }) => {
+        await loadConfigOrExit();
+        const format = resolveReviewOutputFormat(options.format);
+        try {
+          const updated = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
+            decision === "confirm"
+              ? confirmPossibleDuplicate(db, duplicateId, {
+                  actor: parseFindingActor(options.actor),
+                  reason: options.reason,
+                })
+              : rejectPossibleDuplicate(db, duplicateId, {
+                  actor: parseFindingActor(options.actor),
+                  reason: options.reason,
+                }),
+          );
+          if (format === "json") {
+            process.stdout.write(renderPossibleDuplicateDetailJson(updated));
+          } else {
+            console.log(formatPossibleDuplicateDetail(updated));
+          }
+        } catch (err) {
+          failFindingsCommand(format, CliErrorSchema.parse(err));
         }
-      } catch (err) {
-        failFindingsCommand(format, CliErrorSchema.parse(err));
-      }
-    });
+      },
+    );
 }
 
 /**
@@ -1809,10 +1914,13 @@ function parsePossibleDuplicateStatus(
   format: ReviewOutputFormat,
 ): PossibleDuplicateStatus | undefined {
   if (value === undefined) return undefined;
-  if (value === "suggested" || value === "confirmed" || value === "rejected" || value === "expired") return value;
+  if (value === "suggested" || value === "confirmed" || value === "rejected" || value === "expired")
+    return value;
   failFindingsCommand(
     format,
-    new Error(`Invalid duplicate status: ${value}. Expected suggested, confirmed, rejected, or expired.`),
+    new Error(
+      `Invalid duplicate status: ${value}. Expected suggested, confirmed, rejected, or expired.`,
+    ),
   );
 }
 

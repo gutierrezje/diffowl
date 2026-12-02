@@ -4,10 +4,7 @@ import { join, dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
 import { OpenCodeModelSchema } from "./review/backend-selection.js";
-import {
-  ReasoningVariantSchema,
-  type ReasoningVariant,
-} from "./review/reasoning.js";
+import { ReasoningVariantSchema, type ReasoningVariant } from "./review/reasoning.js";
 
 export const ReviewConfidenceSchema = z.enum(["low", "medium", "high"]);
 export const ReviewContextDepthSchema = z.enum(["shallow", "default"]);
@@ -49,7 +46,7 @@ const DEFAULT_CONFIG = {
   verbose: false,
 };
 
-const CONFIG_FILENAME = ".diffowl.yml";
+export const CONFIG_FILENAME = ".diffowl.yml";
 
 const stringArraySchema = z.array(z.string().trim().min(1));
 
@@ -71,9 +68,21 @@ export const DiffOwlConfigSchema = z
     retention: z
       .object({
         hook_log_kb: z.number().int().nonnegative().default(DEFAULT_CONFIG.retention.hook_log_kb),
-        failed_execution_days: z.number().int().nonnegative().default(DEFAULT_CONFIG.retention.failed_execution_days),
-        failed_execution_limit: z.number().int().nonnegative().default(DEFAULT_CONFIG.retention.failed_execution_limit),
-        finding_recurrence_days: z.number().int().nonnegative().default(DEFAULT_CONFIG.retention.finding_recurrence_days),
+        failed_execution_days: z
+          .number()
+          .int()
+          .nonnegative()
+          .default(DEFAULT_CONFIG.retention.failed_execution_days),
+        failed_execution_limit: z
+          .number()
+          .int()
+          .nonnegative()
+          .default(DEFAULT_CONFIG.retention.failed_execution_limit),
+        finding_recurrence_days: z
+          .number()
+          .int()
+          .nonnegative()
+          .default(DEFAULT_CONFIG.retention.finding_recurrence_days),
       })
       .strict()
       .default(DEFAULT_CONFIG.retention),
@@ -154,11 +163,25 @@ export async function loadConfigWithDiagnostics(): Promise<LoadedConfig> {
 
 export async function loadConfigWithDiagnosticsFromRoot(root: string): Promise<LoadedConfig> {
   const configPath = join(root, CONFIG_FILENAME);
-  if (!existsSync(configPath)) {
-    return { config: DiffOwlConfigSchema.parse({}), diagnostics: [] };
-  }
+  if (!existsSync(configPath)) return parseProjectConfig(null, configPath);
+  let raw: string;
   try {
-    const raw = await readFile(configPath, "utf-8");
+    raw = await readFile(configPath, "utf-8");
+  } catch (err) {
+    throw new Error(
+      `Failed to load ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return parseProjectConfig(raw, configPath);
+}
+
+/**
+ * Parses `.diffowl.yml` content from any source (working tree or a git revision).
+ * `null` means the file does not exist and yields the defaults.
+ */
+export function parseProjectConfig(raw: string | null, source: string): LoadedConfig {
+  if (raw === null) return { config: DiffOwlConfigSchema.parse({}), diagnostics: [] };
+  try {
     const input = parse(raw) ?? {};
     const legacyInput = LegacyProjectConfigInputSchema.parse(input);
     const { model: legacyModel, reasoning: legacyReasoning, ...projectInput } = legacyInput;
@@ -178,7 +201,7 @@ export async function loadConfigWithDiagnosticsFromRoot(root: string): Promise<L
         : err instanceof Error
           ? err.message
           : String(err);
-    throw new Error(`Failed to load ${configPath}: ${message}`);
+    throw new Error(`Failed to load ${source}: ${message}`);
   }
 }
 

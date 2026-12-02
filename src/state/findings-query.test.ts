@@ -176,7 +176,8 @@ describe("findings query", () => {
       const dir = await createTempDir();
       await withFindingDatabase(dir, (db) => {
         const review = insertReview(db, baseReview());
-        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!.finding;
+        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!
+          .finding;
         dismissFindingByLocator(db, finding.id, { actor: "user", reason: "Intended." });
         archiveStaleFindings(db, 14, later);
 
@@ -190,7 +191,8 @@ describe("findings query", () => {
       const dir = await createTempDir();
       await withFindingDatabase(dir, (db) => {
         const review = insertReview(db, baseReview());
-        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!.finding;
+        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!
+          .finding;
         fixFindingByLocator(db, finding.id, {
           actor: "user",
           note: "Patched.",
@@ -209,15 +211,14 @@ describe("findings query", () => {
       const dir = await createTempDir();
       await withFindingDatabase(dir, (db) => {
         const review = insertReview(db, baseReview());
-        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!.finding;
+        const finding = reconcileReviewFindings(db, review.id, [candidate]).observations[0]!
+          .finding;
         dismissFindingByLocator(db, finding.id, { actor: "user", reason: "Intended." });
         archiveStaleFindings(db, 14, later);
 
-        expect(requireFindingDetail(db, finding.id).events.map((event) => event.eventType)).toEqual([
-          "observed",
-          "dismissed",
-          "archived",
-        ]);
+        expect(requireFindingDetail(db, finding.id).events.map((event) => event.eventType)).toEqual(
+          ["observed", "dismissed", "archived"],
+        );
       });
     });
   });

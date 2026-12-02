@@ -4,19 +4,20 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 
 ## Commands
 
-| Command              | Purpose                                                   |
-| -------------------- | --------------------------------------------------------- |
-| `diffowl init`       | Configure DiffOwl in the current repository               |
-| `diffowl review`     | Run a review. The default command when none is given      |
-| `diffowl readiness`  | Check branch review coverage and findings without changes |
-| `diffowl findings`   | Inspect and update durable findings                       |
-| `diffowl backend`    | View or change the local review backend                   |
-| `diffowl model`      | View or change the model for the selected backend         |
-| `diffowl reasoning`  | View or change reasoning for the selected model           |
-| `diffowl cursor`     | Sign in to the Cursor SDK and list its models             |
-| `diffowl hook`       | Manage the post-commit hook                               |
-| `diffowl agent-hook` | Manage agent client session hooks                         |
-| `diffowl server`     | Manage the local OpenCode server                          |
+| Command                 | Purpose                                                               |
+| ----------------------- | --------------------------------------------------------------------- |
+| `diffowl init`          | Configure DiffOwl in the current repository                           |
+| `diffowl review`        | Run a review. The default command when none is given                  |
+| `diffowl readiness`     | Check branch review coverage and findings without changes             |
+| `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
+| `diffowl findings`      | Inspect and update durable findings                                   |
+| `diffowl backend`       | View or change the local review backend                               |
+| `diffowl model`         | View or change the model for the selected backend                     |
+| `diffowl reasoning`     | View or change reasoning for the selected model                       |
+| `diffowl cursor`        | Sign in to the Cursor SDK and list its models                         |
+| `diffowl hook`          | Manage the post-commit hook                                           |
+| `diffowl agent-hook`    | Manage agent client session hooks                                     |
+| `diffowl server`        | Manage the local OpenCode server                                      |
 
 ## Review scopes
 
@@ -102,29 +103,31 @@ When a review reports a `dismissed` or `deferred` finding again, the finding kee
 
 Dirty files and unhandled actionable findings block readiness. A later review does not resolve earlier findings. Reviews from versions without coverage evidence cannot prove readiness, so run a new full branch review. An older database needs a command that writes state before readiness can read it. Actionable output without a durable finding identity blocks readiness, because it cannot receive a disposition.
 
+If the branch's `.diffowl.yml` produces a different review policy than it did at the merge base (where the branch split from its base), an otherwise ready branch reports `policy-changed-on-branch` until a person runs `diffowl policy accept` in a terminal. The command shows what changed and asks for confirmation; it refuses when stdin or stdout is not a terminal. Any further policy edit needs a new acknowledgement. The readiness diagnostic prints the exact command, including `--base` and, when used, `--depth`.
+
 The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
 
 ## Project configuration
 
 DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit this file. DiffOwl deep-merges it with the defaults, so the file needs only the settings that your repository changes.
 
-| Key                                | Default    | Meaning                                                         |
-| ---------------------------------- | ---------- | --------------------------------------------------------------- |
-| `context.depth`                    | `default`  | Context depth: `shallow` or `default`                           |
-| `timeout`                          | `300`      | Review deadline in seconds                                      |
-| `min_confidence`                   | `medium`   | Lowest finding confidence to report: `low`, `medium`, or `high` |
-| `include`                          | `["**/*"]` | Globs of files to review                                        |
-| `exclude`                          | See below  | Globs of files to skip                                          |
-| `rules`                            | `[]`       | Extra instructions for the reviewer                             |
-| `skip_doc_only`                    | `false`    | Skip changes that touch only documentation                      |
-| `verbose`                          | `false`    | Include suppressed findings and extra details                   |
-| `gate.fail_on_findings`            | `false`    | Exit with code 1 when actionable findings remain                |
-| `server.port`                      | `4096`     | Port of the local OpenCode server                               |
-| `server.auto_start`                | `true`     | Start the OpenCode server when a review needs it                |
-| `retention.hook_log_kb`            | `1024`     | Size limit of `.diffowl/hook.log` in KB                         |
-| `retention.failed_execution_days`  | `14`       | Age limit for failed review executions                          |
-| `retention.failed_execution_limit` | `200`      | Count limit for failed review executions                        |
-| `retention.finding_recurrence_days` | `14`      | Days of inactivity before a resolved finding is archived        |
+| Key                                 | Default    | Meaning                                                         |
+| ----------------------------------- | ---------- | --------------------------------------------------------------- |
+| `context.depth`                     | `default`  | Context depth: `shallow` or `default`                           |
+| `timeout`                           | `300`      | Review deadline in seconds                                      |
+| `min_confidence`                    | `medium`   | Lowest finding confidence to report: `low`, `medium`, or `high` |
+| `include`                           | `["**/*"]` | Globs of files to review                                        |
+| `exclude`                           | See below  | Globs of files to skip                                          |
+| `rules`                             | `[]`       | Extra instructions for the reviewer                             |
+| `skip_doc_only`                     | `false`    | Skip changes that touch only documentation                      |
+| `verbose`                           | `false`    | Include suppressed findings and extra details                   |
+| `gate.fail_on_findings`             | `false`    | Exit with code 1 when actionable findings remain                |
+| `server.port`                       | `4096`     | Port of the local OpenCode server                               |
+| `server.auto_start`                 | `true`     | Start the OpenCode server when a review needs it                |
+| `retention.hook_log_kb`             | `1024`     | Size limit of `.diffowl/hook.log` in KB                         |
+| `retention.failed_execution_days`   | `14`       | Age limit for failed review executions                          |
+| `retention.failed_execution_limit`  | `200`      | Count limit for failed review executions                        |
+| `retention.finding_recurrence_days` | `14`       | Days of inactivity before a resolved finding is archived        |
 
 The default `exclude` list is `**/*.test.*`, `**/*.spec.*`, `**/*.lock`, `**/node_modules/**`, `**/dist/**`, `**/build/**`, and `**/.git/**`.
 

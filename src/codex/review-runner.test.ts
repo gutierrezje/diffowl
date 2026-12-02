@@ -25,7 +25,12 @@ const config: EffectiveReviewConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
   reasoning: { kind: "backend-default" },
-  retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200, finding_recurrence_days: 14 },
+  retention: {
+    hook_log_kb: 1024,
+    failed_execution_days: 14,
+    failed_execution_limit: 200,
+    finding_recurrence_days: 14,
+  },
   gate: { fail_on_findings: false },
   timeout: 30,
   min_confidence: "medium",
@@ -461,27 +466,31 @@ describe("executeCodexReview", () => {
     }
   });
 
-  it("distinguishes a silent provider turn from an active timeout", { timeout: 10_000 }, async () => {
-    const directory = await temporaryRepository();
-    try {
-      const telemetry: ReviewExecutionTelemetryEvent[] = [];
-      const error = await executeCodexReview({
-        ...makeInput("timeout-silent", true, directory),
-        timeoutMs: 2_000,
-        onTelemetry: (event) => telemetry.push(event),
-      }).catch((cause: unknown) => cause);
-      expect(error).toMatchObject({ kind: "timeout", phase: "turn" });
-      expect(telemetry).toEqual(
-        expect.arrayContaining([
-          { type: "phase", phase: "turn-start", attempt: 1 },
-          { type: "phase", phase: "provider-work", attempt: 1 },
-        ]),
-      );
-      expect(telemetry.some((event) => event.type === "activity")).toBe(false);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+  it(
+    "distinguishes a silent provider turn from an active timeout",
+    { timeout: 10_000 },
+    async () => {
+      const directory = await temporaryRepository();
+      try {
+        const telemetry: ReviewExecutionTelemetryEvent[] = [];
+        const error = await executeCodexReview({
+          ...makeInput("timeout-silent", true, directory),
+          timeoutMs: 2_000,
+          onTelemetry: (event) => telemetry.push(event),
+        }).catch((cause: unknown) => cause);
+        expect(error).toMatchObject({ kind: "timeout", phase: "turn" });
+        expect(telemetry).toEqual(
+          expect.arrayContaining([
+            { type: "phase", phase: "turn-start", attempt: 1 },
+            { type: "phase", phase: "provider-work", attempt: 1 },
+          ]),
+        );
+        expect(telemetry.some((event) => event.type === "activity")).toBe(false);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it(
     "detects a timed-out turn mutation before teardown can restore it",

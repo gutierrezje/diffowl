@@ -9,7 +9,12 @@ import {
 const config = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" as const },
-  retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200, finding_recurrence_days: 14 },
+  retention: {
+    hook_log_kb: 1024,
+    failed_execution_days: 14,
+    failed_execution_limit: 200,
+    finding_recurrence_days: 14,
+  },
   gate: { fail_on_findings: false },
   timeout: 300,
   min_confidence: "medium" as const,
@@ -57,7 +62,9 @@ describe("resolveReviewPrompts", () => {
     expect(prompts.system).toBe(REVIEW_AGENT_NATIVE_JSON_PROMPT);
     expect(prompts.system).toContain("supplied output schema");
     expect(prompts.system).toContain('"evidence": null');
-    expect(prompts.system).toContain("Trace each changed condition, return value, and external callback");
+    expect(prompts.system).toContain(
+      "Trace each changed condition, return value, and external callback",
+    );
     expect(prompts.system).not.toContain("FINAL_REVIEW_JSON");
   });
 });
@@ -92,7 +99,9 @@ describe("buildReviewPrompt", () => {
   });
 
   it("focuses repository exploration on evidence and completion", () => {
-    expect(REVIEW_AGENT_PROMPT).toContain("resolve a specific candidate through a directly affected");
+    expect(REVIEW_AGENT_PROMPT).toContain(
+      "resolve a specific candidate through a directly affected",
+    );
     expect(REVIEW_AGENT_PROMPT).toContain("Do not repeat a search or broaden the repository scope");
     expect(REVIEW_AGENT_PROMPT).toContain("Stop exploring when every candidate finding");
     expect(REVIEW_AGENT_PROMPT).toContain("Do not browse the web");

@@ -29,7 +29,12 @@ const corpusDir = join(import.meta.dirname, "../../eval/corpus");
 const baseConfig: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200, finding_recurrence_days: 14 },
+  retention: {
+    hook_log_kb: 1024,
+    failed_execution_days: 14,
+    failed_execution_limit: 200,
+    finding_recurrence_days: 14,
+  },
   gate: { fail_on_findings: false },
   timeout: 300,
   min_confidence: "medium",
@@ -295,9 +300,7 @@ describe("runEvalCommand", () => {
     const baselinePath = join(baselineDir, "eval-results.json");
     const outDir = await mkdtemp(join(tmpdir(), "diffowl-eval-out-"));
     await writeFile(baselinePath, `${JSON.stringify(reference, null, 2)}\n`, "utf8");
-    const referenceRuns = new Map(
-      reference.cases.map((entry) => [entry.id, entry.diffowl!.run]),
-    );
+    const referenceRuns = new Map(reference.cases.map((entry) => [entry.id, entry.diffowl!.run]));
 
     const stderr: string[] = [];
     const writeResults = vi.fn(async (targetDir: string) => {
