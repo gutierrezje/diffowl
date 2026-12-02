@@ -76,20 +76,17 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
   const headCommit = await resolveCommitRef(ref, cwd);
   const [baseCommit = null, ...otherParents] = await resolveParents(headCommit, cwd);
   const secondParent = otherParents.length === 1 ? otherParents[0] : undefined;
-  const prefix = ["-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false"];
   if (baseCommit !== null && secondParent !== undefined) {
     const raw = await withScratchObjectStore(cwd, async (env) => {
       const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
-      return collectGitDiff([...prefix, "diff", "--stat", "--patch", tree, headCommit], cwd, {
-        env,
-      });
+      return collectGitDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, { env });
     });
     return { baseCommit, headCommit, diff: parseDiff(raw.stdout, raw.diagnostics), scope: "merge" };
   }
-  const command = baseCommit
+  const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
-  const raw = await collectGitDiff([...prefix, ...command], cwd);
+  const raw = await collectGitDiff(command, cwd);
 
   return {
     baseCommit,
@@ -158,16 +155,7 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
   const { stdout } = await execa("git", ["merge-base", baseCommit, headCommit], cwd ? { cwd } : {});
   const mergeBaseCommit = stdout.trim();
   const raw = await collectGitDiff(
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicprefix=false",
-      "diff",
-      "--stat",
-      "--patch",
-      `${mergeBaseCommit}..${headCommit}`,
-    ],
+    ["diff", "--stat", "--patch", `${mergeBaseCommit}..${headCommit}`],
     cwd,
   );
 
@@ -252,28 +240,34 @@ export async function getStagedDiff(
   options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
   const raw = await collectGitDiff(
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicprefix=false",
-      "diff",
-      "--staged",
-      "--stat",
-      "--patch",
-    ],
+    ["diff", "--staged", "--stat", "--patch"],
     cwd,
     options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
   );
   return parseDiff(raw.stdout, raw.diagnostics);
 }
 
+/**
+ * Runs a `git diff` or `git show` command in the one output shape `parseDiff` reads. User settings
+ * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
+ * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
+ * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ */
 async function collectGitDiff(
-  args: string[],
+  [subcommand, ...options]: [string, ...string[]],
   cwd?: string,
-  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+  { timeoutMs, env }: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<{ stdout: string; diagnostics: string[] }> {
-  const { timeoutMs, env } = options;
+  const args = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicprefix=false",
+    subcommand,
+    "--no-ext-diff",
+    "--no-color",
+    ...options,
+  ];
   const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
