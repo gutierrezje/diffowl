@@ -43,7 +43,12 @@ import {
 } from "./codex/model-availability.js";
 import { getAvailableModels } from "./opencode/client.js";
 import { ReviewCancelledError } from "./review/errors.js";
-import type { ReviewProgressEvent, ReviewTiming, ReviewUsage } from "./review/types.js";
+import type {
+  ReviewFinding,
+  ReviewProgressEvent,
+  ReviewTiming,
+  ReviewUsage,
+} from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
 import { runEvalCommand } from "./eval/command.js";
 import { canSelectModelInteractively, selectModel } from "./opencode/model-selection.js";
@@ -532,7 +537,7 @@ program
           diffOwlDir,
           reviewId: outcome.persisted.reviewId,
           persisted: outcome.persisted,
-          suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+          suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
           verbose,
           timings: outcome.timings,
           selection,
@@ -555,7 +560,7 @@ program
             diffOwlDir,
             reviewId: outcome.persisted.reviewId,
             persisted: outcome.persisted,
-            suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+            suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
             verbose,
             timings: outcome.timings,
             selection,
@@ -2051,7 +2056,7 @@ async function emitReviewJsonSuccess(input: {
   reviewId: string;
   persisted: PersistReviewRunResult;
   suppressed: {
-    outsideChangedFiles: number;
+    outsideChangedFiles: ReviewFinding[];
     belowConfidence: number;
   };
   verbose: boolean;
@@ -2072,10 +2077,7 @@ async function emitReviewJsonSuccess(input: {
     review,
     persisted: input.persisted,
     occurrenceCounts,
-    suppressed: {
-      outsideChangedFiles: input.suppressed.outsideChangedFiles,
-      belowConfidence: input.suppressed.belowConfidence,
-    },
+    suppressed: input.suppressed,
     verbose: input.verbose,
     selection: input.selection,
     effectiveModel: input.effectiveModel,

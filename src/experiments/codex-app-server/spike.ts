@@ -237,7 +237,10 @@ function summarizePipeline(result: ReviewPipelineOutcome): PipelineSummary {
       reviewId: result.persisted.reviewId,
       reportPath: result.reportPath,
       sessionId: result.sessionId,
-      suppressed: result.suppressed,
+      suppressed: {
+        outsideChangedFiles: result.suppressed.outsideChangedFiles.length,
+        belowConfidence: result.suppressed.belowConfidence,
+      },
       timings: result.timings,
       usage: result.usage,
     };

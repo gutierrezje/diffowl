@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatExcludedCandidateSummary,
+  printFooter,
   renderMarkdown,
   writeMarkdownReport,
 } from "./formatter.js";
@@ -345,16 +346,50 @@ describe("renderMarkdown", () => {
   });
 });
 
+describe("printFooter", () => {
+  it("points to informational notes outside the changed files even when no findings remain", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      printFooter(
+        {
+          summary: "Found one documentation mismatch.",
+          findings: [],
+          outsideChangedFiles: [
+            {
+              severity: "warning",
+              file: "src/integrations/agent-path.ts",
+              line: 42,
+              title: "Stale guidance",
+              body: "Body.",
+              confidence: "high",
+            },
+          ],
+        },
+        "/repo/.diffowl/reviews/review.md",
+      );
+      const output = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(output).toContain(
+        "1 informational note in files outside this change; see the report.",
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
 describe("formatExcludedCandidateSummary", () => {
   it("summarizes excluded candidates and points users to a fresh review", () => {
-    expect(formatExcludedCandidateSummary(1, 2)).toBe(
-      "3 candidates excluded from findings: 1 below the confidence threshold and 2 outside changed files. Run a new review if you need more model analysis.",
+    expect(formatExcludedCandidateSummary(1, 0)).toBe(
+      "1 candidate excluded from findings: 1 below the confidence threshold. Run a new review if you need more model analysis.",
     );
   });
 
-  it("uses singular wording and omits empty reasons", () => {
-    expect(formatExcludedCandidateSummary(1, 0)).toBe(
-      "1 candidate excluded from findings: 1 below the confidence threshold. Run a new review if you need more model analysis.",
+  it("says outside-file candidates are listed rather than lost", () => {
+    expect(formatExcludedCandidateSummary(1, 2)).toBe(
+      "3 candidates excluded from findings: 1 below the confidence threshold and 2 outside changed files (listed under Outside Changed Files). Run a new review if you need more model analysis.",
+    );
+    expect(formatExcludedCandidateSummary(0, 1)).toBe(
+      "1 candidate excluded from findings: 1 outside changed files (listed under Outside Changed Files).",
     );
   });
 });

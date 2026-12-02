@@ -21,6 +21,11 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Reviews no longer discard problems the reviewer reports in files the change did
+  not edit, such as stale docs or agent guidance. The report lists them under
+  `Outside Changed Files` and the JSON in `outside_changed_file_candidates`, both
+  without `--verbose`. They remain informational and do not block readiness. The
+  review JSON `schema_version` is now 9.
 - The Claude Code backend now authenticates in Claude Code cloud sessions, which
   previously failed with `Not logged in` because the adapter dropped the session's
   authentication variables.

@@ -70,6 +70,29 @@ export function renderMarkdown(report: ReviewReport): string {
     }
   }
 
+  if (report.outsideChangedFiles && report.outsideChangedFiles.length > 0) {
+    lines.push("");
+    lines.push("### Outside Changed Files");
+    lines.push(
+      "The reviewer reported these in files this change did not edit. They are informational: they are not findings, do not affect the status, and do not block readiness. Check whether the change left them stale.",
+    );
+    lines.push("");
+    for (const [index, finding] of report.outsideChangedFiles.entries()) {
+      lines.push(`#### Note ${index + 1}`);
+      lines.push(
+        `**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}** (${finding.confidence} confidence)`,
+      );
+      lines.push(finding.title.trim());
+      lines.push("");
+      if (finding.evidence) {
+        lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
+        lines.push("");
+      }
+      lines.push(finding.body.trim());
+      lines.push("");
+    }
+  }
+
   if (report.suppressedFindings && report.suppressedFindings.length > 0) {
     lines.push("");
     lines.push("### Suppressed Findings");
@@ -206,6 +229,15 @@ export function printFooter(report: ReviewReport, reportPath?: string): void {
     console.log(`Found ${parts.join(", ")}`);
   }
 
+  const notes = report.outsideChangedFiles?.length ?? 0;
+  if (notes > 0) {
+    console.log(
+      chalk.cyan(
+        `${notes} informational note${notes > 1 ? "s" : ""} in files outside this change; see the report.`,
+      ),
+    );
+  }
+
   if (reportPath) {
     console.log(chalk.dim(`Report saved: ${reportPath}`));
   }
@@ -239,8 +271,12 @@ export function formatExcludedCandidateSummary(
   const total = belowConfidence + outsideChangedFiles;
   const reasons = [
     belowConfidence > 0 ? `${belowConfidence} below the confidence threshold` : undefined,
-    outsideChangedFiles > 0 ? `${outsideChangedFiles} outside changed files` : undefined,
+    outsideChangedFiles > 0
+      ? `${outsideChangedFiles} outside changed files (listed under Outside Changed Files)`
+      : undefined,
   ].filter((reason): reason is string => reason !== undefined);
+  // Only below-threshold candidates are gone; a fresh review is the way to get more of them.
+  const advice = belowConfidence > 0 ? " Run a new review if you need more model analysis." : "";
 
-  return `${total} candidate${total === 1 ? "" : "s"} excluded from findings: ${reasons.join(" and ")}. Run a new review if you need more model analysis.`;
+  return `${total} candidate${total === 1 ? "" : "s"} excluded from findings: ${reasons.join(" and ")}.${advice}`;
 }

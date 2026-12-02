@@ -205,7 +205,7 @@ describe("reviewStatusFromPersisted", () => {
         review: caseReview,
         persisted: casePersisted,
         occurrenceCounts: new Map(),
-        suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+        suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       });
 
       expect(reviewStatusFromPersisted(caseReview, casePersisted)).toBe(document.review.status);
@@ -250,7 +250,7 @@ describe("buildReviewJsonDocument", () => {
       review: { ...review, model: "gpt-5.4" },
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       selection: {
         backend: "codex",
         requestedModel: "gpt-5.4",
@@ -294,7 +294,7 @@ describe("buildReviewJsonDocument", () => {
       review,
       persisted: { ...persisted, execution },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       execution,
     });
 
@@ -337,10 +337,10 @@ describe("buildReviewJsonDocument", () => {
       },
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
-    expect(document.schema_version).toBe(8);
+    expect(document.schema_version).toBe(9);
     expect(document.review.target).toEqual({
       kind: "base",
       ref: "origin/main",
@@ -363,10 +363,10 @@ describe("buildReviewJsonDocument", () => {
       },
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
-    expect(document.schema_version).toBe(8);
+    expect(document.schema_version).toBe(9);
     expect(document.review.target).toEqual({
       kind: "commit",
       ref: "merge-head",
@@ -377,7 +377,7 @@ describe("buildReviewJsonDocument", () => {
     });
   });
 
-  it("renders schema version 8 with review metadata and findings", () => {
+  it("renders schema version 9 with review metadata and findings", () => {
     const document = buildDocument({
       review,
       persisted,
@@ -386,12 +386,22 @@ describe("buildReviewJsonDocument", () => {
         ["fnd_dismissed", 3],
       ]),
       suppressed: {
-        outsideChangedFiles: 1,
+        outsideChangedFiles: [
+          {
+            severity: "warning",
+            file: "src/integrations/agent-path.ts",
+            line: 42,
+            evidence: "Deferred findings cannot currently be reopened",
+            title: "Agent guidance contradicts reopen behavior",
+            body: "The change made deferred findings reopenable.",
+            confidence: "high",
+          },
+        ],
         belowConfidence: 2,
       },
     });
 
-    expect(document.schema_version).toBe(8);
+    expect(document.schema_version).toBe(9);
     expect(document.review.id).toBe("rev_test");
     expect(document.review.status).toBe("open");
     expect(document.findings).toHaveLength(1);
@@ -402,6 +412,18 @@ describe("buildReviewJsonDocument", () => {
       outside_changed_files: 1,
       below_confidence: 2,
     });
+    expect(document.outside_changed_file_candidates).toEqual([
+      {
+        location: { file: "src/integrations/agent-path.ts", line: 42 },
+        content: {
+          title: "Agent guidance contradicts reopen behavior",
+          body: "The change made deferred findings reopenable.",
+          evidence: "Deferred findings cannot currently be reopened",
+        },
+        severity: "warning",
+        confidence: "high",
+      },
+    ]);
     expect(document.diagnostics).toEqual(["context warning"]);
   });
 
@@ -410,13 +432,13 @@ describe("buildReviewJsonDocument", () => {
       review: { ...review, reasoning: null },
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
     const namedVariant = buildDocument({
       review: { ...review, reasoning: "backend-default" },
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(backendDefault.review.reasoning).toBeNull();
@@ -428,7 +450,7 @@ describe("buildReviewJsonDocument", () => {
       review,
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       verbose: true,
     });
 
@@ -454,7 +476,7 @@ describe("buildReviewJsonDocument", () => {
         reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("skipped");
@@ -476,7 +498,7 @@ describe("buildReviewJsonDocument", () => {
         },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("resolved");
@@ -503,7 +525,7 @@ describe("buildReviewJsonDocument", () => {
         },
       },
       occurrenceCounts: new Map([["fnd_dismissed", 1]]),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("advisory");
@@ -520,7 +542,7 @@ describe("buildReviewJsonDocument", () => {
         reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("open");
@@ -555,7 +577,7 @@ describe("buildReviewJsonDocument", () => {
         reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("advisory");
@@ -590,7 +612,7 @@ describe("buildReviewJsonDocument", () => {
         },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("open");
@@ -612,7 +634,7 @@ describe("buildReviewJsonDocument", () => {
         },
       },
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document.review.status).toBe("resolved");
@@ -624,7 +646,7 @@ describe("buildReviewJsonDocument", () => {
       review,
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       usage: {
         tokens: {
           input: 1000,
@@ -652,7 +674,7 @@ describe("buildReviewJsonDocument", () => {
       review,
       persisted,
       occurrenceCounts: new Map(),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
     expect(document).not.toHaveProperty("usage");
@@ -669,13 +691,13 @@ describe("renderReviewJsonDocument", () => {
           reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
         },
         occurrenceCounts: new Map(),
-        suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+        suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
       }),
     );
 
     expect(rendered.endsWith("\n")).toBe(true);
     expect(JSON.parse(rendered.trim())).toMatchObject({
-      schema_version: 8,
+      schema_version: 9,
       review: { id: "rev_test" },
     });
   });
@@ -685,7 +707,7 @@ describe("renderJsonErrorDocument", () => {
   it("renders a versioned error envelope", () => {
     const rendered = renderJsonErrorDocument("Review failed.");
     expect(JSON.parse(rendered.trim())).toEqual({
-      schema_version: 8,
+      schema_version: 9,
       error: { message: "Review failed." },
     });
   });
@@ -693,7 +715,7 @@ describe("renderJsonErrorDocument", () => {
   it("includes terminal execution telemetry for failed review commands", () => {
     const rendered = renderJsonErrorDocument("Review failed.", telemetryExecution());
     expect(JSON.parse(rendered.trim())).toMatchObject({
-      schema_version: 8,
+      schema_version: 9,
       error: { message: "Review failed." },
       execution: {
         schema_version: 5,
@@ -749,7 +771,7 @@ describe("writeReviewJsonSuccess", () => {
       review,
       persisted,
       occurrenceCounts: new Map([["fnd_test", 1]]),
-      suppressed: { outsideChangedFiles: 0, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
     let writeCallback: ((error?: Error | null) => void) | undefined;
     const writeSpy = vi

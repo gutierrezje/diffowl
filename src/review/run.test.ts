@@ -9,6 +9,7 @@ import {
 import { selectReasoningVariant } from "./reasoning.js";
 import {
   buildDocOnlySkipMarkdown,
+  defaultReviewPipelineDeps,
   resolveTargetCommit,
   runReviewPipeline,
   runReviewSkipChecks,
@@ -361,7 +362,7 @@ describe("runReviewPipeline", () => {
           terminal: expect.objectContaining({ outcome: "completed" }),
         }),
       }),
-      suppressed: { outsideChangedFiles: 1, belowConfidence: 0 },
+      suppressed: { outsideChangedFiles: [outside], belowConfidence: 0 },
     });
     expect(outcome.kind === "completed" ? outcome.report.findings[0]?.durable?.id : null).toBe(
       "fnd_1",
@@ -403,6 +404,44 @@ describe("runReviewPipeline", () => {
         untrackedActionableCount: 1,
       },
     });
+  });
+
+  it("lists candidates outside the changed files in the report without making them findings", async () => {
+    const deps = makeDeps(makeSnapshot([codeFile()]));
+    deps.filterFindingsByChangedFiles = defaultReviewPipelineDeps.filterFindingsByChangedFiles;
+    deps.renderMarkdown = defaultReviewPipelineDeps.renderMarkdown;
+    const kept = makeFinding("src/app.ts");
+    const stale = {
+      ...makeFinding("src/integrations/agent-path.ts"),
+      line: 42,
+      title: "Agent guidance still says deferred findings cannot be reopened",
+      body: "This change made deferred findings reopenable, but the agent path text was not updated.",
+    };
+    vi.mocked(deps.executor.execute).mockResolvedValue({
+      review: { report: { summary: "summary", findings: [kept, stale] }, sessionId: "session" },
+      timings: [],
+      runtimeProvenance: completedRuntimeProvenance("session"),
+    });
+    vi.mocked(deps.persistCanonicalReview).mockResolvedValue({
+      ...persisted,
+      actionableFindings: [kept],
+    });
+
+    const outcome = await runReviewPipeline(skipInput({ verbose: false }), deps);
+
+    expect(outcome.kind === "completed" ? outcome.suppressed.outsideChangedFiles : []).toEqual([
+      stale,
+    ]);
+    expect(deps.persistCanonicalReview).toHaveBeenCalledWith(
+      "/repo/.diffowl",
+      expect.objectContaining({ findings: [kept] }),
+    );
+    const markdown = vi.mocked(deps.writeMarkdownReport).mock.calls[0]?.[0] ?? "";
+    const outsideSection = markdown.slice(markdown.indexOf("### Outside Changed Files"));
+    expect(outsideSection).toContain("**[WARNING] src/integrations/agent-path.ts:42**");
+    expect(outsideSection).toContain(stale.title);
+    expect(outsideSection).toContain(stale.body);
+    expect(markdown).not.toContain("### Suppressed Findings");
   });
 
   it("preserves the selected executor's assignment and runtime provenance", async () => {

@@ -5,6 +5,7 @@ import type {
   AssignedReviewExecutor,
   ReviewExecutorOptions,
   ReviewProgressEvent,
+  ReviewFinding,
   ReviewReport,
   ReviewTiming,
   ReviewUsage,
@@ -78,7 +79,7 @@ export type ReviewPipelineOutcome =
       persisted: PersistReviewRunResult;
       reportPath: string;
       sessionId: string;
-      suppressed: { outsideChangedFiles: number; belowConfidence: number };
+      suppressed: { outsideChangedFiles: ReviewFinding[]; belowConfidence: number };
       timings: ReviewTiming[];
       usage: ReviewUsage | null;
       effectiveModel: string | null;
@@ -290,8 +291,9 @@ export async function runReviewPipeline(
   const changedFilesSet = new Set(reviewContext.changedFiles.map((file) => file.file.path));
   const changedFileFilter = deps.filterFindingsByChangedFiles(report.findings, changedFilesSet);
   report.findings = changedFileFilter.findings;
-  if (changedFileFilter.suppressed.length > 0 && input.verbose) {
-    report.suppressedFindings = changedFileFilter.suppressed;
+  // Kept out of findings and readiness, but shown so drift in untouched files is not lost.
+  if (changedFileFilter.suppressed.length > 0) {
+    report.outsideChangedFiles = changedFileFilter.suppressed;
   }
   if (confidenceFilter.dropped > 0 || changedFileFilter.suppressed.length > 0) {
     diagnostics.push(
@@ -436,7 +438,7 @@ export async function runReviewPipeline(
     reportPath,
     sessionId: reviewResult.sessionId,
     suppressed: {
-      outsideChangedFiles: changedFileFilter.suppressed.length,
+      outsideChangedFiles: changedFileFilter.suppressed,
       belowConfidence: confidenceFilter.dropped,
     },
     timings: [...timings, ...(report.timings ?? [])],

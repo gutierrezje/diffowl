@@ -160,7 +160,10 @@ describe("runCodexAppServerSpike", () => {
         if (outcome.kind !== "completed") return;
         expect(outcome.pipeline.reportPath).toBeTruthy();
         expect(outcome.pipeline.sessionId).toBe("thread-1");
-        expect(outcome.pipeline.suppressed).toEqual({ outsideChangedFiles: 1, belowConfidence: 1 });
+        expect(outcome.pipeline.suppressed).toEqual({
+          outsideChangedFiles: [expect.objectContaining({ file: "outside.ts" })],
+          belowConfidence: 1,
+        });
         expect(outcome.codex?.threadId).toBe("thread-1");
         expect(outcome.codex?.pid).toBeTypeOf("number");
         expect(outcome.codex?.pidAliveAfterClose).toBe(false);
