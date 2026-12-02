@@ -61,8 +61,8 @@ ones. If `blockers.deferred` is nonzero, retain IDs from prior lifecycle receipt
 and inspect them with `show` when available. If IDs are unavailable, report the
 returned deferred count and the discovery limitation as an explicit blocker;
 an empty list is not evidence of readiness. To act on a deferred finding, run
-`diffowl findings reopen <fnd_id> --reason '<why it is actionable now>'`, then
-fix or dismiss it; do not run another review or dismiss it automatically. Select
+`diffowl findings reopen <fnd_id> --reason '<why it is actionable now>' --actor agent`,
+then fix or dismiss it; do not run another review or dismiss it automatically. Select
 relevant findings for the
 target branch; the backlog can also contain unrelated work. Correlate known
 finding IDs with the exact review/finding receipts available for this task.
