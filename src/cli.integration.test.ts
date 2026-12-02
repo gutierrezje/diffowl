@@ -1010,7 +1010,7 @@ describe("diffowl CLI", () => {
     );
     const document = CliReviewDocumentSchema.parse(JSON.parse(stdout));
 
-    expect(document.schema_version).toBe(8);
+    expect(document.schema_version).toBe(9);
     expect(document.review).toMatchObject({
       backend: "codex",
       model: "gpt-5.4",
@@ -1084,6 +1084,31 @@ describe("diffowl CLI", () => {
           },
         },
       });
+      // The mock reports candidates only in files this commit did not touch.
+      const outside = z
+        .object({
+          findings: z.array(z.json()),
+          review: z.object({ status: z.string(), report_path: z.string() }),
+          outside_changed_file_candidates: z.array(
+            z.object({
+              location: z.object({ file: z.string() }),
+              content: z.object({ title: z.string(), body: z.string() }),
+            }),
+          ),
+        })
+        .parse(JSON.parse(stdout));
+      expect(outside.findings).toEqual([]);
+      expect(outside.review.status).toBe("resolved");
+      expect(outside.outside_changed_file_candidates).toContainEqual({
+        location: expect.objectContaining({ file: "outside.ts" }),
+        content: expect.objectContaining({
+          title: "Outside finding",
+          body: "Should be filtered.",
+        }),
+      });
+      const markdown = await readFile(outside.review.report_path, "utf8");
+      expect(markdown).toContain("### Outside Changed Files");
+      expect(markdown).toContain("**[WARNING] outside.ts:1** (high confidence)\nOutside finding");
     },
     30_000,
   );
@@ -1693,7 +1718,7 @@ describe("diffowl CLI", () => {
     );
 
     expect(JSON.parse(result.stderr)).toMatchObject({
-      schema_version: 8,
+      schema_version: 9,
       error: { message: expect.stringContaining("Codex model must be a bare model id") },
     });
   });

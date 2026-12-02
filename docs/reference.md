@@ -85,6 +85,16 @@ In those cases, use the `fnd_` ID printed beside the finding.
 
 When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the report. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
 
+### Outside changed files
+
+The reviewer can report a problem in a file that the change did not edit, such as documentation or agent guidance that the change made stale. DiffOwl does not turn these candidates into findings, so they have no ID or state, do not change the review status, and do not block readiness. DiffOwl still lists them in every review, with or without `--verbose`:
+
+- The Markdown report shows them under `Outside Changed Files`.
+- The JSON document (schema version 9 and later) lists them in `outside_changed_file_candidates`. Each entry has `location`, `content`, `severity`, and `confidence`. `suppressed.outside_changed_files` holds their count.
+- Text output prints the number of these notes after the finding counts.
+
+Check each one. If the change left the file wrong, fix it in the same branch.
+
 ### Disposition commands
 
 | Command                                                           | Accepts             | Result      |

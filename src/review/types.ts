@@ -49,6 +49,8 @@ export interface ReviewReport {
   summary: string;
   findings: ReviewFinding[];
   suppressedFindings?: ReviewFinding[];
+  /** Informational candidates in files the diff did not touch; never findings, never blocking. */
+  outsideChangedFiles?: ReviewFinding[];
   diagnostics?: string[];
   timings?: ReviewTiming[];
 }

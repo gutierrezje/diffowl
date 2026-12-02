@@ -19,7 +19,7 @@ import type {
   ReviewTargetKind,
 } from "../state/types.js";
 
-export const JSON_OUTPUT_SCHEMA_VERSION = 8 as const;
+export const JSON_OUTPUT_SCHEMA_VERSION = 9 as const;
 
 const ReviewOutputFormatSchema = z.preprocess(
   (value) => (value === undefined ? "text" : value),
@@ -60,6 +60,25 @@ export interface ReviewJsonFindingV2 {
   created_at: string;
   updated_at: string;
   occurrence_count: number;
+}
+
+/**
+ * A candidate the reviewer reported in a file the change did not edit. It has no durable
+ * identity and no lifecycle state, so it cannot block readiness; it is listed so that drift the
+ * change causes in untouched files (stale docs, guidance, callers) stays visible.
+ */
+export interface ReviewJsonOutsideChangedFileCandidateV1 {
+  location: {
+    file: string;
+    line: number;
+  };
+  content: {
+    title: string;
+    body: string;
+    evidence: string | null;
+  };
+  severity: ReviewSeverity;
+  confidence: ReviewConfidence;
 }
 
 export interface ReviewJsonExecutionV1 {
@@ -174,7 +193,7 @@ export interface ReviewJsonExecutionV5 extends Omit<
   telemetry: ReviewJsonExecutionTelemetryV1;
 }
 
-export interface ReviewJsonDocumentV8 {
+export interface ReviewJsonDocumentV9 {
   schema_version: typeof JSON_OUTPUT_SCHEMA_VERSION;
   review: {
     id: string;
@@ -216,6 +235,7 @@ export interface ReviewJsonDocumentV8 {
     outside_changed_files: number;
     below_confidence: number;
   };
+  outside_changed_file_candidates: ReviewJsonOutsideChangedFileCandidateV1[];
   diagnostics: string[];
   timings: ReviewTiming[];
   usage?: ReviewUsage | null;
@@ -226,7 +246,7 @@ export interface BuildReviewJsonInput {
   persisted: PersistReviewRunResult;
   occurrenceCounts: Map<string, number>;
   suppressed: {
-    outsideChangedFiles: number;
+    outsideChangedFiles: ReviewFinding[];
     belowConfidence: number;
   };
   verbose?: boolean;
@@ -247,14 +267,14 @@ export function parseReviewOutputFormat(
   throw new Error(`Invalid output format: ${String(value)}. Expected text or json.`);
 }
 
-export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJsonDocumentV8 {
+export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJsonDocumentV9 {
   const observations = selectJsonObservations(
     input.persisted.reconcile.observations,
     input.verbose,
   );
   const untracked = untrackedActionableFindings(input.persisted.actionableFindings);
 
-  const document: ReviewJsonDocumentV8 = {
+  const document: ReviewJsonDocumentV9 = {
     schema_version: JSON_OUTPUT_SCHEMA_VERSION,
     review: {
       id: input.review.id,
@@ -287,9 +307,15 @@ export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJson
     ],
     suppressed: {
       lifecycle: input.persisted.reconcile.suppressedCounts,
-      outside_changed_files: input.suppressed.outsideChangedFiles,
+      outside_changed_files: input.suppressed.outsideChangedFiles.length,
       below_confidence: input.suppressed.belowConfidence,
     },
+    outside_changed_file_candidates: input.suppressed.outsideChangedFiles.map((finding) => ({
+      location: { file: finding.file, line: finding.line },
+      content: { title: finding.title, body: finding.body, evidence: finding.evidence ?? null },
+      severity: finding.severity,
+      confidence: finding.confidence,
+    })),
     diagnostics: input.review.diagnostics,
     timings: input.timings ?? input.review.timings,
   };
@@ -299,7 +325,7 @@ export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJson
   return document;
 }
 
-export function renderReviewJsonDocument(document: ReviewJsonDocumentV8): string {
+export function renderReviewJsonDocument(document: ReviewJsonDocumentV9): string {
   return `${JSON.stringify(document)}\n`;
 }
 
@@ -321,7 +347,7 @@ export function renderJsonErrorDocument(
   return `${JSON.stringify(document)}\n`;
 }
 
-export async function writeReviewJsonSuccess(document: ReviewJsonDocumentV8): Promise<void> {
+export async function writeReviewJsonSuccess(document: ReviewJsonDocumentV9): Promise<void> {
   await writeFully(process.stdout, renderReviewJsonDocument(document));
 }
 
