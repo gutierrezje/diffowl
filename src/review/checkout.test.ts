@@ -1,0 +1,101 @@
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execa } from "execa";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { removeTempDir } from "../test/helpers.js";
+import { openReviewCheckout } from "./checkout.js";
+import { ReviewCancelledError } from "./errors.js";
+
+describe("openReviewCheckout", () => {
+  let root: string;
+  const git = async (...args: string[]) =>
+    (await execa("git", ["-c", "commit.gpgsign=false", ...args], { cwd: root })).stdout;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "diffowl-checkout-"));
+    await git("init", "-b", "main");
+    await git("config", "user.email", "test@example.com");
+    await git("config", "user.name", "Checkout Test");
+    await writeFile(join(root, "price.ts"), "export const price = 10;\n");
+    await git("add", ".");
+    await git("commit", "-m", "first");
+  });
+
+  afterEach(async () => {
+    await removeTempDir(root);
+  });
+
+  it("checks out the reviewed commit without running the project's checkout hook", async () => {
+    const first = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.ts"), "export const price = 11;\n");
+    await git("commit", "-am", "second");
+    const hookRan = join(root, "hook-ran");
+    const hook = join(root, ".git", "hooks", "post-checkout");
+    await mkdir(join(root, ".git", "hooks"), { recursive: true });
+    await writeFile(hook, `#!/bin/sh\ntouch '${hookRan.replaceAll("\\", "/")}'\n`);
+    await chmod(hook, 0o755);
+    const warnings: string[] = [];
+
+    const checkout = await openReviewCheckout(root, first, {
+      onWarning: (message) => warnings.push(message),
+    });
+    try {
+      expect(checkout.directory).not.toBe(root);
+      expect((await readFile(join(checkout.directory, "price.ts"), "utf8")).trimEnd()).toBe(
+        "export const price = 10;",
+      );
+      const pinned = await execa("git", ["status", "--porcelain", "--branch"], {
+        cwd: checkout.directory,
+      });
+      expect(pinned.stdout).toBe("## HEAD (no branch)");
+      expect(existsSync(hookRan)).toBe(false);
+      expect(warnings).toEqual([]);
+    } finally {
+      await checkout.dispose();
+    }
+
+    expect(existsSync(checkout.directory)).toBe(false);
+    expect((await readFile(join(root, "price.ts"), "utf8")).trimEnd()).toBe(
+      "export const price = 11;",
+    );
+  });
+
+  it("stops with a cancellation instead of reviewing the live checkout when the review is cancelled", async () => {
+    const warnings: string[] = [];
+    const cancelled = new AbortController();
+    cancelled.abort();
+
+    await expect(
+      openReviewCheckout(root, await git("rev-parse", "HEAD"), {
+        signal: cancelled.signal,
+        onWarning: (message) => warnings.push(message),
+      }),
+    ).rejects.toBeInstanceOf(ReviewCancelledError);
+
+    expect(warnings).toEqual([]);
+    expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
+  });
+
+  it("keeps a staged review in the live checkout", async () => {
+    const checkout = await openReviewCheckout(root, null);
+
+    expect(checkout.directory).toBe(root);
+    await checkout.dispose();
+    expect(existsSync(join(root, "price.ts"))).toBe(true);
+  });
+
+  it("reviews in the live checkout with a warning when the commit cannot be checked out", async () => {
+    const warnings: string[] = [];
+
+    const checkout = await openReviewCheckout(root, "0".repeat(40), {
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(checkout.directory).toBe(root);
+    expect(warnings).toEqual([expect.stringContaining("Reviewing in the live checkout")]);
+    await checkout.dispose();
+    expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
+  });
+});

@@ -19,6 +19,7 @@ Builds the review context from diffs, AST, and cross-references, then renders an
 | Review prompt construction                 | `prompt.ts`                           |
 | Structured output validation and retries   | `document.ts`                         |
 | Review cancellation errors                 | `errors.ts`                           |
+| Pinned checkout the reviewer runs in       | `checkout.ts`                         |
 
 ## Conventions
 
@@ -27,6 +28,7 @@ Builds the review context from diffs, AST, and cross-references, then renders an
 - Review input is limited to `REVIEW_INPUT_LIMIT_CHARS` (1,048,576, the Codex App Server's measured limit). `runReviewPipeline` gives the renderer that limit minus the measured prompt frame. Over budget, the renderer omits related test files, then full-file copies, then AST symbol excerpts, then reference excerpts (largest first within each kind), and records each as an accepted degradation. If the diff and reference locations alone exceed the limit, the pipeline throws `ReviewInputTooLargeError` before calling the provider.
 - The import index stores content-addressed module bindings under `.diffowl/impact`. It retains all discovered locations for up to eight selected terms, enriching at most eight distinct locations per term with source excerpts. The prompt lists each file/line once with all matching terms and indexed bindings.
 - Reports written to `.diffowl/reviews/review-{ISO}-{uuid8}.md` (no `latest.md` copy).
+- Commit-anchored reviews run the reviewer in a disposable detached worktree of the target commit. Coverage verification and the mutation guard read that directory, never the author's checkout. State stays in the project's `.diffowl`.
 - Report timestamps: `ISOString().replace(/[:.]/g, "-")`.
 
 ## Anti-Patterns

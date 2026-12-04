@@ -7,6 +7,23 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- Commit and branch reviews now run the reviewer in a disposable detached
+  worktree of the reviewed commit instead of the checkout the review was started
+  from. Files Git does not track, such as installed dependencies, and submodule
+  contents are not available to the reviewer there. Staged reviews still run in place.
+
+### Fixed
+
+- Post-commit hook reviews no longer fail with
+  `Repository changed during review`, or complete without verified coverage,
+  because the author kept editing or committing while the review ran.
+- A historical commit can be reviewed with verified coverage from the handoff
+  checkout; a hand-built linked worktree at that commit is no longer needed.
+- Queued hook reviews no longer inherit the committing Git process's index
+  binding or the hook worker's lock from the environment.
+
 ## [0.5.5] - 2026-12-02
 
 Large changes and merge commits now review reliably, and readiness flags a

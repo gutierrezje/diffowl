@@ -369,6 +369,10 @@ export async function runPendingHookReviews(
       } catch {}
       const env = { ...process.env };
       delete env["DIFFOWL_HOOK_LOCK"];
+      // `git commit` binds its hooks to this checkout's index. The review runs Git in a
+      // separate checkout of the commit, where that binding makes every Git command fail.
+      delete env["GIT_INDEX_FILE"];
+      delete env["GIT_PREFIX"];
       env["DIFFOWL_HOOK_RESULT"] = resultPath;
       try {
         await reviewProcess.run({
@@ -378,6 +382,8 @@ export async function runPendingHookReviews(
             cwd: process.cwd(),
             stdio: loggedStdio(outFd),
             env,
+            // Without this, execa merges the parent environment back over the removals above.
+            extendEnv: false,
           },
         });
       } catch (error) {
