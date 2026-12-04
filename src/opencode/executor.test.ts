@@ -42,6 +42,8 @@ function result(overrides: Partial<ReviewResult> = {}): ReviewResult {
   };
 }
 
+const releaseDirectory = async () => {};
+
 describe("createOpenCodeReviewExecutor", () => {
   it("preserves OpenCode preparation, status, and execution timing behavior", async () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
@@ -50,7 +52,12 @@ describe("createOpenCodeReviewExecutor", () => {
       result({ sessionId: options.directory }),
     );
     const onStatus = vi.fn();
-    const executor = createOpenCodeReviewExecutor({ ensureServer, isServerRunning, runReview });
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer,
+      isServerRunning,
+      runReview,
+      releaseDirectory,
+    });
 
     const execution = await executor.execute({ review: reviewOptions(), onStatus });
 
@@ -78,7 +85,12 @@ describe("createOpenCodeReviewExecutor", () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
     const isServerRunning = vi.fn(async () => false);
     const runReview = vi.fn(async () => result());
-    const executor = createOpenCodeReviewExecutor({ ensureServer, isServerRunning, runReview });
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer,
+      isServerRunning,
+      runReview,
+      releaseDirectory,
+    });
 
     await expect(executor.execute({ review: reviewOptions() })).rejects.toThrow(
       "OpenCode server is not running on port 4096",
@@ -94,7 +106,12 @@ describe("createOpenCodeReviewExecutor", () => {
       expect(options.signal?.aborted).toBe(true);
       throw new Error("Review cancelled by user.");
     });
-    const executor = createOpenCodeReviewExecutor({ ensureServer, isServerRunning, runReview });
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer,
+      isServerRunning,
+      runReview,
+      releaseDirectory,
+    });
     const controller = new AbortController();
     controller.abort();
 
@@ -110,6 +127,85 @@ describe("createOpenCodeReviewExecutor", () => {
     expect(isServerRunning).not.toHaveBeenCalled();
   });
 
+  it("releases the server's state for a review checkout once the review ends", async () => {
+    const steps: string[] = [];
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer: async () => "http://127.0.0.1:4096",
+      isServerRunning: async () => true,
+      runReview: async () => {
+        steps.push("review");
+        return result();
+      },
+      releaseDirectory: async (directory, port) => {
+        steps.push(`release ${directory} on ${port}`);
+      },
+    });
+
+    await executor.execute({
+      review: reviewOptions({ directory: "/tmp/checkout", disposableDirectory: true }),
+    });
+
+    expect(steps).toEqual(["review", "release /tmp/checkout on 4096"]);
+  });
+
+  it("releases a review checkout when the review fails and reports the review's failure", async () => {
+    const released: string[] = [];
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer: async () => "http://127.0.0.1:4096",
+      isServerRunning: async () => true,
+      runReview: async () => {
+        throw new Error("Review timed out after 300 seconds");
+      },
+      releaseDirectory: async (directory) => {
+        released.push(directory);
+        throw new Error("connect ECONNREFUSED");
+      },
+    });
+
+    await expect(
+      executor.execute({
+        review: reviewOptions({ directory: "/tmp/checkout", disposableDirectory: true }),
+      }),
+    ).rejects.toThrow("Review timed out after 300 seconds");
+    expect(released).toEqual(["/tmp/checkout"]);
+  });
+
+  it("keeps the review result and warns when a review checkout cannot be released", async () => {
+    const warnings: string[] = [];
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer: async () => "http://127.0.0.1:4096",
+      isServerRunning: async () => true,
+      runReview: async () => result({ sessionId: "kept" }),
+      releaseDirectory: async () => {
+        throw new Error("connect ECONNREFUSED");
+      },
+    });
+
+    const execution = await executor.execute({
+      review: reviewOptions({ directory: "/tmp/checkout", disposableDirectory: true }),
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(execution.review.sessionId).toBe("kept");
+    expect(warnings).toEqual([expect.stringContaining("connect ECONNREFUSED")]);
+  });
+
+  it("leaves the server's state for the live checkout in place", async () => {
+    const released: string[] = [];
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer: async () => "http://127.0.0.1:4096",
+      isServerRunning: async () => true,
+      runReview: async () => result(),
+      releaseDirectory: async (directory) => {
+        released.push(directory);
+      },
+    });
+
+    await executor.execute({ review: reviewOptions() });
+
+    expect(released).toEqual([]);
+  });
+
   it("preserves review timeout failures", async () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
     const isServerRunning = vi.fn(async () => true);
@@ -117,7 +213,12 @@ describe("createOpenCodeReviewExecutor", () => {
       expect(options.config.timeout).toBe(300);
       throw new Error("Review timed out after 300 seconds");
     });
-    const executor = createOpenCodeReviewExecutor({ ensureServer, isServerRunning, runReview });
+    const executor = createOpenCodeReviewExecutor({
+      ensureServer,
+      isServerRunning,
+      runReview,
+      releaseDirectory,
+    });
 
     await expect(executor.execute({ review: reviewOptions() })).rejects.toThrow(
       "Review timed out after 300 seconds",

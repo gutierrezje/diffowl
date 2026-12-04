@@ -577,7 +577,10 @@ describe("review readiness", () => {
     findings: ReviewFinding[] = [],
     target: ReviewTarget = { kind: "base", ref: "main" },
     directory = root,
-    duringReview: (reviewDirectory: string) => Promise<void> = async () => {},
+    duringReview: (
+      reviewDirectory: string,
+      disposableDirectory?: boolean,
+    ) => Promise<void> = async () => {},
   ) {
     const config = await loadConfigFromRoot(root);
     const assignment = createSingleReviewAssignment(
@@ -604,7 +607,7 @@ describe("review readiness", () => {
         createExecutor: () => ({
           assignment,
           async execute(options) {
-            await duringReview(options.review.directory);
+            await duringReview(options.review.directory, options.review.disposableDirectory);
             return {
               review: { report: { summary: "Reviewed", findings }, sessionId: "test" },
               timings: [],
@@ -715,8 +718,10 @@ describe("review readiness", () => {
     const repair = await git("rev-parse", "HEAD");
     let reviewed = "";
     let reviewDirectory = "";
-    await pipelineReview([], { kind: "commit", ref: repair }, root, async (directory) => {
+    let disposable: boolean | undefined;
+    await pipelineReview([], { kind: "commit", ref: repair }, root, async (directory, flag) => {
       reviewDirectory = directory;
+      disposable = flag;
       await writeFile(join(root, "price.ts"), "export const price = 14;\n");
       await git("commit", "-am", "next repair");
       await writeFile(join(root, "notes.txt"), "work in progress\n");
@@ -724,6 +729,7 @@ describe("review readiness", () => {
     });
     expect(reviewed.trimEnd()).toBe("export const price = 13;");
     expect(reviewDirectory).not.toBe(root);
+    expect(disposable).toBe(true);
     expect(existsSync(reviewDirectory)).toBe(false);
     expect(await git("worktree", "list", "--porcelain")).not.toContain(reviewDirectory);
     expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("work in progress\n");
@@ -737,6 +743,19 @@ describe("review readiness", () => {
         repair_review_ids: [expect.any(String), expect.any(String)],
       },
     });
+  });
+
+  it("tells the reviewer that the live checkout of a staged review is not disposable", async () => {
+    await writeFile(join(root, "price.ts"), "export const price = 13;\n");
+    await git("add", "price.ts");
+    let reviewDirectory = "";
+    let disposable: boolean | undefined;
+    await pipelineReview([], { kind: "staged" }, root, async (directory, flag) => {
+      reviewDirectory = directory;
+      disposable = flag;
+    });
+    expect(reviewDirectory).toBe(root);
+    expect(disposable).toBe(false);
   });
 
   it("removes the review checkout when the reviewer fails", async () => {

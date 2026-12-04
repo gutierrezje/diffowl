@@ -276,6 +276,7 @@ async function runReviewInCheckout(
     review: {
       target: snapshot.target,
       directory,
+      disposableDirectory: directory !== input.projectRoot,
       config: input.config,
       localContext,
       changedFiles: reviewContext.changedFiles.map((file) => file.file.path),
