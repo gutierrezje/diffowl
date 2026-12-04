@@ -7,6 +7,8 @@ import { ReviewCancelledError } from "./errors.js";
 export interface ReviewCheckout {
   /** Where the reviewer's file tools run. */
   directory: string;
+  /** True when `directory` exists only for this review and `dispose` removes it. */
+  disposable: boolean;
   dispose(): Promise<void>;
 }
 
@@ -32,7 +34,11 @@ export async function openReviewCheckout(
   commit: string | null,
   options: ReviewCheckoutOptions = {},
 ): Promise<ReviewCheckout> {
-  const live: ReviewCheckout = { directory: projectRoot, dispose: async () => {} };
+  const live: ReviewCheckout = {
+    directory: projectRoot,
+    disposable: false,
+    dispose: async () => {},
+  };
   if (commit === null) return live;
 
   let parent: string | undefined;
@@ -56,7 +62,11 @@ export async function openReviewCheckout(
       ],
       gitOptions,
     );
-    return { directory: join(owned, "tree"), dispose: () => removeCheckout(projectRoot, owned) };
+    return {
+      directory: join(owned, "tree"),
+      disposable: true,
+      dispose: () => removeCheckout(projectRoot, owned),
+    };
   } catch (error) {
     if (parent !== undefined) await removeCheckout(projectRoot, parent);
     if (options.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");

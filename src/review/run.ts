@@ -65,7 +65,7 @@ import type { EffectiveReviewConfig } from "./runtime-config.js";
 import { createReviewExecutionTelemetry } from "./execution-telemetry.js";
 import type { ReviewExecutionRecord } from "../state/types.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
-import { openReviewCheckout } from "./checkout.js";
+import { openReviewCheckout, type ReviewCheckout } from "./checkout.js";
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 
 const failureExecutionStore = new WeakMap<object, ReviewExecutionRecord>();
@@ -202,7 +202,7 @@ export async function runReviewPipeline(
   });
   recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
   try {
-    return await runReviewInCheckout(input, deps, outcome, checkout.directory);
+    return await runReviewInCheckout(input, deps, outcome, checkout);
   } finally {
     await checkout.dispose();
   }
@@ -212,7 +212,7 @@ async function runReviewInCheckout(
   input: ReviewPipelineInput,
   deps: ReviewPipelineDeps,
   { snapshot, timings, operation: pendingOperation }: ContinuedReview,
-  directory: string,
+  { directory, disposable }: ReviewCheckout,
 ): Promise<ReviewPipelineOutcome> {
   const checkoutBefore =
     snapshot.targetCommit === null ? null : await deps.readReviewCheckout(directory);
@@ -276,7 +276,7 @@ async function runReviewInCheckout(
     review: {
       target: snapshot.target,
       directory,
-      disposableDirectory: directory !== input.projectRoot,
+      disposableDirectory: disposable,
       config: input.config,
       localContext,
       changedFiles: reviewContext.changedFiles.map((file) => file.file.path),

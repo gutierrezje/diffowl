@@ -43,6 +43,7 @@ describe("openReviewCheckout", () => {
     });
     try {
       expect(checkout.directory).not.toBe(root);
+      expect(checkout.disposable).toBe(true);
       expect((await readFile(join(checkout.directory, "price.ts"), "utf8")).trimEnd()).toBe(
         "export const price = 10;",
       );
@@ -82,6 +83,7 @@ describe("openReviewCheckout", () => {
     const checkout = await openReviewCheckout(root, null);
 
     expect(checkout.directory).toBe(root);
+    expect(checkout.disposable).toBe(false);
     await checkout.dispose();
     expect(existsSync(join(root, "price.ts"))).toBe(true);
   });
@@ -94,6 +96,7 @@ describe("openReviewCheckout", () => {
     });
 
     expect(checkout.directory).toBe(root);
+    expect(checkout.disposable).toBe(false);
     expect(warnings).toEqual([expect.stringContaining("Reviewing in the live checkout")]);
     await checkout.dispose();
     expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
