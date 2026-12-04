@@ -369,8 +369,12 @@ export async function runPendingHookReviews(
       } catch {}
       const env = { ...process.env };
       delete env["DIFFOWL_HOOK_LOCK"];
-      // `git commit` binds its hooks to this checkout's index. The review runs Git in a
-      // separate checkout of the commit, where that binding makes every Git command fail.
+      // `git commit` binds its hooks to the committing checkout: always to its index, and in
+      // a linked worktree to its Git directory too. The review runs Git in a separate checkout
+      // of the commit, where the index makes Git fail and the Git directory makes Git answer
+      // for the author's checkout instead.
+      delete env["GIT_DIR"];
+      delete env["GIT_WORK_TREE"];
       delete env["GIT_INDEX_FILE"];
       delete env["GIT_PREFIX"];
       env["DIFFOWL_HOOK_RESULT"] = resultPath;
