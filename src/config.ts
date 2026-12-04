@@ -37,6 +37,7 @@ const DEFAULT_CONFIG = {
     hook_log_kb: 1024,
     failed_execution_days: 14,
     failed_execution_limit: 200,
+    finding_recurrence_days: 14,
   },
   gate: {
     fail_on_findings: false,
@@ -112,6 +113,11 @@ export const DiffOwlConfigSchema = z
           .int()
           .nonnegative()
           .default(DEFAULT_CONFIG.retention.failed_execution_limit),
+        finding_recurrence_days: z
+          .number()
+          .int()
+          .nonnegative()
+          .default(DEFAULT_CONFIG.retention.finding_recurrence_days),
       })
       .strict()
       .default(DEFAULT_CONFIG.retention),

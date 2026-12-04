@@ -18,6 +18,14 @@ recorded by 0.5.4 no longer establishes readiness, so run one full branch review
 
 ### Added
 
+- Resolved findings (`fixed` or `dismissed`) are archived after
+  `retention.finding_recurrence_days` days without a sighting or disposition
+  (default `14`, `0` disables it). Archived findings leave the active list and no
+  longer match new reviews, so a later report of the same code starts a new
+  finding. `open`, `regressed`, and `deferred` findings are never archived. Each
+  archive is recorded as an `archived` finding event, shown by `diffowl findings show`.
+  State schema 9 adds the archive columns.
+
 - `diffowl readiness` now compares the branch's review policy with the policy at the
   merge base, where the branch split from its base. Policy edits made only on the base
   branch are not flagged. A branch that changes it reports `policy-changed-on-branch` until a
