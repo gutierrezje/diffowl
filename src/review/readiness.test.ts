@@ -92,7 +92,11 @@ describe("review readiness", () => {
     return persisted.reviewId;
   }
 
-  async function reviewCommit(commit: string) {
+  async function reviewCommit(
+    commit: string,
+    inputVerified = true,
+    findings: ReviewFinding[] = [],
+  ) {
     const snapshot = await getCommitComparison(commit, root);
     const persisted = await persistTestReview(join(root, ".diffowl"), {
       targetKind: "commit",
@@ -105,13 +109,13 @@ describe("review readiness", () => {
       depth: "default",
       sessionId: "test",
       summary: "Repair reviewed",
-      findings: [],
+      findings,
     });
     await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
       reportPath: "repair.md",
       coverage: {
         policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
-        inputVerified: true,
+        inputVerified,
         untrackedActionableCount: 0,
       },
     });
@@ -412,6 +416,59 @@ describe("review readiness", () => {
     await reviewBranch();
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
+    });
+  });
+
+  it("keeps a verified checkpoint when a later hook review of a covered ancestor is unverified (#258)", async () => {
+    const ancestor = head;
+    await writeFile(join(root, "price.ts"), "export const price = 14;\n");
+    await git("commit", "-am", "another change");
+    head = await git("rev-parse", "HEAD");
+    const checkpoint = await reviewBranch();
+    // A rebased commit's hook review finishes after the branch review, with HEAD already moved.
+    const stale = await reviewCommit(ancestor, false);
+
+    const result = await getReadiness({ projectRoot: root, base: "main" });
+    expect(result).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [], uncovered_commits: [] },
+      diagnostic: null,
+    });
+    expect(JSON.stringify(result)).not.toContain(stale);
+
+    // Skipping its coverage claim does not hide what the unverified review found.
+    await reviewCommit(ancestor, false, [
+      {
+        file: "price.ts",
+        line: 1,
+        severity: "warning",
+        confidence: "high",
+        title: "Wrong price",
+        body: "Unexpected price",
+        evidence: "export const price = 12;",
+      },
+    ]);
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "finding-blocked",
+      blockers: { open: 1 },
+    });
+  });
+
+  it("blocks an unverified review of an uncovered commit until a verified review covers it (#258)", async () => {
+    const checkpoint = await reviewBranch();
+    await writeFile(join(root, "price.ts"), "export const price = 14;\n");
+    await git("commit", "-am", "another change");
+    head = await git("rev-parse", "HEAD");
+    const unverified = await reviewCommit(head, false);
+    const blocked = await getReadiness({ projectRoot: root, base: "main" });
+    expect(blocked).toMatchObject({ reason: "incomplete-coverage", next_action: "review-branch" });
+    expect(blocked.diagnostic).toEqual(expect.stringContaining(unverified));
+
+    const repair = await reviewCommit(head);
+    await reviewCommit(head, false);
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [repair] },
     });
   });
 

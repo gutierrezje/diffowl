@@ -190,6 +190,17 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
             ? containsCommit(ancestry, commit, review.headCommit)
             : !branchReview && review.headCommit === commit),
       );
+    const checkpointHead =
+      reviews.find((review) => review.id === selected.coverage.checkpoint_review_id)?.headCommit ??
+      null;
+    const repairedCommits = new Set(
+      reviews
+        .filter((review) => selected.coverage.repair_review_ids.includes(review.id))
+        .map((review) => review.headCommit),
+    );
+    const covered = (commit: string) =>
+      repairedCommits.has(commit) ||
+      (checkpointHead !== null && containsCommit(ancestry, commit, checkpointHead));
     for (const execution of evidence?.executions ?? []) {
       const commit = execution.input.headCommit;
       if (
@@ -222,6 +233,10 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
         else if (publication.policySha256 !== policy) {
           if (reason !== "incomplete-coverage") reason = "incompatible-policy";
         } else if (publication.inputVerified !== 1) {
+          // Unverified input only voids this review's coverage claim; its findings still block
+          // through the ledger. Verified coverage of the same commit supplies the claim, in
+          // whichever order the reviews finished, e.g. a late hook review after a rebase (#258).
+          if (covered(commit)) continue;
           reason = "incomplete-coverage";
           coverageDiagnostic ??= describeIncompleteCoverage(publication);
         }
