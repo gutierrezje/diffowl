@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
+import { type GitFromDirectoryOptions, withoutCommitBindings } from "../git/environment.js";
 import { ReviewCancelledError } from "./errors.js";
 
 export interface ReviewCheckout {
@@ -17,7 +18,7 @@ export interface ReviewCheckoutOptions {
   onWarning?: ((message: string) => void) | undefined;
 }
 
-type WorktreeAddOptions = { cwd: string; cancelSignal?: AbortSignal };
+type WorktreeAddOptions = GitFromDirectoryOptions & { cwd: string; cancelSignal?: AbortSignal };
 
 /**
  * Gives the reviewer a directory whose files match the reviewed commit.
@@ -45,7 +46,8 @@ export async function openReviewCheckout(
   try {
     parent = await mkdtemp(join(tmpdir(), "diffowl-review-checkout-"));
     const owned = parent;
-    const gitOptions: WorktreeAddOptions = { cwd: projectRoot };
+    // A commit hook's index would be overwritten with the reviewed commit's files.
+    const gitOptions: WorktreeAddOptions = { cwd: projectRoot, ...withoutCommitBindings() };
     if (options.signal) gitOptions.cancelSignal = options.signal;
     await execa(
       "git",
@@ -83,6 +85,7 @@ async function removeCheckout(projectRoot: string, parent: string): Promise<void
   // Git owns the worktree registration, so it removes the tree before the directory goes.
   await execa("git", ["worktree", "remove", "--force", join(parent, "tree")], {
     cwd: projectRoot,
+    ...withoutCommitBindings(),
     reject: false,
   }).catch(() => {});
   await rm(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});

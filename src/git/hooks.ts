@@ -16,6 +16,7 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
 import { trimHookLog } from "../review/retention.js";
+import { withoutCommitBindings } from "./environment.js";
 import { getHookCommand } from "./hook-installation.js";
 import { getSharedDiffOwlDir } from "./state-root.js";
 
@@ -367,17 +368,9 @@ export async function runPendingHookReviews(
       try {
         await unlink(resultPath);
       } catch {}
-      const env = { ...process.env };
-      delete env["DIFFOWL_HOOK_LOCK"];
-      // `git commit` binds its hooks to the committing checkout: always to its index, and in
-      // a linked worktree to its Git directory too. The review runs Git in a separate checkout
-      // of the commit, where the index makes Git fail and the Git directory makes Git answer
-      // for the author's checkout instead.
-      delete env["GIT_DIR"];
-      delete env["GIT_WORK_TREE"];
-      delete env["GIT_INDEX_FILE"];
-      delete env["GIT_PREFIX"];
-      env["DIFFOWL_HOOK_RESULT"] = resultPath;
+      // The review outlives the commit that queued it, so it starts without that commit's bindings.
+      const childEnvironment = withoutCommitBindings({ DIFFOWL_HOOK_RESULT: resultPath });
+      delete childEnvironment.env["DIFFOWL_HOOK_LOCK"];
       try {
         await reviewProcess.run({
           command: process.execPath,
@@ -385,9 +378,7 @@ export async function runPendingHookReviews(
           options: {
             cwd: process.cwd(),
             stdio: loggedStdio(outFd),
-            env,
-            // Without this, execa merges the parent environment back over the removals above.
-            extendEnv: false,
+            ...childEnvironment,
           },
         });
       } catch (error) {
