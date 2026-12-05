@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -576,6 +577,10 @@ describe("review readiness", () => {
     findings: ReviewFinding[] = [],
     target: ReviewTarget = { kind: "base", ref: "main" },
     directory = root,
+    duringReview: (
+      reviewDirectory: string,
+      disposableDirectory?: boolean,
+    ) => Promise<void> = async () => {},
   ) {
     const config = await loadConfigFromRoot(root);
     const assignment = createSingleReviewAssignment(
@@ -601,7 +606,8 @@ describe("review readiness", () => {
         ...defaultReviewPipelineDeps,
         createExecutor: () => ({
           assignment,
-          async execute() {
+          async execute(options) {
+            await duringReview(options.review.directory, options.review.disposableDirectory);
             return {
               review: { report: { summary: "Reviewed", findings }, sessionId: "test" },
               timings: [],
@@ -677,7 +683,7 @@ describe("review readiness", () => {
     });
   });
 
-  it("requires an exact checkout for historical repair coverage and accepts a linked worktree", async () => {
+  it("covers a historical repair commit from the handoff checkout", async () => {
     await pipelineReview();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");
     await git("commit", "-am", "middle repair");
@@ -690,16 +696,11 @@ describe("review readiness", () => {
       reason: "stale-coverage",
       coverage: { uncovered_commits: [middle] },
     });
-    await pipelineReview([], { kind: "commit", ref: middle });
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      result: "not-ready",
+    let reviewed = "";
+    await pipelineReview([], { kind: "commit", ref: middle }, root, async (reviewDirectory) => {
+      reviewed = await readFile(join(reviewDirectory, "price.ts"), "utf8");
     });
-    const linked = join(root, ".diffowl", "historical-repair");
-    await git("worktree", "add", "--detach", linked, middle);
-    expect((await readFile(join(linked, "price.ts"), "utf8")).trimEnd()).toBe(
-      "export const price = 13;",
-    );
-    await pipelineReview([], { kind: "commit", ref: middle }, linked);
+    expect(reviewed.trimEnd()).toBe("export const price = 13;");
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
       coverage: {
@@ -708,7 +709,66 @@ describe("review readiness", () => {
       },
     });
     expect(await git("rev-parse", "HEAD")).toBe(tip);
-    await git("worktree", "remove", linked);
+  });
+
+  it("verifies a commit review while the author keeps editing and committing", async () => {
+    await pipelineReview();
+    await writeFile(join(root, "price.ts"), "export const price = 13;\n");
+    await git("commit", "-am", "repair");
+    const repair = await git("rev-parse", "HEAD");
+    let reviewed = "";
+    let reviewDirectory = "";
+    let disposable: boolean | undefined;
+    await pipelineReview([], { kind: "commit", ref: repair }, root, async (directory, flag) => {
+      reviewDirectory = directory;
+      disposable = flag;
+      await writeFile(join(root, "price.ts"), "export const price = 14;\n");
+      await git("commit", "-am", "next repair");
+      await writeFile(join(root, "notes.txt"), "work in progress\n");
+      reviewed = await readFile(join(directory, "price.ts"), "utf8");
+    });
+    expect(reviewed.trimEnd()).toBe("export const price = 13;");
+    expect(reviewDirectory).not.toBe(root);
+    expect(disposable).toBe(true);
+    expect(existsSync(reviewDirectory)).toBe(false);
+    expect(await git("worktree", "list", "--porcelain")).not.toContain(reviewDirectory);
+    expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("work in progress\n");
+
+    await rm(join(root, "notes.txt"));
+    await pipelineReview([], { kind: "commit", ref: await git("rev-parse", "HEAD") });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: {
+        uncovered_commits: [],
+        repair_review_ids: [expect.any(String), expect.any(String)],
+      },
+    });
+  });
+
+  it("tells the reviewer that the live checkout of a staged review is not disposable", async () => {
+    await writeFile(join(root, "price.ts"), "export const price = 13;\n");
+    await git("add", "price.ts");
+    let reviewDirectory = "";
+    let disposable: boolean | undefined;
+    await pipelineReview([], { kind: "staged" }, root, async (directory, flag) => {
+      reviewDirectory = directory;
+      disposable = flag;
+    });
+    expect(reviewDirectory).toBe(root);
+    expect(disposable).toBe(false);
+  });
+
+  it("removes the review checkout when the reviewer fails", async () => {
+    let reviewDirectory = "";
+    await expect(
+      pipelineReview([], { kind: "base", ref: "main" }, root, async (directory) => {
+        reviewDirectory = directory;
+        throw new Error("provider unavailable");
+      }),
+    ).rejects.toThrow("provider unavailable");
+    expect(reviewDirectory).not.toBe(root);
+    expect(existsSync(reviewDirectory)).toBe(false);
+    expect(await git("worktree", "list", "--porcelain")).not.toContain(reviewDirectory);
   });
 
   it("accepts a large README with a tiny edit when only bounded related test context is truncated", async () => {

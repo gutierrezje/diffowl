@@ -58,6 +58,11 @@ export interface ReviewReport {
 export interface ReviewOptions {
   target: ReviewTarget;
   directory: string;
+  /**
+   * True when `directory` exists only for this review and is removed afterwards. A backend
+   * that keeps state per directory must release it before `execute` settles.
+   */
+  disposableDirectory?: boolean;
   config: EffectiveReviewConfig;
   localContext?: string;
   /** Reviewed changed paths; path-scoped rules are sent only when one matches. */

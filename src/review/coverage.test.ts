@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { execa } from "execa";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { blockingContextDegradations, reviewPolicySha256 } from "./coverage.js";
+import { removeTempDir } from "../test/helpers.js";
+import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
   it("hashes version 5 without focus when focus is unset", () => {
@@ -78,5 +83,45 @@ describe("blockingContextDegradations", () => {
     );
 
     expect(scoped).not.toBe(plain);
+  });
+});
+
+describe("readReviewCheckout", () => {
+  let root: string;
+  const git = async (...args: string[]) =>
+    (await execa("git", ["-c", "commit.gpgsign=false", ...args], { cwd: root })).stdout;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "diffowl-coverage-"));
+    await git("init", "-b", "main");
+    await git("config", "user.email", "test@example.com");
+    await git("config", "user.name", "Coverage Test");
+    await writeFile(join(root, "price.ts"), "export const price = 10;\n");
+    await git("add", ".");
+    await git("commit", "-m", "first");
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await removeTempDir(root);
+  });
+
+  it("reads the checkout in the directory when the process is bound to another checkout", async () => {
+    const first = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.ts"), "export const price = 11;\n");
+    await git("commit", "-am", "second");
+    const pinned = join(root, "..", `${basename(root)}-pinned`);
+    await git("worktree", "add", "--detach", "--quiet", pinned, first);
+    try {
+      // What `git commit` exports to the hooks of a checkout whose Git directory is not `.git`.
+      vi.stubEnv("GIT_DIR", join(root, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", root);
+      vi.stubEnv("GIT_INDEX_FILE", join(root, ".git", "index"));
+
+      expect(await readReviewCheckout(pinned)).toEqual({ head: first, status: "" });
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempDir(pinned);
+    }
   });
 });

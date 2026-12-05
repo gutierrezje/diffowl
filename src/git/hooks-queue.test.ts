@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
 import {
   enqueuePendingReview,
@@ -23,6 +23,7 @@ const originalCwd = process.cwd();
 let tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   process.chdir(originalCwd);
   await Promise.all(tempDirs.map((dir) => removeTempDir(dir)));
   tempDirs = [];
@@ -138,6 +139,39 @@ describe("runPendingHookReviews", () => {
     await runPendingHookReviews({ reviewProcess: review.process });
 
     expect(review.commits).toEqual(["commit-a", "commit-b"]);
+  });
+
+  it("starts the review without the committing Git process's repository binding or the worker lock", async () => {
+    const root = await createHookStatusRoot();
+    process.chdir(root);
+    await enqueuePendingReview(join(root, ".diffowl"), "commit-a");
+    const observed = join(root, "review-env.json");
+    // `git commit` exports these to its hooks; they point Git at the committing checkout.
+    // It adds the repository location when that checkout is a linked worktree.
+    vi.stubEnv("GIT_DIR", join(root, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", root);
+    vi.stubEnv("GIT_INDEX_FILE", join(root, ".git", "index"));
+    vi.stubEnv("GIT_PREFIX", "");
+    vi.stubEnv("DIFFOWL_HOOK_LOCK", join(root, ".diffowl", "hook-review.lock"));
+    const script = `
+      const { writeFileSync } = require("node:fs");
+      const names = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "DIFFOWL_HOOK_LOCK"];
+      writeFileSync(process.argv[1], JSON.stringify(names.filter((name) => name in process.env)));
+      writeFileSync(
+        process.env.DIFFOWL_HOOK_RESULT,
+        JSON.stringify({ commit: "commit-a", exitCode: 0, timestamp: new Date().toISOString() }),
+      );
+    `;
+
+    await runPendingHookReviews({
+      reviewProcess: {
+        async run({ command, options }) {
+          await execa(command, ["-e", script, observed], options);
+        },
+      },
+    });
+
+    expect(JSON.parse(await readFile(observed, "utf-8"))).toEqual([]);
   });
 });
 

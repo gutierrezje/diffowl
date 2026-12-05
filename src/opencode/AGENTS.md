@@ -21,6 +21,7 @@ Manages the OpenCode server lifecycle and SSE session streaming for the review b
 - Server is detached (`stdio: "ignore"`, `unref()`). PID tracked in `.diffowl/server.pid`.
 - All OpenCode requests wrapped with `withOpenCodeDiagnostics` for structured error messages.
 - SSE events filtered by `sessionId`; permission requests auto-rejected.
+- The server keeps one instance per `directory` (MCP processes, watchers) until `instance.dispose`. Reviews of the project directory share one; the executor disposes the instance of a `disposableDirectory` review checkout when the review ends, while the directory still exists. Disposing after the directory is removed succeeds but releases nothing.
 - Agent must emit `FINAL_REVIEW_JSON` followed by a single JSON object. No markdown fences.
 
 ## Anti-Patterns

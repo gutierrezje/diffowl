@@ -22,7 +22,7 @@ the missing instructions as a blocker instead of inventing a readiness policy.
 
 Inspect the current branch, `HEAD`, `git status --short`, relevant PR metadata, and `git worktree list --porcelain` before choosing a workspace.
 
-- **Readiness-selected scope:** preserve the returned full-branch or uncovered-commit command. For a repair, use a clean checkout whose HEAD equals that exact commit; do not broaden it to a branch review.
+- **Readiness-selected scope:** preserve the returned full-branch or uncovered-commit command. For a repair, run the commit review from the current checkout; DiffOwl reviews the commit in its own disposable checkout. Do not broaden it to a branch review.
 - **Named PR:** read its number, head OID, base OID, and base branch. Select the current or an existing worktree only when its `HEAD` equals the PR head OID. If none matches, create a detached worktree under a run-owned directory from `mktemp -d`. Fetch only a missing PR head or base object, verify both OIDs, and record the canonical temporary parent and worktree paths. Run `diffowl review --base <base-oid>` in the selected worktree.
 - **Current branch:** use its PR base OID when available: `diffowl review --base <base-ref>`; otherwise use `diffowl review --base`.
 
