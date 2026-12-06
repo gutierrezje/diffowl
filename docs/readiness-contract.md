@@ -97,6 +97,16 @@ Replacement evidence includes compatible publications outside the selected
 coverage chain. A manual retry can supersede a hook failure, but a remaining
 hook marker still represents queued work and prevents handoff.
 
+A completed review that establishes no coverage, because its input was not
+verified or it ran under another policy, is decided by coverage, not by time.
+If the selected checkpoint, a repair review in its chain, or a clean merge of the
+base that the chain accepts already covers its commit, including a side commit
+that a covered merge brought in, it does not block
+handoff, even when it finished later, as a hook review of a rebased commit can.
+Its findings still count as blockers. A publication with no recorded coverage,
+from before schema 8, cannot account for its untracked findings and still
+blocks. Failed and running attempts keep the timestamp rule above.
+
 ## Branch policy changes
 
 Status: accepted on 2026-11-02. Tracks #215.
