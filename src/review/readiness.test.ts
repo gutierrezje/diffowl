@@ -63,7 +63,11 @@ describe("review readiness", () => {
     await removeTempDir(root);
   });
 
-  async function reviewBranch(findings: ReviewFinding[] = [], policySha256?: string) {
+  async function reviewBranch(
+    findings: ReviewFinding[] = [],
+    policySha256?: string,
+    inputVerified = true,
+  ) {
     const snapshot = await getBranchDiff("main", root);
     const effectivePolicySha256 =
       policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default");
@@ -85,7 +89,7 @@ describe("review readiness", () => {
       reportPath: "review.md",
       coverage: {
         policySha256: effectivePolicySha256,
-        inputVerified: true,
+        inputVerified,
         untrackedActionableCount: 0,
       },
     });
@@ -94,8 +98,11 @@ describe("review readiness", () => {
 
   async function reviewCommit(
     commit: string,
-    inputVerified = true,
-    findings: ReviewFinding[] = [],
+    {
+      inputVerified = true,
+      findings = [],
+      policySha256,
+    }: { inputVerified?: boolean; findings?: ReviewFinding[]; policySha256?: string } = {},
   ) {
     const snapshot = await getCommitComparison(commit, root);
     const persisted = await persistTestReview(join(root, ".diffowl"), {
@@ -114,7 +121,7 @@ describe("review readiness", () => {
     await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
       reportPath: "repair.md",
       coverage: {
-        policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
+        policySha256: policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
         inputVerified,
         untrackedActionableCount: 0,
       },
@@ -426,7 +433,7 @@ describe("review readiness", () => {
     head = await git("rev-parse", "HEAD");
     const checkpoint = await reviewBranch();
     // A rebased commit's hook review finishes after the branch review, with HEAD already moved.
-    const stale = await reviewCommit(ancestor, false);
+    const stale = await reviewCommit(ancestor, { inputVerified: false });
 
     const result = await getReadiness({ projectRoot: root, base: "main" });
     expect(result).toMatchObject({
@@ -437,20 +444,44 @@ describe("review readiness", () => {
     expect(JSON.stringify(result)).not.toContain(stale);
 
     // Skipping its coverage claim does not hide what the unverified review found.
-    await reviewCommit(ancestor, false, [
-      {
-        file: "price.ts",
-        line: 1,
-        severity: "warning",
-        confidence: "high",
-        title: "Wrong price",
-        body: "Unexpected price",
-        evidence: "export const price = 12;",
-      },
-    ]);
+    await reviewCommit(ancestor, {
+      inputVerified: false,
+      findings: [
+        {
+          file: "price.ts",
+          line: 1,
+          severity: "warning",
+          confidence: "high",
+          title: "Wrong price",
+          body: "Unexpected price",
+          evidence: "export const price = 12;",
+        },
+      ],
+    });
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "finding-blocked",
       blockers: { open: 1 },
+    });
+  });
+
+  it("keeps a verified checkpoint when a later review of a covered ancestor used another policy (#258)", async () => {
+    const ancestor = head;
+    await writeFile(join(root, "price.ts"), "export const price = 14;\n");
+    await git("commit", "-am", "another change");
+    head = await git("rev-parse", "HEAD");
+    const checkpoint = await reviewBranch();
+    await reviewCommit(ancestor, { policySha256: "0".repeat(64) });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: checkpoint },
+    });
+
+    await writeFile(join(root, "price.ts"), "export const price = 16;\n");
+    await git("commit", "-am", "uncovered change");
+    head = await git("rev-parse", "HEAD");
+    await reviewCommit(head, { policySha256: "0".repeat(64) });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "incompatible-policy",
     });
   });
 
@@ -459,13 +490,13 @@ describe("review readiness", () => {
     await writeFile(join(root, "price.ts"), "export const price = 14;\n");
     await git("commit", "-am", "another change");
     head = await git("rev-parse", "HEAD");
-    const unverified = await reviewCommit(head, false);
+    const unverified = await reviewCommit(head, { inputVerified: false });
     const blocked = await getReadiness({ projectRoot: root, base: "main" });
     expect(blocked).toMatchObject({ reason: "incomplete-coverage", next_action: "review-branch" });
     expect(blocked.diagnostic).toEqual(expect.stringContaining(unverified));
 
     const repair = await reviewCommit(head);
-    await reviewCommit(head, false);
+    await reviewCommit(head, { inputVerified: false });
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [repair] },
@@ -510,6 +541,20 @@ describe("review readiness", () => {
 
       expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
         result: "ready",
+      });
+    });
+
+    it("lets a checkpoint cover a clean merge of the base whose own branch review is unverified (#258)", async () => {
+      const checkpoint = await reviewBranch();
+      await moveMain("other.ts", "export const other = 1;\n");
+      await git("merge", "--no-ff", "main", "-m", "merge main");
+      head = await git("rev-parse", "HEAD");
+      base = await git("rev-parse", "main");
+      await reviewBranch([], undefined, false);
+
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+        coverage: { checkpoint_review_id: checkpoint },
       });
     });
 

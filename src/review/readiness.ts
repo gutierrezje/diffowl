@@ -190,17 +190,10 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
             ? containsCommit(ancestry, commit, review.headCommit)
             : !branchReview && review.headCommit === commit),
       );
-    const checkpointHead =
-      reviews.find((review) => review.id === selected.coverage.checkpoint_review_id)?.headCommit ??
-      null;
-    const repairedCommits = new Set(
-      reviews
-        .filter((review) => selected.coverage.repair_review_ids.includes(review.id))
-        .map((review) => review.headCommit),
-    );
     const covered = (commit: string) =>
-      repairedCommits.has(commit) ||
-      (checkpointHead !== null && containsCommit(ancestry, commit, checkpointHead));
+      selected.chainCommits.has(commit) ||
+      (selected.checkpointHead !== null &&
+        containsCommit(ancestry, commit, selected.checkpointHead));
     for (const execution of evidence?.executions ?? []) {
       const commit = execution.input.headCommit;
       if (
@@ -229,14 +222,18 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
           continue;
         }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
-        if (publication === undefined || publication.reportPath === null) failed = true;
-        else if (publication.policySha256 !== policy) {
+        if (publication === undefined || publication.reportPath === null) {
+          failed = true;
+          continue;
+        }
+        // Another policy or unverified input only voids this publication's coverage claim; its
+        // findings still block through the ledger. Verified coverage of the same commit supplies
+        // the claim, in whichever order the reviews finished, e.g. a late hook review after a
+        // rebase (#258).
+        if (covered(commit)) continue;
+        if (publication.policySha256 !== policy) {
           if (reason !== "incomplete-coverage") reason = "incompatible-policy";
         } else if (publication.inputVerified !== 1) {
-          // Unverified input only voids this review's coverage claim; its findings still block
-          // through the ledger. Verified coverage of the same commit supplies the claim, in
-          // whichever order the reviews finished, e.g. a late hook review after a rebase (#258).
-          if (covered(commit)) continue;
           reason = "incomplete-coverage";
           coverageDiagnostic ??= describeIncompleteCoverage(publication);
         }
@@ -402,6 +399,9 @@ function selectCoverage(
     repair_review_ids: [],
     uncovered_commits: [],
   };
+  let checkpointHead: string | null = null;
+  // Commits after the selected checkpoint that its chain covers: repairs and clean base merges.
+  let chainCommits = new Set<string>();
   const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
   const valid = reviews.filter(
     (review) =>
@@ -443,6 +443,7 @@ function selectCoverage(
   for (const checkpoint of branchReviews) {
     const repairs: string[] = [];
     const uncovered: string[] = [];
+    const chain: string[] = [];
     let cursor: string | null = head;
     let blocked = false;
     const checkpointMerge = merges.get(checkpoint.headCommit!);
@@ -459,6 +460,7 @@ function selectCoverage(
       }
       if (merge?.mergesBaseTip) mergedBase = true;
       if (merge?.kind === "clean-base") {
+        chain.push(cursor);
         cursor = parent ?? null;
         continue;
       }
@@ -469,7 +471,10 @@ function selectCoverage(
           review.baseCommit === parent,
       );
       if (repair === undefined) uncovered.unshift(cursor);
-      else repairs.unshift(repair.id);
+      else {
+        repairs.unshift(repair.id);
+        chain.push(cursor);
+      }
       cursor = parent ?? null;
     }
     const carried = checkpoint.baseCommit !== base || checkpoint.mergeBaseCommit !== mergeBase;
@@ -484,6 +489,8 @@ function selectCoverage(
         repair_review_ids: repairs,
         uncovered_commits: uncovered,
       };
+      checkpointHead = checkpoint.headCommit;
+      chainCommits = new Set(chain);
       reason =
         cursor === checkpoint.headCommit && uncovered.length === 0 ? "ready" : "stale-coverage";
     }
@@ -493,7 +500,7 @@ function selectCoverage(
     reason = "incomplete-coverage";
     diagnostic = `Merge ${blockingMerge.commit} cannot extend coverage because ${blockingMerge.cause}. A merge commit review covers only the merge's own changes, so run a full branch review.`;
   }
-  return { coverage, reason, valid, diagnostic };
+  return { coverage, checkpointHead, chainCommits, reason, valid, diagnostic };
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {
