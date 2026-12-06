@@ -193,10 +193,17 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     // A commit is covered when the checkpoint reached it, when it is on the chain, or when a merge
     // on the chain brought it in: reachable from the merge but not from its first parent.
     const { chain } = selected;
+    const reachedByCheckpoint = new Set<string>();
+    for (const pending = chain === null ? [] : [chain.checkpointHead]; pending.length > 0; ) {
+      const commit = pending.pop()!;
+      if (reachedByCheckpoint.has(commit)) continue;
+      reachedByCheckpoint.add(commit);
+      pending.push(...(ancestry.get(commit) ?? []));
+    }
     const covered = (commit: string) =>
       chain !== null &&
       (chain.commits.has(commit) ||
-        containsCommit(ancestry, commit, chain.checkpointHead) ||
+        reachedByCheckpoint.has(commit) ||
         [...chain.commits].some(
           (merge) =>
             (ancestry.get(merge)?.length ?? 0) > 1 &&
@@ -236,10 +243,11 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
-        // findings still block through the ledger. Verified coverage of the same commit supplies
-        // the claim, in whichever order the reviews finished, e.g. a late hook review after a
-        // rebase (#258).
-        if (covered(commit)) continue;
+        // findings still block through the ledger and its untracked count. Verified coverage of
+        // the same commit supplies the claim, in whichever order the reviews finished, e.g. a late
+        // hook review after a rebase (#258). Without a coverage row (before schema 8) nothing
+        // accounts for its untracked findings, so it cannot be set aside.
+        if (publication.untrackedActionableCount !== null && covered(commit)) continue;
         if (publication.policySha256 !== policy) {
           if (reason !== "incomplete-coverage") reason = "incompatible-policy";
         } else if (publication.inputVerified !== 1) {

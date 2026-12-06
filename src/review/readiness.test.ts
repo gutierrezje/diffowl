@@ -102,7 +102,14 @@ describe("review readiness", () => {
       inputVerified = true,
       findings = [],
       policySha256,
-    }: { inputVerified?: boolean; findings?: ReviewFinding[]; policySha256?: string } = {},
+      recordCoverage = true,
+    }: {
+      inputVerified?: boolean;
+      findings?: ReviewFinding[];
+      policySha256?: string;
+      /** False leaves no coverage row, like a publication from before schema 8. */
+      recordCoverage?: boolean;
+    } = {},
   ) {
     const snapshot = await getCommitComparison(commit, root);
     const persisted = await persistTestReview(join(root, ".diffowl"), {
@@ -120,11 +127,14 @@ describe("review readiness", () => {
     });
     await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
       reportPath: "repair.md",
-      coverage: {
-        policySha256: policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
-        inputVerified,
-        untrackedActionableCount: 0,
-      },
+      ...(recordCoverage && {
+        coverage: {
+          policySha256:
+            policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
+          inputVerified,
+          untrackedActionableCount: 0,
+        },
+      }),
     });
     return persisted.reviewId;
   }
@@ -522,6 +532,12 @@ describe("review readiness", () => {
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [repair] },
+    });
+
+    // Without a coverage row nothing accounts for the review's untracked findings, so it blocks.
+    await reviewCommit(sides[1]!, { recordCoverage: false });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "incompatible-policy",
     });
   });
 
