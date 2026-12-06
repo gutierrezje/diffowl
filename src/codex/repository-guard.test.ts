@@ -53,6 +53,16 @@ describe("repository guard", () => {
     expect(state.paths).toEqual([]);
   });
 
+  it("captures the index the reviewer can reach, not the one a commit handed its hooks", async () => {
+    const directory = await repository();
+    // `git commit -a` gives its hooks a temporary index; the reviewer process never sees it.
+    vi.stubEnv("GIT_INDEX_FILE", join(directory, ".git", "next-index.lock"));
+
+    const state = await captureRepositoryState(directory);
+
+    expect(state.paths).toEqual([]);
+  });
+
   it("captures identical consecutive snapshots across tracked, staged, unstaged, and untracked state", async () => {
     const directory = await mixedRepository();
     const first = await captureRepositoryState(directory);

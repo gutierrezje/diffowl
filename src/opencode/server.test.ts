@@ -170,6 +170,8 @@ describe("ensureServer", () => {
     // A review started from a commit hook carries that commit's bindings.
     vi.stubEnv("GIT_DIR", "/author/.git/worktrees/linked");
     vi.stubEnv("GIT_INDEX_FILE", "/author/.git/worktrees/linked/index");
+    vi.stubEnv("GIT_COMMON_DIR", "/author/.git");
+    vi.stubEnv("GIT_OBJECT_DIRECTORY", "/author/.git/objects");
 
     const result = ensureServer(4096, dependencies);
     await vi.runAllTimersAsync();
@@ -190,6 +192,8 @@ describe("ensureServer", () => {
     expect(spawn?.[2]?.env).toMatchObject({ PATH: process.env["PATH"] });
     expect(spawn?.[2]?.env).not.toHaveProperty("GIT_DIR");
     expect(spawn?.[2]?.env).not.toHaveProperty("GIT_INDEX_FILE");
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_COMMON_DIR");
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_OBJECT_DIRECTORY");
   });
 
   it("fails clearly when a non-opencode process occupies the port", async () => {

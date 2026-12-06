@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
-import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
+import { checkoutGit } from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
   ".diffowl/state.db",
@@ -43,10 +43,7 @@ export async function captureRepositoryState(
   options: RepositoryStateOptions = {},
 ): Promise<RepositoryState> {
   options.signal?.throwIfAborted();
-  const git = {
-    cwd: directory,
-    ...childEnvironment(options.disposable === true ? "none" : "all"),
-  };
+  const git = checkoutGit(directory, options.disposable === true);
   const headOptions = { ...git, reject: false };
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
@@ -115,7 +112,7 @@ export function compareRepositoryStates(
 }
 
 async function runGit(
-  git: ChildEnvironment & { cwd: string },
+  git: ReturnType<typeof checkoutGit>,
   args: readonly string[],
   signal?: AbortSignal,
 ): Promise<string> {

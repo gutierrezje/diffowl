@@ -128,21 +128,17 @@ describe("readReviewCheckout", () => {
     }
   });
 
-  it("fails instead of reading the bound checkout when the disposable one loses its Git entry", async () => {
+  it("fails instead of reading another checkout when the disposable one loses its Git entry", async () => {
     const head = await git("rev-parse", "HEAD");
-    const pinned = join(root, "..", `${basename(root)}-pinned`);
+    // Inside the author's checkout, as when the temporary directory is: Git would find the
+    // author's repository by walking up, and the bindings name it as well.
+    const pinned = join(root, "pinned");
     await git("worktree", "add", "--detach", "--quiet", pinned, head);
     await rm(join(pinned, ".git"));
-    try {
-      // The author's checkout is clean at the reviewed commit, so it would pass for the pinned one.
-      vi.stubEnv("GIT_DIR", join(root, ".git"));
-      vi.stubEnv("GIT_WORK_TREE", root);
+    vi.stubEnv("GIT_DIR", join(root, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", root);
 
-      await expect(readReviewCheckout(pinned, { disposable: true })).rejects.toThrow();
-    } finally {
-      vi.unstubAllEnvs();
-      await removeTempDir(pinned);
-    }
+    await expect(readReviewCheckout(pinned, { disposable: true })).rejects.toThrow();
   });
 
   it("reads a work tree Git can only find through the process's bindings", async () => {
