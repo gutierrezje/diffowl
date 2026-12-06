@@ -190,16 +190,18 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
             ? containsCommit(ancestry, commit, review.headCommit)
             : !branchReview && review.headCommit === commit),
       );
-    // A commit is covered when the checkpoint reached it, or when a chain commit brought it in:
-    // reachable from that commit but not from its first parent, as with an octopus merge's sides.
+    // A commit is covered when the checkpoint reached it, when it is on the chain, or when a merge
+    // on the chain brought it in: reachable from the merge but not from its first parent.
     const { chain } = selected;
     const covered = (commit: string) =>
       chain !== null &&
-      (containsCommit(ancestry, commit, chain.checkpointHead) ||
+      (chain.commits.has(commit) ||
+        containsCommit(ancestry, commit, chain.checkpointHead) ||
         [...chain.commits].some(
-          (introducer) =>
-            containsCommit(ancestry, commit, introducer) &&
-            !containsCommit(ancestry, commit, parents.get(introducer) ?? null),
+          (merge) =>
+            (ancestry.get(merge)?.length ?? 0) > 1 &&
+            containsCommit(ancestry, commit, merge) &&
+            !containsCommit(ancestry, commit, parents.get(merge) ?? null),
         ));
     for (const execution of evidence?.executions ?? []) {
       const commit = execution.input.headCommit;
