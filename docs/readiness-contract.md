@@ -100,7 +100,8 @@ hook marker still represents queued work and prevents handoff.
 A completed review that establishes no coverage, because its input was not
 verified or it ran under another policy, is decided by coverage, not by time.
 If the selected checkpoint, a repair review in its chain, or a clean merge of the
-base that the chain accepts already covers its commit, it does not block
+base that the chain accepts already covers its commit, including a side commit
+that a covered merge brought in, it does not block
 handoff, even when it finished later, as a hook review of a rebased commit can.
 Its findings still count as blockers. Failed and running attempts keep the
 timestamp rule above.

@@ -503,6 +503,28 @@ describe("review readiness", () => {
     });
   });
 
+  it("treats side commits brought in by a repaired octopus merge as covered (#258)", async () => {
+    const checkpoint = await reviewBranch();
+    const sides: string[] = [];
+    for (const name of ["left", "right"]) {
+      await git("checkout", "-b", name, head);
+      await writeFile(join(root, `${name}.ts`), `export const ${name} = 1;\n`);
+      await git("add", `${name}.ts`);
+      await git("commit", "-m", `add ${name}`);
+      sides.push(await git("rev-parse", "HEAD"));
+    }
+    await git("checkout", "feature");
+    await git("merge", "--no-ff", "left", "right", "-m", "octopus");
+    head = await git("rev-parse", "HEAD");
+    const repair = await reviewCommit(head);
+    await reviewCommit(sides[0]!, { policySha256: "0".repeat(64) });
+
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [repair] },
+    });
+  });
+
   describe("merges of the base (#242)", () => {
     async function moveMain(path: string, content: string) {
       await git("checkout", "main");

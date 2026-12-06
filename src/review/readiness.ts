@@ -190,10 +190,17 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
             ? containsCommit(ancestry, commit, review.headCommit)
             : !branchReview && review.headCommit === commit),
       );
+    // A commit is covered when the checkpoint reached it, or when a chain commit brought it in:
+    // reachable from that commit but not from its first parent, as with an octopus merge's sides.
+    const { chain } = selected;
     const covered = (commit: string) =>
-      selected.chainCommits.has(commit) ||
-      (selected.checkpointHead !== null &&
-        containsCommit(ancestry, commit, selected.checkpointHead));
+      chain !== null &&
+      (containsCommit(ancestry, commit, chain.checkpointHead) ||
+        [...chain.commits].some(
+          (introducer) =>
+            containsCommit(ancestry, commit, introducer) &&
+            !containsCommit(ancestry, commit, parents.get(introducer) ?? null),
+        ));
     for (const execution of evidence?.executions ?? []) {
       const commit = execution.input.headCommit;
       if (
@@ -399,9 +406,9 @@ function selectCoverage(
     repair_review_ids: [],
     uncovered_commits: [],
   };
-  let checkpointHead: string | null = null;
-  // Commits after the selected checkpoint that its chain covers: repairs and clean base merges.
-  let chainCommits = new Set<string>();
+  // The selected checkpoint's head and the first-parent commits after it that its chain covers:
+  // repairs and clean base merges.
+  let chain: { checkpointHead: string; commits: Set<string> } | null = null;
   const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
   const valid = reviews.filter(
     (review) =>
@@ -443,7 +450,7 @@ function selectCoverage(
   for (const checkpoint of branchReviews) {
     const repairs: string[] = [];
     const uncovered: string[] = [];
-    const chain: string[] = [];
+    const chainCommits: string[] = [];
     let cursor: string | null = head;
     let blocked = false;
     const checkpointMerge = merges.get(checkpoint.headCommit!);
@@ -460,7 +467,7 @@ function selectCoverage(
       }
       if (merge?.mergesBaseTip) mergedBase = true;
       if (merge?.kind === "clean-base") {
-        chain.push(cursor);
+        chainCommits.push(cursor);
         cursor = parent ?? null;
         continue;
       }
@@ -473,7 +480,7 @@ function selectCoverage(
       if (repair === undefined) uncovered.unshift(cursor);
       else {
         repairs.unshift(repair.id);
-        chain.push(cursor);
+        chainCommits.push(cursor);
       }
       cursor = parent ?? null;
     }
@@ -489,8 +496,7 @@ function selectCoverage(
         repair_review_ids: repairs,
         uncovered_commits: uncovered,
       };
-      checkpointHead = checkpoint.headCommit;
-      chainCommits = new Set(chain);
+      chain = { checkpointHead: checkpoint.headCommit!, commits: new Set(chainCommits) };
       reason =
         cursor === checkpoint.headCommit && uncovered.length === 0 ? "ready" : "stale-coverage";
     }
@@ -500,7 +506,7 @@ function selectCoverage(
     reason = "incomplete-coverage";
     diagnostic = `Merge ${blockingMerge.commit} cannot extend coverage because ${blockingMerge.cause}. A merge commit review covers only the merge's own changes, so run a full branch review.`;
   }
-  return { coverage, checkpointHead, chainCommits, reason, valid, diagnostic };
+  return { coverage, chain, reason, valid, diagnostic };
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {
