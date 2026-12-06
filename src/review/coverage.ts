@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execa } from "execa";
 import type { DiffOwlConfig, ReviewContextDepth } from "../config.js";
-import { withoutCommitBindings } from "../git/environment.js";
+import { checkoutProcess } from "../git/environment.js";
 import type { ReviewContextDegradation } from "./context-types.js";
 
 export interface ReviewCoverageEvidence {
@@ -35,11 +35,7 @@ export function blockingContextDegradations(
 export async function readReviewCheckout(
   directory: string,
 ): Promise<{ head: string; status: string }> {
-  const options = {
-    cwd: directory,
-    ...withoutCommitBindings({ GIT_OPTIONAL_LOCKS: "0" }),
-    timeout: 10_000,
-  };
+  const options = { ...checkoutProcess(directory, { GIT_OPTIONAL_LOCKS: "0" }), timeout: 10_000 };
   const { stdout: head } = await execa("git", ["rev-parse", "--verify", "HEAD"], options);
   const { stdout: status } = await execa(
     "git",

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -172,6 +172,38 @@ describe("runPendingHookReviews", () => {
     });
 
     expect(JSON.parse(await readFile(observed, "utf-8"))).toEqual([]);
+  });
+
+  it("keeps the repository binding for a work tree Git can only find through it", async () => {
+    const root = await createHookStatusRoot();
+    const gitDir = `${root}-git`;
+    tempDirs.push(gitDir);
+    await rename(join(root, ".git"), gitDir);
+    process.chdir(root);
+    vi.stubEnv("GIT_DIR", gitDir);
+    vi.stubEnv("GIT_WORK_TREE", root);
+    vi.stubEnv("GIT_INDEX_FILE", join(gitDir, "index"));
+    await enqueuePendingReview(join(root, ".diffowl"), "commit-a");
+    const observed = join(root, "review-env.json");
+    const script = `
+      const { writeFileSync } = require("node:fs");
+      const names = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+      writeFileSync(process.argv[1], JSON.stringify(names.filter((name) => name in process.env)));
+      writeFileSync(
+        process.env.DIFFOWL_HOOK_RESULT,
+        JSON.stringify({ commit: "commit-a", exitCode: 0, timestamp: new Date().toISOString() }),
+      );
+    `;
+
+    await runPendingHookReviews({
+      reviewProcess: {
+        async run({ command, options }) {
+          await execa(command, ["-e", script, observed], options);
+        },
+      },
+    });
+
+    expect(JSON.parse(await readFile(observed, "utf-8"))).toEqual(["GIT_DIR", "GIT_WORK_TREE"]);
   });
 });
 

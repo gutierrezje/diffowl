@@ -1,21 +1,36 @@
-const COMMIT_BINDINGS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"];
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
-export interface GitFromDirectoryOptions {
+export interface CheckoutProcessOptions {
+  cwd: string;
   env: NodeJS.ProcessEnv;
   /** Without this, execa merges the parent environment back over the removals. */
   extendEnv: false;
 }
 
 /**
- * execa options for a child that must find its Git checkout from its working directory.
+ * execa options for a child that works on the checkout in `directory`.
  *
  * `git commit` binds its hooks to the committing checkout: always to its index, and in a
- * linked worktree to its Git directory too. Git run for another checkout must not inherit
- * them: the index is overwritten or makes Git fail, and the Git directory makes Git answer
- * for the committing checkout.
+ * linked worktree or under `--git-dir` to its Git directory too. A review outlives that
+ * commit and runs Git for a second checkout, so it must not inherit either binding blindly.
+ *
+ * - The index binding always goes. `git worktree add` writes the new checkout's index
+ *   through it, over the author's, and nothing here reads a commit's temporary index.
+ * - The repository binding goes when `directory` has its own `.git` entry: Git then finds
+ *   the checkout from the directory, and the binding could only name a different one. A
+ *   work tree without that entry is reachable through the binding alone, so there it stays.
  */
-export function withoutCommitBindings(overrides: NodeJS.ProcessEnv = {}): GitFromDirectoryOptions {
+export function checkoutProcess(
+  directory: string,
+  overrides: NodeJS.ProcessEnv = {},
+): CheckoutProcessOptions {
   const env = { ...process.env, ...overrides };
-  for (const name of COMMIT_BINDINGS) delete env[name];
-  return { env, extendEnv: false };
+  delete env["GIT_INDEX_FILE"];
+  delete env["GIT_PREFIX"];
+  if (existsSync(join(directory, ".git"))) {
+    delete env["GIT_DIR"];
+    delete env["GIT_WORK_TREE"];
+  }
+  return { cwd: directory, env, extendEnv: false };
 }

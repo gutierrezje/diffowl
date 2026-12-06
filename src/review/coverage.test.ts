@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
@@ -122,6 +122,23 @@ describe("readReviewCheckout", () => {
     } finally {
       vi.unstubAllEnvs();
       await removeTempDir(pinned);
+    }
+  });
+
+  it("reads a work tree Git can only find through the process's bindings", async () => {
+    const head = await git("rev-parse", "HEAD");
+    const gitDir = join(root, "..", `${basename(root)}-git`);
+    await rename(join(root, ".git"), gitDir);
+    try {
+      vi.stubEnv("GIT_DIR", gitDir);
+      vi.stubEnv("GIT_WORK_TREE", root);
+      // A commit can hand its hooks a temporary index; the checkout's own index is the one to read.
+      vi.stubEnv("GIT_INDEX_FILE", join(gitDir, "next-index.lock"));
+
+      expect(await readReviewCheckout(root)).toEqual({ head, status: "" });
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempDir(gitDir);
     }
   });
 });

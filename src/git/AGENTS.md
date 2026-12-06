@@ -20,7 +20,7 @@ Diff collection, hand-rolled parsing, and post-commit hook management.
 - Hook script generated with managed section markers (`# diffowl-managed` … `# end-diffowl`).
 - Hooks are non-blocking: spawns a detached worker process.
 - Hook result JSON includes the reviewed commit SHA so failures can print exact retry commands.
-- The queued review child runs without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and `GIT_PREFIX`, which `git commit` exports to hooks (the first two from a linked worktree or an explicit `--git-dir`); they point Git inside the review's separate checkout back at the committing checkout. The child finds the repository from its working directory instead.
+- `git commit` exports `GIT_INDEX_FILE` and `GIT_PREFIX` to hooks, and `GIT_DIR` and `GIT_WORK_TREE` too from a linked worktree or an explicit `--git-dir`; they point Git inside the review's separate checkout back at the committing checkout. The queued review child starts through `checkoutProcess` (`environment.ts`): never with the index binding, and without the repository binding whenever its working directory has a `.git` entry to find the repository from. A work tree with no `.git` entry keeps the repository binding, its only route to the repository.
 - Pending review enumeration removes orphaned `*.result.json` files but preserves results while their commit marker exists.
 - Hook queue stops early on quota, auth, server, ABI, and missing OpenCode failures instead of draining the whole backlog with the same error.
 

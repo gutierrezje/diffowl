@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
@@ -52,6 +52,40 @@ describe("openReviewCheckout", () => {
     expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
     // The pinned checkout has its own index; the author's must still match their HEAD.
     expect(await git("status", "--porcelain")).toBe("");
+  });
+
+  it("pins the commit of a work tree Git can only find through the process's bindings", async () => {
+    const first = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.ts"), "export const price = 11;\n");
+    await git("commit", "-am", "second");
+    const gitDir = join(root, "..", `${basename(root)}-git`);
+    await rename(join(root, ".git"), gitDir);
+    const warnings: string[] = [];
+    try {
+      vi.stubEnv("GIT_DIR", gitDir);
+      vi.stubEnv("GIT_WORK_TREE", root);
+      vi.stubEnv("GIT_INDEX_FILE", join(gitDir, "index"));
+
+      const checkout = await openReviewCheckout(root, first, {
+        onWarning: (message) => warnings.push(message),
+      });
+      try {
+        expect(warnings).toEqual([]);
+        expect(checkout.disposable).toBe(true);
+        expect((await readFile(join(checkout.directory, "price.ts"), "utf8")).trimEnd()).toBe(
+          "export const price = 10;",
+        );
+      } finally {
+        await checkout.dispose();
+      }
+      expect(await git("worktree", "list", "--porcelain")).not.toContain(
+        "diffowl-review-checkout-",
+      );
+      expect(await git("status", "--porcelain")).toBe("");
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempDir(gitDir);
+    }
   });
 
   it("checks out the reviewed commit without running the project's checkout hook", async () => {

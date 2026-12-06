@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
+import { checkoutProcess } from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
   ".diffowl/state.db",
@@ -37,7 +38,7 @@ export async function captureRepositoryState(
   options: RepositoryStateOptions = {},
 ): Promise<RepositoryState> {
   options.signal?.throwIfAborted();
-  const headOptions = { cwd: directory, reject: false };
+  const headOptions = { ...checkoutProcess(directory), reject: false };
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
@@ -109,7 +110,7 @@ async function runGit(
   args: readonly string[],
   signal?: AbortSignal,
 ): Promise<string> {
-  const gitOptions = { cwd: directory };
+  const gitOptions = checkoutProcess(directory);
   if (signal) Object.assign(gitOptions, { cancelSignal: signal, forceKillAfterDelay: 100 });
   const result = await execa("git", ["-c", "core.fsmonitor=false", ...args], gitOptions);
   return result.stdout;

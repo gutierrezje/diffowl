@@ -16,7 +16,7 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
 import { trimHookLog } from "../review/retention.js";
-import { withoutCommitBindings } from "./environment.js";
+import { checkoutProcess } from "./environment.js";
 import { getHookCommand } from "./hook-installation.js";
 import { getSharedDiffOwlDir } from "./state-root.js";
 
@@ -368,18 +368,13 @@ export async function runPendingHookReviews(
       try {
         await unlink(resultPath);
       } catch {}
-      // The review outlives the commit that queued it, so it starts without that commit's bindings.
-      const childEnvironment = withoutCommitBindings({ DIFFOWL_HOOK_RESULT: resultPath });
-      delete childEnvironment.env["DIFFOWL_HOOK_LOCK"];
+      const child = checkoutProcess(process.cwd(), { DIFFOWL_HOOK_RESULT: resultPath });
+      delete child.env["DIFFOWL_HOOK_LOCK"];
       try {
         await reviewProcess.run({
           command: process.execPath,
           args: [cli, "review", "--hook", "--commit", next.sha],
-          options: {
-            cwd: process.cwd(),
-            stdio: loggedStdio(outFd),
-            ...childEnvironment,
-          },
+          options: { ...child, stdio: loggedStdio(outFd) },
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
