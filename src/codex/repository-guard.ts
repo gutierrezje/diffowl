@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
-import { checkoutProcess } from "../git/environment.js";
+import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
   ".diffowl/state.db",
@@ -30,6 +30,11 @@ export type RepositoryStateComparison =
 
 export type RepositoryStateOptions = {
   includeIgnoredPaths?: boolean;
+  /**
+   * True when the directory is a review's disposable checkout. Git then finds it from its own
+   * Git entry alone, never through a binding to the checkout this process was started in.
+   */
+  disposable?: boolean | undefined;
   signal?: AbortSignal;
 };
 
@@ -38,26 +43,30 @@ export async function captureRepositoryState(
   options: RepositoryStateOptions = {},
 ): Promise<RepositoryState> {
   options.signal?.throwIfAborted();
-  const headOptions = { ...checkoutProcess(directory), reject: false };
+  const git = {
+    cwd: directory,
+    ...childEnvironment(options.disposable === true ? "none" : "all"),
+  };
+  const headOptions = { ...git, reject: false };
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
   const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha] = await settleOperations([
-    runGit(directory, statusArgs, options.signal),
+    runGit(git, statusArgs, options.signal),
     options.includeIgnoredPaths === true
       ? runGit(
-          directory,
+          git,
           ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
           options.signal,
         )
       : Promise.resolve(""),
     runGit(
-      directory,
+      git,
       ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
       options.signal,
     ),
     runGit(
-      directory,
+      git,
       ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
       options.signal,
     ),
@@ -106,11 +115,11 @@ export function compareRepositoryStates(
 }
 
 async function runGit(
-  directory: string,
+  git: ChildEnvironment & { cwd: string },
   args: readonly string[],
   signal?: AbortSignal,
 ): Promise<string> {
-  const gitOptions = checkoutProcess(directory);
+  const gitOptions = { ...git };
   if (signal) Object.assign(gitOptions, { cancelSignal: signal, forceKillAfterDelay: 100 });
   const result = await execa("git", ["-c", "core.fsmonitor=false", ...args], gitOptions);
   return result.stdout;

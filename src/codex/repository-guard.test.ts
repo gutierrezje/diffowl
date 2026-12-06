@@ -47,7 +47,7 @@ describe("repository guard", () => {
     vi.stubEnv("GIT_DIR", join(author, ".git"));
     vi.stubEnv("GIT_INDEX_FILE", join(author, ".git", "index"));
 
-    const state = await captureRepositoryState(pinned);
+    const state = await captureRepositoryState(pinned, { disposable: true });
 
     expect(state.headSha).toBe(first);
     expect(state.paths).toEqual([]);

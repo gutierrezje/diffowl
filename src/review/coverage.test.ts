@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rename, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
@@ -118,7 +118,27 @@ describe("readReviewCheckout", () => {
       vi.stubEnv("GIT_WORK_TREE", root);
       vi.stubEnv("GIT_INDEX_FILE", join(root, ".git", "index"));
 
-      expect(await readReviewCheckout(pinned)).toEqual({ head: first, status: "" });
+      expect(await readReviewCheckout(pinned, { disposable: true })).toEqual({
+        head: first,
+        status: "",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempDir(pinned);
+    }
+  });
+
+  it("fails instead of reading the bound checkout when the disposable one loses its Git entry", async () => {
+    const head = await git("rev-parse", "HEAD");
+    const pinned = join(root, "..", `${basename(root)}-pinned`);
+    await git("worktree", "add", "--detach", "--quiet", pinned, head);
+    await rm(join(pinned, ".git"));
+    try {
+      // The author's checkout is clean at the reviewed commit, so it would pass for the pinned one.
+      vi.stubEnv("GIT_DIR", join(root, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", root);
+
+      await expect(readReviewCheckout(pinned, { disposable: true })).rejects.toThrow();
     } finally {
       vi.unstubAllEnvs();
       await removeTempDir(pinned);
@@ -132,8 +152,6 @@ describe("readReviewCheckout", () => {
     try {
       vi.stubEnv("GIT_DIR", gitDir);
       vi.stubEnv("GIT_WORK_TREE", root);
-      // A commit can hand its hooks a temporary index; the checkout's own index is the one to read.
-      vi.stubEnv("GIT_INDEX_FILE", join(gitDir, "next-index.lock"));
 
       expect(await readReviewCheckout(root)).toEqual({ head, status: "" });
     } finally {

@@ -215,7 +215,9 @@ async function runReviewInCheckout(
   { directory, disposable }: ReviewCheckout,
 ): Promise<ReviewPipelineOutcome> {
   const checkoutBefore =
-    snapshot.targetCommit === null ? null : await deps.readReviewCheckout(directory);
+    snapshot.targetCommit === null
+      ? null
+      : await deps.readReviewCheckout(directory, { disposable });
   const executionTelemetry = createReviewExecutionTelemetry();
   executionTelemetry.record({ type: "phase", phase: "context-build" });
   const executor = deps.createExecutor(input.config);
@@ -437,7 +439,7 @@ async function runReviewInCheckout(
     );
     const publication: UpdatePersistedReviewInput = { reportPath, diagnostics };
     if (checkoutBefore !== null) {
-      const checkoutAfter = await deps.readReviewCheckout(directory);
+      const checkoutAfter = await deps.readReviewCheckout(directory, { disposable });
       publication.coverage = {
         policySha256: reviewPolicySha256(input.config, input.depth),
         inputVerified:

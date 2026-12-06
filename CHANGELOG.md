@@ -22,8 +22,9 @@ increments that may include backward-compatible features and fixes.
 - A historical commit can be reviewed with verified coverage from the handoff
   checkout; a hand-built linked worktree at that commit is no longer needed.
 - Queued hook reviews no longer inherit the committing Git process's index
-  binding or the hook worker's lock from the environment, nor its repository
-  binding when the checkout can be found without it.
+  binding or the hook worker's lock from the environment.
+- An OpenCode server started by a review no longer inherits Git repository or
+  index bindings from the process that started it.
 
 ## [0.5.5] - 2026-12-02
 
