@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execa } from "execa";
 import type { DiffOwlConfig, ReviewContextDepth } from "../config.js";
-import { checkoutGit } from "../git/environment.js";
+import { childEnvironment, disposableCheckoutGit } from "../git/environment.js";
 import type { ReviewContextDegradation } from "./context-types.js";
 
 export interface ReviewCoverageEvidence {
@@ -32,18 +32,19 @@ export function blockingContextDegradations(
 }
 
 /**
- * Reads the checkout in `directory`. A disposable review checkout is read from its own Git
- * entry alone, so losing that entry fails the read instead of answering for the checkout
- * this process was started in.
+ * Reads the checkout in `directory`. A disposable review checkout is read through its own Git
+ * entry, so losing that entry fails the read instead of answering for the checkout this
+ * process was started in. A live checkout is read as the caller's own Git would read it.
  */
 export async function readReviewCheckout(
   directory: string,
   { disposable }: { disposable: boolean } = { disposable: false },
 ): Promise<{ head: string; status: string }> {
-  const options = {
-    ...checkoutGit(directory, disposable, { GIT_OPTIONAL_LOCKS: "0" }),
-    timeout: 10_000,
-  };
+  const locks = { GIT_OPTIONAL_LOCKS: "0" };
+  const git = disposable
+    ? disposableCheckoutGit(directory, locks)
+    : { cwd: directory, ...childEnvironment("all", locks) };
+  const options = { ...git, timeout: 10_000 };
   const { stdout: head } = await execa("git", ["rev-parse", "--verify", "HEAD"], options);
   const { stdout: status } = await execa(
     "git",

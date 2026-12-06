@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
@@ -139,6 +139,51 @@ describe("readReviewCheckout", () => {
     vi.stubEnv("GIT_WORK_TREE", root);
 
     await expect(readReviewCheckout(pinned, { disposable: true })).rejects.toThrow();
+  });
+
+  it("reads a disposable checkout given by a relative path", async () => {
+    const head = await git("rev-parse", "HEAD");
+    const pinned = join(root, "..", `${basename(root)}-pinned`);
+    await git("worktree", "add", "--detach", "--quiet", pinned, head);
+    const cwd = process.cwd();
+    try {
+      // As when the temporary directory is itself configured as a relative path.
+      process.chdir(dirname(pinned));
+      expect(await readReviewCheckout(basename(pinned), { disposable: true })).toEqual({
+        head,
+        status: "",
+      });
+    } finally {
+      process.chdir(cwd);
+      await removeTempDir(pinned);
+    }
+  });
+
+  it("reads a disposable checkout through the object store the repository was given", async () => {
+    const head = await git("rev-parse", "HEAD");
+    const objects = join(root, "..", `${basename(root)}-objects`);
+    await rename(join(root, ".git", "objects"), objects);
+    await mkdir(join(root, ".git", "objects"));
+    const pinned = join(root, "..", `${basename(root)}-pinned`);
+    try {
+      vi.stubEnv("GIT_OBJECT_DIRECTORY", objects);
+      await git("worktree", "add", "--detach", "--quiet", pinned, head);
+
+      expect(await readReviewCheckout(pinned, { disposable: true })).toEqual({ head, status: "" });
+    } finally {
+      vi.unstubAllEnvs();
+      await removeTempDir(pinned);
+      await removeTempDir(objects);
+    }
+  });
+
+  it("reads a live checkout through the index the caller selected", async () => {
+    // What the caller's own `git status` reports: everything staged for deletion, then untracked.
+    vi.stubEnv("GIT_INDEX_FILE", join(root, ".git", "alternate-index"));
+    const callerStatus = await git("status", "--porcelain=v1", "-z", "--untracked-files=all");
+
+    expect(callerStatus).not.toBe("");
+    expect((await readReviewCheckout(root)).status).toBe(callerStatus);
   });
 
   it("reads a work tree Git can only find through the process's bindings", async () => {

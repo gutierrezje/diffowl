@@ -3,7 +3,11 @@ import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
-import { checkoutGit } from "../git/environment.js";
+import {
+  type ChildEnvironment,
+  childEnvironment,
+  disposableCheckoutGit,
+} from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
   ".diffowl/state.db",
@@ -28,6 +32,8 @@ export type RepositoryStateComparison =
   | { kind: "unchanged" }
   | { kind: "changed"; changedPaths: readonly string[] };
 
+type GitOptions = ChildEnvironment & { cwd: string };
+
 export type RepositoryStateOptions = {
   includeIgnoredPaths?: boolean;
   /**
@@ -43,7 +49,11 @@ export async function captureRepositoryState(
   options: RepositoryStateOptions = {},
 ): Promise<RepositoryState> {
   options.signal?.throwIfAborted();
-  const git = checkoutGit(directory, options.disposable === true);
+  // A live checkout is guarded through the default index, the one a reviewer process can reach.
+  const git: GitOptions =
+    options.disposable === true
+      ? disposableCheckoutGit(directory)
+      : { cwd: directory, ...childEnvironment("repository") };
   const headOptions = { ...git, reject: false };
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
@@ -112,7 +122,7 @@ export function compareRepositoryStates(
 }
 
 async function runGit(
-  git: ReturnType<typeof checkoutGit>,
+  git: GitOptions,
   args: readonly string[],
   signal?: AbortSignal,
 ): Promise<string> {
