@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runReview } from "../../opencode/client.js";
+import { releaseDirectory, runReview } from "../../opencode/client.js";
 import { createOpenCodeReviewExecutor } from "../../opencode/executor.js";
 import { assignReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
@@ -219,6 +219,7 @@ async function runMatchedCase(
                   return baseUrl;
                 },
                 isServerRunning,
+                releaseDirectory,
                 runReview: async (options) => {
                   const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {
                     target: options.target,

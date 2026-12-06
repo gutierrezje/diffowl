@@ -65,6 +65,7 @@ import type { EffectiveReviewConfig } from "./runtime-config.js";
 import { createReviewExecutionTelemetry } from "./execution-telemetry.js";
 import type { ReviewExecutionRecord } from "../state/types.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
+import { openReviewCheckout, type ReviewCheckout } from "./checkout.js";
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 
 const failureExecutionStore = new WeakMap<object, ReviewExecutionRecord>();
@@ -96,14 +97,14 @@ export type ReviewPipelineOutcome =
     }
   | { kind: "empty-diff"; timings: ReviewTiming[] };
 
-export type ReviewSkipCheckOutcome =
-  | ReviewPipelineOutcome
-  | {
-      kind: "continue";
-      snapshot: LoadedReviewSnapshot;
-      timings: ReviewTiming[];
-      operation: UnavailableContextReviewOperation;
-    };
+type ContinuedReview = {
+  kind: "continue";
+  snapshot: LoadedReviewSnapshot;
+  timings: ReviewTiming[];
+  operation: UnavailableContextReviewOperation;
+};
+
+export type ReviewSkipCheckOutcome = ReviewPipelineOutcome | ContinuedReview;
 
 export interface ReviewPipelineInput {
   target: ReviewTarget;
@@ -123,6 +124,7 @@ export interface ReviewPipelineInput {
 }
 
 export interface ReviewPipelineDeps {
+  openReviewCheckout: typeof openReviewCheckout;
   readReviewCheckout: typeof readReviewCheckout;
   loadReviewSnapshot: typeof loadReviewSnapshot;
   buildReviewContextFromDiff: typeof buildReviewContextFromDiff;
@@ -149,6 +151,7 @@ export interface ReviewPipelineDeps {
 }
 
 export const defaultReviewPipelineDeps: ReviewPipelineDeps = {
+  openReviewCheckout,
   readReviewCheckout,
   buildReviewContextFromDiff,
   captureReviewOperation,
@@ -192,9 +195,29 @@ export async function runReviewPipeline(
     return outcome;
   }
 
-  const { snapshot, timings, operation: pendingOperation } = outcome;
+  const checkoutStart = performance.now();
+  const checkout = await deps.openReviewCheckout(input.projectRoot, outcome.snapshot.targetCommit, {
+    signal: input.signal,
+    onWarning: input.onWarning,
+  });
+  recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
+  try {
+    return await runReviewInCheckout(input, deps, outcome, checkout);
+  } finally {
+    await checkout.dispose();
+  }
+}
+
+async function runReviewInCheckout(
+  input: ReviewPipelineInput,
+  deps: ReviewPipelineDeps,
+  { snapshot, timings, operation: pendingOperation }: ContinuedReview,
+  { directory, disposable }: ReviewCheckout,
+): Promise<ReviewPipelineOutcome> {
   const checkoutBefore =
-    snapshot.targetCommit === null ? null : await deps.readReviewCheckout(input.projectRoot);
+    snapshot.targetCommit === null
+      ? null
+      : await deps.readReviewCheckout(directory, { disposable });
   const executionTelemetry = createReviewExecutionTelemetry();
   executionTelemetry.record({ type: "phase", phase: "context-build" });
   const executor = deps.createExecutor(input.config);
@@ -254,7 +277,8 @@ export async function runReviewPipeline(
   const executorOptions: ReviewExecutorOptions = {
     review: {
       target: snapshot.target,
-      directory: input.projectRoot,
+      directory,
+      disposableDirectory: disposable,
       config: input.config,
       localContext,
       changedFiles: reviewContext.changedFiles.map((file) => file.file.path),
@@ -415,7 +439,7 @@ export async function runReviewPipeline(
     );
     const publication: UpdatePersistedReviewInput = { reportPath, diagnostics };
     if (checkoutBefore !== null) {
-      const checkoutAfter = await deps.readReviewCheckout(input.projectRoot);
+      const checkoutAfter = await deps.readReviewCheckout(directory, { disposable });
       publication.coverage = {
         policySha256: reviewPolicySha256(input.config, input.depth),
         inputVerified:

@@ -278,14 +278,18 @@ readiness contract.
 
 Schema 8 adds `review_coverage` beside existing operation identities. It records
 a policy hash, whether context was pinned to the reviewed commit while the
-checkout stayed clean at that same commit before and after execution without
-blocking context degradation, and the untracked actionable-output count. Publication inserts this evidence transactionally with
+reviewer's checkout stayed clean at that same commit before and after execution
+without blocking context degradation, and the untracked actionable-output count. Publication inserts this evidence transactionally with
 the report locator. Older successful reviews have no retroactively invented
 coverage evidence. Staged and skipped reviews establish no committed coverage.
-To fill a historical repair gap, review from a clean checkout of that exact
-commit, for example a detached linked worktree. Pre-collected context is pinned
-to the requested commit, but supplemental provider file tools read the checkout;
-a review launched from a different revision cannot establish verified coverage.
+A commit or branch review runs the provider in a disposable detached worktree of
+the reviewed commit, so pre-collected context and supplemental provider file
+tools read the same revision. Edits and commits in the launching checkout during
+the review do not affect verification, and a historical repair gap can be
+reviewed from the handoff checkout. Files Git does not track, such as installed
+dependencies, and submodule contents are absent from that worktree. If the worktree cannot be created,
+the review warns and runs in the launching checkout, where it establishes
+verified coverage only if that checkout stays clean at the reviewed commit.
 Recorded blocking degradations prevent the review from establishing complete
 coverage. Readiness reports the review identity and captured blocking degradation
 codes/counts in its diagnostic; an older incompatible review must not mask this

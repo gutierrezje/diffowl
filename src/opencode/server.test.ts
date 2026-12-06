@@ -167,17 +167,33 @@ describe("ensureServer", () => {
 
     mocks.kill.mockReturnValue(true);
 
+    // A review started from a commit hook carries that commit's bindings.
+    vi.stubEnv("GIT_DIR", "/author/.git/worktrees/linked");
+    vi.stubEnv("GIT_INDEX_FILE", "/author/.git/worktrees/linked/index");
+    vi.stubEnv("GIT_COMMON_DIR", "/author/.git");
+    vi.stubEnv("GIT_OBJECT_DIRECTORY", "/author/.git/objects");
+
     const result = ensureServer(4096, dependencies);
     await vi.runAllTimersAsync();
     await expect(result).resolves.toBe("http://127.0.0.1:4096");
+    vi.unstubAllEnvs();
 
     expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
     expect(mocks.unlink).toHaveBeenCalled();
     expect(mocks.execa).toHaveBeenCalledWith(
       "opencode",
       ["serve", "--port", "4096"],
-      expect.objectContaining({ detached: true }),
+      expect.objectContaining({ detached: true, extendEnv: false }),
     );
+    // The server outlives this review and serves every later one, in any directory.
+    const spawn = mocks.execa.mock.calls.find(
+      ([command, args]) => command === "opencode" && args?.[0] === "serve",
+    );
+    expect(spawn?.[2]?.env).toMatchObject({ PATH: process.env["PATH"] });
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_DIR");
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_INDEX_FILE");
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_COMMON_DIR");
+    expect(spawn?.[2]?.env).not.toHaveProperty("GIT_OBJECT_DIRECTORY");
   });
 
   it("fails clearly when a non-opencode process occupies the port", async () => {

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureRepositoryState, compareRepositoryStates } from "./repository-guard.js";
 
 const repositories: string[] = [];
@@ -28,9 +28,39 @@ describe("repository guard", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await Promise.all(
       repositories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
     );
+  });
+
+  it("captures the checkout in the directory when the process is bound to another checkout", async () => {
+    const author = await repository();
+    const pinned = `${author}-pinned`;
+    repositories.push(pinned);
+    const { stdout: first } = await execa("git", ["rev-parse", "HEAD"], { cwd: author });
+    await git(author, ["worktree", "add", "--detach", "-q", pinned, first]);
+    await writeFile(join(author, "tracked.txt"), "tracked, then edited");
+    await git(author, ["commit", "-q", "-am", "second"]);
+    await writeFile(join(author, "tracked.txt"), "edited again during the review");
+    // What `git commit` exports to its hooks from a linked worktree.
+    vi.stubEnv("GIT_DIR", join(author, ".git"));
+    vi.stubEnv("GIT_INDEX_FILE", join(author, ".git", "index"));
+
+    const state = await captureRepositoryState(pinned, { disposable: true });
+
+    expect(state.headSha).toBe(first);
+    expect(state.paths).toEqual([]);
+  });
+
+  it("captures the index the reviewer can reach, not the one a commit handed its hooks", async () => {
+    const directory = await repository();
+    // `git commit -a` gives its hooks a temporary index; the reviewer process never sees it.
+    vi.stubEnv("GIT_INDEX_FILE", join(directory, ".git", "next-index.lock"));
+
+    const state = await captureRepositoryState(directory);
+
+    expect(state.paths).toEqual([]);
   });
 
   it("captures identical consecutive snapshots across tracked, staged, unstaged, and untracked state", async () => {

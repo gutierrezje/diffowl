@@ -4,6 +4,7 @@ import { readFile, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
+import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 import { BoundaryValueSchema, type BoundaryValue } from "./wire.js";
 
 const HEALTH_TIMEOUT_MS = 2000;
@@ -31,7 +32,7 @@ export interface ServerDependencies {
 }
 
 type ServerResponse = { ok: boolean; json: () => Promise<BoundaryValue> };
-type ServerCommandOptions = {
+type ServerCommandOptions = Partial<ChildEnvironment> & {
   timeout?: number;
   detached?: boolean;
   stdio?: "ignore";
@@ -208,6 +209,8 @@ async function spawnServer(port: number, dependencies: ServerDependencies): Prom
     detached: true,
     stdio: "ignore",
     cleanup: false,
+    // The server outlives this review and serves later ones in other directories.
+    ...childEnvironment("none"),
   });
 
   // Detached startup failures are reported by ensureServer's health check.
