@@ -9,6 +9,8 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- Removed the unused checker input and output contract. Review behavior and
+  stored reviewer roles are unchanged.
 - Commit and branch reviews now run the reviewer in a disposable detached
   worktree of the reviewed commit instead of the checkout the review was started
   from. Files Git does not track, such as installed dependencies, and submodule
