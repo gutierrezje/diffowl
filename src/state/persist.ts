@@ -14,7 +14,6 @@ import { closeStateDatabase, runInTransaction } from "./db.js";
 import { openStateDatabaseForWrite } from "./write-database.js";
 import { computeFindingFingerprint } from "./fingerprint.js";
 import { reconcileReviewFindings } from "./reconcile.js";
-import { suggestPossibleDuplicates } from "./possible-duplicates.js";
 import {
   getReviewById,
   insertReview,
@@ -79,7 +78,6 @@ export interface PersistReviewRunResult {
   actionableFindings: ReviewFinding[];
   lifecycleSuppressedFindings: ReviewFinding[];
   identityDiagnostics: string[];
-  possibleDuplicateSuggestions: ReturnType<typeof suggestPossibleDuplicates>;
 }
 
 export interface UpdatePersistedReviewInput {
@@ -335,15 +333,6 @@ async function persistReviewOutput(
         }),
       );
       const identityDiagnostics: string[] = [];
-      let possibleDuplicateSuggestions: ReturnType<typeof suggestPossibleDuplicates> = [];
-      try {
-        possibleDuplicateSuggestions = runInTransaction(state.db, () =>
-          suggestPossibleDuplicates(state.db, review.id, reconcile.observations),
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        identityDiagnostics.push(`Possible duplicate scan failed: ${message}`);
-      }
       const { actionableFindings, lifecycleSuppressedFindings } =
         splitFindingsByLifecycleSuppression(uniqueIdentifiable, reconcile);
 
@@ -365,7 +354,6 @@ async function persistReviewOutput(
         actionableFindings: [...actionableFindings, ...untracked],
         lifecycleSuppressedFindings,
         identityDiagnostics,
-        possibleDuplicateSuggestions,
       };
     });
   } finally {

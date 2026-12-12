@@ -61,7 +61,6 @@ function buildDocument(
 const persisted: PersistReviewRunResult = {
   reviewId: ReviewIdSchema.parse("rev_test"),
   execution: null,
-  possibleDuplicateSuggestions: [],
   actionableFindings: [],
   lifecycleSuppressedFindings: [],
   identityDiagnostics: [],
@@ -469,7 +468,6 @@ describe("buildReviewJsonDocument", () => {
       persisted: {
         reviewId: "rev_skip",
         execution: null,
-        possibleDuplicateSuggestions: [],
         actionableFindings: [],
         lifecycleSuppressedFindings: [],
         identityDiagnostics: [],

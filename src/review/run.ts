@@ -396,13 +396,6 @@ async function runReviewInCheckout(
   if (persisted.identityDiagnostics.length > 0) {
     report.diagnostics = diagnostics;
   }
-  const possibleDuplicateSuggestions = persisted.possibleDuplicateSuggestions;
-  if (possibleDuplicateSuggestions.length > 0) {
-    diagnostics.push(
-      `${possibleDuplicateSuggestions.length} possible duplicate suggestion(s) recorded; run \`diffowl findings duplicates list\`.`,
-    );
-    report.diagnostics = diagnostics;
-  }
   if (input.verbose && persisted.lifecycleSuppressedFindings.length > 0) {
     report.suppressedFindings = [
       ...(report.suppressedFindings ?? []),
