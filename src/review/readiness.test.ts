@@ -283,6 +283,7 @@ describe("review readiness", () => {
       },
     ]);
     await git("checkout", "feature");
+    expect((await getReadiness({ projectRoot: root, base: "main" })).blocking_findings).toEqual([]);
     await git("merge", "--no-ff", "side", "-m", "merge side");
     await pipelineReview();
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
@@ -1055,6 +1056,7 @@ describe("review readiness", () => {
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "finding-blocked",
       blockers: { untracked: 1 },
+      blocking_findings: [],
     });
   });
 
@@ -1544,6 +1546,7 @@ describe("review readiness", () => {
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "finding-blocked",
       blockers: { regressed: 1 },
+      blocking_findings: [{ id: durableId, status: "regressed" }],
     });
   });
 });
