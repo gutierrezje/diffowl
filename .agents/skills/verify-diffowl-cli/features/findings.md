@@ -8,8 +8,6 @@ outcome for a finding produced by a review.
 - `findings-inspect` lists, summarizes, and shows durable findings.
 - `finding-disposition` records fix, dismissal, deferral, or reopen state through
   the CLI.
-- `finding-duplicate-disposition` lists, shows, confirms, or rejects a possible
-  duplicate link through the CLI.
 
 ## Controller
 
@@ -24,7 +22,6 @@ manual transitions or populate their verdict.
 - Run `diffowl findings list|summary|show --format json`.
 - Run `diffowl findings fix|dismiss|defer|reopen <locator>` with the required
   reason, note, or verification evidence.
-- Run `diffowl findings duplicates list|show|confirm|reject` for possible links.
 
 ## Driving it with the capture harness
 

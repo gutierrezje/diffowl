@@ -106,13 +106,9 @@ import {
   formatFindingDetail,
   formatFindingList,
   formatFindingSummaryLine,
-  formatPossibleDuplicateDetail,
-  formatPossibleDuplicateList,
   renderFindingDetailJson,
   renderFindingListJson,
   renderFindingSummaryJson,
-  renderPossibleDuplicateDetailJson,
-  renderPossibleDuplicateListJson,
 } from "./output/findings.js";
 import { formatPendingReview, renderHookStatusJson } from "./output/hook-status.js";
 import {
@@ -127,7 +123,6 @@ import {
   type FindingDetail,
   type LocatorScope,
   withFindingDatabase,
-  withFindingDatabaseForRead,
 } from "./state/findings-query.js";
 import {
   EMPTY_FINDING_SUMMARY,
@@ -138,17 +133,7 @@ import {
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
 import type { SqliteDatabase } from "./state/sqlite.js";
-import type {
-  FindingActor,
-  PossibleDuplicateStatus,
-  ReviewExecutionRecord,
-} from "./state/types.js";
-import {
-  confirmPossibleDuplicate,
-  getPossibleDuplicateDetailById,
-  listPossibleDuplicates,
-  rejectPossibleDuplicate,
-} from "./state/possible-duplicates.js";
+import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
 import {
   defaultReviewPipelineDeps,
@@ -1606,97 +1591,6 @@ findingsCmd
     }
   });
 
-const duplicateCmd = findingsCmd
-  .command("duplicates")
-  .description("Review possible duplicate finding links");
-
-duplicateCmd
-  .command("show")
-  .description("Show one possible duplicate link")
-  .argument("<duplicate-id>", "Possible duplicate link id")
-  .option("--format <format>", "Output format: text or json", "text")
-  .action(async (duplicateId: string, options: { format?: string }) => {
-    await loadConfigOrExit();
-    const format = resolveReviewOutputFormat(options.format);
-    try {
-      const detail = await withFindingDatabaseForRead(await getSharedDiffOwlDir(), (db) => {
-        const item = getPossibleDuplicateDetailById(db, duplicateId);
-        if (!item) {
-          throw new InvalidFindingTransitionError(
-            `Possible duplicate ${duplicateId} was not found.`,
-          );
-        }
-        return item;
-      });
-      if (format === "json") {
-        process.stdout.write(renderPossibleDuplicateDetailJson(detail));
-        return;
-      }
-      console.log(formatPossibleDuplicateDetail(detail));
-    } catch (err) {
-      failFindingsCommand(format, CliErrorSchema.parse(err));
-    }
-  });
-
-duplicateCmd
-  .command("list")
-  .description("List possible duplicate suggestions")
-  .option("--status <status>", "Filter: suggested, confirmed, rejected, or expired")
-  .option("--format <format>", "Output format: text or json", "text")
-  .action(async (options: { status?: string; format?: string }) => {
-    await loadConfigOrExit();
-    const format = resolveReviewOutputFormat(options.format);
-    const status = parsePossibleDuplicateStatus(options.status ?? "suggested", format);
-    try {
-      const items = await withFindingDatabaseForRead(await getSharedDiffOwlDir(), (db) =>
-        listPossibleDuplicates(db, status),
-      );
-      if (format === "json") {
-        process.stdout.write(renderPossibleDuplicateListJson(items));
-      } else {
-        console.log(formatPossibleDuplicateList(items));
-      }
-    } catch (err) {
-      failFindingsCommand(format, CliErrorSchema.parse(err));
-    }
-  });
-
-for (const decision of ["confirm", "reject"] as const) {
-  duplicateCmd
-    .command(decision)
-    .description(`${decision === "confirm" ? "Confirm" : "Reject"} a possible duplicate link`)
-    .argument("<duplicate-id>", "Possible duplicate link id")
-    .requiredOption("--reason <text>", "Decision reason")
-    .option("--actor <actor>", "Actor: user or agent", "user")
-    .option("--format <format>", "Output format: text or json", "json")
-    .action(
-      async (duplicateId: string, options: { reason: string; actor?: string; format?: string }) => {
-        await loadConfigOrExit();
-        const format = resolveReviewOutputFormat(options.format);
-        try {
-          const updated = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-            decision === "confirm"
-              ? confirmPossibleDuplicate(db, duplicateId, {
-                  actor: parseFindingActor(options.actor),
-                  reason: options.reason,
-                })
-              : rejectPossibleDuplicate(db, duplicateId, {
-                  actor: parseFindingActor(options.actor),
-                  reason: options.reason,
-                }),
-          );
-          if (format === "json") {
-            process.stdout.write(renderPossibleDuplicateDetailJson(updated));
-          } else {
-            console.log(formatPossibleDuplicateDetail(updated));
-          }
-        } catch (err) {
-          failFindingsCommand(format, CliErrorSchema.parse(err));
-        }
-      },
-    );
-}
-
 /**
  * The two projections of one getFindingSummary result (D-18). Neither recomputes counts,
  * reachability, or severity; both read the same value.
@@ -1931,21 +1825,6 @@ function parseFindingActor(value: string | undefined): FindingActor {
     return "agent";
   }
   throw new Error(`Invalid actor: ${value}. Expected user or agent.`);
-}
-
-function parsePossibleDuplicateStatus(
-  value: string | undefined,
-  format: ReviewOutputFormat,
-): PossibleDuplicateStatus | undefined {
-  if (value === undefined) return undefined;
-  if (value === "suggested" || value === "confirmed" || value === "rejected" || value === "expired")
-    return value;
-  failFindingsCommand(
-    format,
-    new Error(
-      `Invalid duplicate status: ${value}. Expected suggested, confirmed, rejected, or expired.`,
-    ),
-  );
 }
 
 function collectValues(value: string, previous: string[]): string[] {

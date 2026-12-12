@@ -15,7 +15,6 @@ import {
   updatePersistedReview,
 } from "./persist.js";
 import { computeFindingFingerprint } from "./fingerprint.js";
-import { listFindingEvents } from "./repositories/events.js";
 import { listAllFindings } from "./repositories/findings.js";
 import { listReviewExecutionsByReviewId } from "./repositories/review-executions.js";
 import { getReviewById } from "./repositories/reviews.js";
@@ -143,87 +142,30 @@ describe("review output persistence", () => {
     }
   });
 
-  it("commits the review when possible duplicate scanning fails", async () => {
+  it("keeps similar evidence actionable without suggesting a duplicate", async () => {
     const dir = await createTempDir();
-    const historicalA = await persistReviewRun(
-      dir,
-      basePersistInput([
-        {
-          ...sampleFinding,
-          file: "src/a.ts",
-          evidence: "if (!payload) return;",
-        },
-      ]),
-    );
-    const historicalB = await persistReviewRun(
-      dir,
-      basePersistInput([
-        {
-          ...sampleFinding,
-          file: "src/b.ts",
-          evidence: "if (!request) return;",
-        },
-      ]),
-    );
-    const historicalAId = historicalA.reconcile.observations[0]!.finding.id;
-    const historicalBId = historicalB.reconcile.observations[0]!.finding.id;
-
+    const first = await persistReviewRun(dir, basePersistInput([sampleFinding]));
     const state = await openStateDatabase(dir);
     try {
-      dismissFinding(state.db, historicalAId, {
+      dismissFinding(state.db, first.reconcile.observations[0]!.finding.id, {
         actor: "user",
-        reason: "seed historical dismissal",
+        reason: "The original guard is intentional.",
       });
-      dismissFinding(state.db, historicalBId, {
-        actor: "user",
-        reason: "seed historical dismissal",
-      });
-      const dismissal = listFindingEvents(state.db, historicalBId).find(
-        (event) => event.eventType === "dismissed",
-      );
-      if (!dismissal) {
-        throw new Error("Expected a historical dismissal event.");
-      }
-      state.db
-        .prepare("UPDATE finding_events SET verification_json = ? WHERE id = ?")
-        .run("{not-json", dismissal.id);
     } finally {
       closeStateDatabase(state);
     }
 
-    const result = await persistReviewRun(dir, {
-      ...basePersistInput([
-        {
-          ...sampleFinding,
-          file: "src/a.ts",
-          line: 13,
-          evidence: "if (payload == null) return;",
-        },
-        {
-          ...sampleFinding,
-          file: "src/b.ts",
-          line: 13,
-          evidence: "if (request == null) return;",
-        },
-      ]),
-      reviewInput: stagedReviewInput("matcher-failure-review"),
-      sessionId: "matcher-failure-review",
+    const changed = { ...sampleFinding, line: 13, evidence: "if (payload == null) return;" };
+    const next = await persistReviewRun(dir, {
+      ...basePersistInput([changed]),
+      sessionId: "next",
+      reviewInput: stagedReviewInput("changed guard"),
     });
-
-    expect(result.possibleDuplicateSuggestions).toEqual([]);
-    expect(result.identityDiagnostics).toContain(
-      "Possible duplicate scan failed: Finding event contains invalid verification JSON.",
-    );
-
+    expect(next.actionableFindings).toHaveLength(1);
+    expect(next.identityDiagnostics).toEqual([]);
     const after = await openStateDatabase(dir);
     try {
-      expect(getReviewById(after.db, result.reviewId)).toBeDefined();
-      expect(listAllFindings(after.db)).toHaveLength(4);
-      expect(
-        after.db.prepare("SELECT COUNT(*) AS count FROM finding_possible_duplicates").get(),
-      ).toEqual({
-        count: 0,
-      });
+      expect(after.db.prepare("SELECT 1 FROM finding_possible_duplicates").get()).toBeUndefined();
     } finally {
       closeStateDatabase(after);
     }

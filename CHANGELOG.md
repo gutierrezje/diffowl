@@ -26,6 +26,12 @@ increments that may include backward-compatible features and fixes.
 - An OpenCode server started by a review no longer inherits Git repository or
   index bindings from the process that started it.
 
+### Removed
+
+- Reviews no longer suggest possible duplicates. The `diffowl findings duplicates`
+  commands are gone. Existing dismissals, deferrals, and event history are
+  preserved. Reviews still recognize exact matches by file and evidence.
+
 ## [0.5.5] - 2026-12-02
 
 Large changes and merge commits now review reliably, and readiness flags a
