@@ -181,6 +181,16 @@ Finding relevance includes merged side-branch commits, while coverage repairs
 follow the first-parent chain. Absence from a later review never resolves a
 finding. Possible-duplicate suggestions have no lifecycle effect until explicitly confirmed.
 
+Version 1 adds `blocking_findings` without changing the counts or the readiness
+decision. It lists each blocking finding with a durable ID once as `{ id, status }`,
+newest relevant observation first. Its length equals the sum of `open`,
+`regressed`, and `deferred` in `blockers`. Untracked concerns remain count-only.
+
+The branch history determines which observations count. Worktrees still share
+each finding's current status. Fixing a finding on one branch can clear the same
+ID on another branch that lacks the fix. Verify the fix on the target branch
+when both branches saw the same concern.
+
 Inspect observations within the branch's coverage/history, not the global
 `last_review_id` pointer: another worktree can move that pointer. Reuse the
 existing file-plus-evidence fingerprints and authoritative lifecycle events.
