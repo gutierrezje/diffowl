@@ -7,6 +7,14 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `diffowl reviewers codex:gpt-6.2-astra claude:opus` lets Opus review Codex work
+  and Astra review Claude Code work. Hooks remember the author of each queued
+  commit across retries. Use `diffowl review --author opus` outside the client.
+- Readiness now lists the finding IDs that block handoff, including deferred
+  findings omitted from the default list.
+
 ### Changed
 
 - Removed the unused checker input and output contract. Review behavior and

@@ -501,6 +501,66 @@ afterEach(async () => {
 });
 
 describe("diffowl CLI", () => {
+  it("previews reviewer selection, validates edits and resets without changing manual preferences", async () => {
+    const repo = await createRepo("diffowl-cli-reviewers-");
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, "reviewers", ...args, "--format", "json"], {
+        cwd: repo,
+        env: { DIFFOWL_AUTHOR: "anthropic", DIFFOWL_MODEL: "" },
+      });
+    const saved = await run("codex:gpt-6.2-astra", "claude:opus");
+    expect(JSON.parse(saved.stdout).route).toMatchObject({
+      author: "anthropic",
+      candidate: { model: "gpt-6.2-astra" },
+      reason: "cross-family",
+    });
+    await expect(run("codex:bad/id")).rejects.toMatchObject({ exitCode: 1 });
+    expect(JSON.parse((await run("--author", "astra")).stdout).route.candidate.model).toBe("opus");
+    expect(JSON.parse((await run("--reset")).stdout).reviewers).toEqual([]);
+    expect(existsSync(join(repo, ".diffowl/reviewers.yml"))).toBe(false);
+    expect(await readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).toBe(
+      "model: provider/model\n",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "switches reviewers between Codex and Claude sessions on the same branch",
+    async () => {
+      const repo = await createRepo("diffowl-cli-switch-", { localModel: false });
+      await stageCodeChange(repo);
+      await commitAll(repo, "initial");
+      await writeFile(join(repo, "src/app.ts"), "export const value = 2;\n");
+      await commitAll(repo, "change");
+      await execa(process.execPath, [cliPath, "reviewers", "codex:gpt-6.2-astra", "claude:opus"], {
+        cwd: repo,
+      });
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+        DIFFOWL_CLAUDE_EXECUTABLE: await createMockClaudeExecutable(),
+        MOCK_APP_SERVER_MODE: "spike-marker",
+        MOCK_APP_SERVER_MODEL: "gpt-6.2-astra",
+        AI_AGENT: "",
+        DIFFOWL_AUTHOR: "",
+        DIFFOWL_MODEL: "",
+      };
+      for (const [thread, claude, backend, model] of [
+        ["test", "", "claude", "opus"],
+        ["", "1", "codex", "gpt-6.2-astra"],
+      ] as const) {
+        const result = await execa(
+          process.execPath,
+          [cliPath, "review", "--base", "HEAD^", "--format", "json"],
+          { cwd: repo, env: { ...env, CODEX_THREAD_ID: thread, CLAUDECODE: claude } },
+        );
+        expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
+          backend,
+          requested_model: model,
+        });
+      }
+    },
+    15000,
+  );
+
   it("reports an environment-provided Cursor SDK key without displaying it", async () => {
     const repo = await createRepo("diffowl-cli-cursor-status-");
     const result = await execa("node", [cliPath, "cursor", "status"], {

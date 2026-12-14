@@ -15,6 +15,7 @@ import type { Options as ExecaOptions } from "execa";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
+import { authorFamily } from "../reviewers.js";
 import { trimHookLog } from "../review/retention.js";
 import { childEnvironment } from "./environment.js";
 import { getHookCommand } from "./hook-installation.js";
@@ -55,6 +56,8 @@ const PendingReviewSchema = z.object({
   sha: z.string(),
   queuedAt: z.string(),
   attemptedAt: z.string().optional(),
+  author: z.string().optional(),
+  model: z.string().optional(),
 });
 const ActiveHookReviewSchema = z.object({
   sha: z.string(),
@@ -64,6 +67,8 @@ const ActiveHookReviewSchema = z.object({
 export interface PendingReview {
   sha: string;
   queuedAt: string;
+  author?: string | undefined;
+  model?: string | undefined;
   path: string;
   attempt: "first-attempt" | "retry";
   state: "pending" | "in-progress";
@@ -370,6 +375,10 @@ export async function runPendingHookReviews(
       } catch {}
       const child = childEnvironment("repository", { DIFFOWL_HOOK_RESULT: resultPath });
       delete child.env["DIFFOWL_HOOK_LOCK"];
+      // The worker can outlive the coding session and drain other sessions' commits.
+      child.env["DIFFOWL_AUTHOR"] = next.author ?? "unknown";
+      if (next.model) child.env["DIFFOWL_MODEL"] = next.model;
+      else delete child.env["DIFFOWL_MODEL"];
       try {
         await reviewProcess.run({
           command: process.execPath,
@@ -466,7 +475,16 @@ export async function enqueuePendingReview(dir: string, sha: string): Promise<vo
 
   await writeFile(
     marker,
-    JSON.stringify({ sha, queuedAt: new Date().toISOString() }, null, 2),
+    JSON.stringify(
+      {
+        sha,
+        queuedAt: new Date().toISOString(),
+        author: authorFamily(process.env),
+        model: process.env["DIFFOWL_MODEL"]?.trim() || undefined,
+      },
+      null,
+      2,
+    ),
     "utf-8",
   );
 }
@@ -501,6 +519,8 @@ export async function listPendingReviews(dir: string): Promise<PendingReview[]> 
         return {
           sha: parsed.data.sha,
           queuedAt: parsed.data.queuedAt,
+          author: parsed.data.author,
+          model: parsed.data.model,
           path,
           attempt:
             parsed.data.attemptedAt !== undefined || resultFiles.has(resultFile)
@@ -531,6 +551,8 @@ async function markPendingReviewAttempt(review: PendingReview): Promise<void> {
         {
           sha: review.sha,
           queuedAt: review.queuedAt,
+          author: review.author,
+          model: review.model,
           attemptedAt: new Date().toISOString(),
         },
         null,

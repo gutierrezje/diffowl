@@ -21,6 +21,61 @@ afterEach(async () => {
 });
 
 describe("effective config", () => {
+  it("warns on a same-family fallback and keeps explicit choices usable with invalid routing", async () => {
+    const root = await createRoot("diffowl-reviewers-fallback-");
+    process.chdir(root);
+    const path = join(root, ".diffowl", "reviewers.yml");
+    await writeFile(path, "- {backend: claude, model: opus}\n");
+    const fallback = await loadEffectiveReviewConfig({ author: "anthropic" }, {});
+    expect(fallback.warnings.join(" ")).toContain("same-family");
+    await writeFile(path, "[]\n");
+    await expect(loadEffectiveReviewConfig({ author: "openai" }, {})).rejects.toThrow(
+      "diffowl reviewers --reset",
+    );
+    const explicit = await loadEffectiveReviewConfig(
+      { author: "openai", backend: "codex", model: "astra" },
+      {},
+    );
+    expect(explicit.selection.requestedModel).toBe("astra");
+  });
+
+  it("routes across author families without changing manual preferences or explicit choices", async () => {
+    const root = await createRoot("diffowl-effective-reviewers-");
+    process.chdir(root);
+    await saveReviewBackendPreference("codex");
+    await saveReviewBackendModel("codex", "gpt-6.2-astra");
+    await saveReviewBackendReasoning("codex", "high");
+    await writeFile(
+      join(root, ".diffowl", "reviewers.yml"),
+      "- { backend: codex, model: gpt-6.2-astra }\n- { backend: claude, model: opus }\n",
+    );
+    const opus = await loadEffectiveReviewConfig({ author: "openai" }, {});
+    expect(opus.selection).toEqual({
+      backend: "claude",
+      requestedModel: "opus",
+      source: { backend: "local", model: "local" },
+    });
+    expect(opus.config.reasoning).toEqual({ kind: "backend-default" });
+    const astra = await loadEffectiveReviewConfig({ author: "anthropic" }, {});
+    expect(astra.selection.requestedModel).toBe("gpt-6.2-astra");
+    expect(astra.config.reasoning).toEqual({ kind: "variant", value: "high" });
+    expect(
+      (await loadEffectiveReviewConfig({ author: "openai", backend: "codex" }, {})).selection
+        .backend,
+    ).toBe("codex");
+    expect(
+      (await loadEffectiveReviewConfig({ author: "openai", model: "override" }, {})).selection
+        .requestedModel,
+    ).toBe("override");
+    expect(
+      (await loadEffectiveReviewConfig({ author: "openai" }, { DIFFOWL_MODEL: "override" }))
+        .selection.requestedModel,
+    ).toBe("override");
+    expect((await loadEffectiveReviewConfig({}, {})).selection.requestedModel).toBe(
+      "gpt-6.2-astra",
+    );
+  });
+
   it("explains how to remove legacy Cursor reasoning without saving an unsupported override", async () => {
     const root = await createRoot("diffowl-effective-cursor-legacy-");
     await writeFile(join(root, ".diffowl.yml"), "reasoning:\n  effort: high\n");

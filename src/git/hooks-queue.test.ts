@@ -69,6 +69,45 @@ describe("isHookQueueStopFailure", () => {
 });
 
 describe("runPendingHookReviews", () => {
+  it("keeps each commit's author and model override across workers and retries", async () => {
+    const root = await createHookStatusRoot();
+    process.chdir(root);
+    const dir = join(root, ".diffowl");
+    vi.stubEnv("DIFFOWL_AUTHOR", "openai");
+    vi.stubEnv("DIFFOWL_MODEL", undefined);
+    await enqueuePendingReview(dir, "a");
+    vi.stubEnv("DIFFOWL_AUTHOR", "anthropic");
+    vi.stubEnv("DIFFOWL_MODEL", "one-off");
+    await enqueuePendingReview(dir, "b");
+    await writeFile(
+      join(dir, "pending-reviews", "c"),
+      JSON.stringify({ sha: "c", queuedAt: new Date().toISOString() }),
+    );
+    vi.stubEnv("DIFFOWL_AUTHOR", "worker");
+    vi.stubEnv("DIFFOWL_MODEL", "stale");
+    for (const attempt of [1, 2]) {
+      const observed: Record<string, (string | undefined)[]> = {};
+      const failed = createReviewProcess("Review timed out after 900s");
+      await runPendingHookReviews({
+        reviewProcess: {
+          async run(request) {
+            const env = request.options.env;
+            observed[String(request.args.at(-1))] = [
+              env?.["DIFFOWL_AUTHOR"],
+              env?.["DIFFOWL_MODEL"],
+            ];
+            await failed.process.run(request);
+          },
+        },
+      });
+      expect(observed, "attempt " + attempt).toEqual({
+        a: ["openai", undefined],
+        b: ["anthropic", "one-off"],
+        c: ["unknown", undefined],
+      });
+    }
+  });
+
   it("reviews untouched commits before retrying older failures", async () => {
     const root = await createHookStatusRoot();
     process.chdir(root);

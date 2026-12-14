@@ -13,6 +13,7 @@ verification artifacts; product-state mutations stay in the scratch.
 | Unknown commands and invalid option combinations | `cli-invalid-command` |
 | Default `diffowl review` and `review --staged|--commit|--base` | Routed to the Codex or OpenCode map, or the [Claude](claude-code.md) / [Cursor](cursor-sdk.md) manual recipes, selected by `--backend` or preference |
 | `diffowl init` model and project setup | `init-codex-setup`, `init-agent-path` |
+| `diffowl reviewers`, `review --author` | Manual [reviewer selection recipe](preferences.md#automatic-reviewer-selection) and CLI integration tests |
 | `diffowl backend|model|reasoning` view and set | `preference-select`, `preference-model-options`, `preference-preserve-policy` |
 | `diffowl backend|model|reasoning --reset` | `preference-reset` |
 | `diffowl hook install|status|uninstall` | `hook-install-status`, `hook-uninstall` |

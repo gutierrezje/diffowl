@@ -1,3 +1,4 @@
+import { loadReviewers, selectReviewer } from "./reviewers.js";
 import { loadConfigWithDiagnostics } from "./config.js";
 import { loadReviewPreferences, type ReviewPreferences } from "./review-preference.js";
 import {
@@ -38,9 +39,11 @@ export type EffectiveConfig = {
   config: EffectiveReviewConfig;
   selection: ReviewSelection;
   warnings: string[];
+  route?: ReturnType<typeof selectReviewer>;
 };
 
 export type EffectiveReviewOverrides = {
+  author?: string;
   backend?: string;
   model?: string;
   reasoning?: string;
@@ -78,18 +81,24 @@ export async function loadEffectiveReviewConfig(
     ? await loadExplicitReviewPreferences()
     : { preferences: await loadReviewPreferences(), warnings: [] };
   const { preferences } = loadedPreferences;
-  const { backend, source: backendSource } = resolveReviewBackendPreference(
-    preferences,
-    directBackend,
-  );
+  const route =
+    overrides.author !== undefined &&
+    directBackend === undefined &&
+    overrides.model === undefined &&
+    environmentModel === undefined
+      ? selectReviewer(await loadReviewers(), overrides.author)
+      : undefined;
+  const { backend, source: backendSource } = route
+    ? { backend: route.candidate.backend, source: "local" as const }
+    : resolveReviewBackendPreference(preferences, directBackend);
   const savedSelection = preferences.models.find((candidate) => candidate.backend === backend);
   const model = resolveReviewModel({
     backend,
     commandModel: overrides.model,
     environmentModel,
     legacyModel,
-    savedSelection,
-    savedSource: preferences.kind === "legacy" ? "legacy" : "local",
+    savedSelection: route?.candidate ?? savedSelection,
+    savedSource: !route && preferences.kind === "legacy" ? "legacy" : "local",
   });
   const selection: ReviewSelection = {
     backend,
@@ -97,9 +106,10 @@ export async function loadEffectiveReviewConfig(
     source: { backend: backendSource, model: model.source },
   };
   const savedVariant =
-    savedSelection?.model === model.requestedModel && "reasoning" in savedSelection
+    route?.candidate.reasoning?.variant ??
+    (savedSelection?.model === model.requestedModel && "reasoning" in savedSelection
       ? savedSelection.reasoning?.variant
-      : undefined;
+      : undefined);
   const commandReasoning =
     overrides.reasoning === undefined ? undefined : selectReasoningVariant(overrides.reasoning);
   const reasoning =
@@ -108,6 +118,11 @@ export async function loadEffectiveReviewConfig(
       ? legacyReasoningSelection(legacyReasoningEffort)
       : selectReasoningVariant(savedVariant));
   const warnings = [...loadedPreferences.warnings];
+  if (route?.reason === "same-family" || route?.reason === "family-unknown") {
+    warnings.push(
+      `No known cross-family reviewer for ${route.author}. Using ${model.requestedModel} (${route.reason}).`,
+    );
+  }
   if (legacyModel !== undefined) {
     warnings.push(formatLegacyModelWarning(legacyModel, model.requestedModel));
   }
@@ -128,6 +143,7 @@ export async function loadEffectiveReviewConfig(
   return {
     config: { ...loaded.config, model: model.requestedModel, reasoning },
     selection,
+    route,
     warnings,
   };
 }

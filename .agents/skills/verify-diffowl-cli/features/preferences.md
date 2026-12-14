@@ -55,3 +55,14 @@ Preconditions:
   part of the user contract.
 - Runtime availability printed by `diffowl backend` is informational. It does not
   prove authentication or a working review.
+
+## Automatic reviewer selection
+
+In a disposable repository with no `DIFFOWL_MODEL` override, record the manual
+preferences and run `diffowl reviewers codex:gpt-6.2-astra claude:opus`.
+Preview with `diffowl reviewers --author astra --format json` and then
+`--author opus`. Expect `route.candidate.model` to change from `opus` to
+`gpt-6.2-astra`. Run `diffowl reviewers --reset` and compare manual preferences
+byte for byte. These previews require no provider login. The CLI integration
+suite exercises branch reviews through both fixture executables. The hook queue
+suite drains mixed authors twice to check retry behavior.
