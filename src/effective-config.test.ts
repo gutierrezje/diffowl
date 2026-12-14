@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
 import { loadEffectiveReviewConfig } from "./effective-config.js";
@@ -24,7 +25,9 @@ describe("effective config", () => {
   it("warns on a same-family fallback and keeps explicit choices usable with invalid routing", async () => {
     const root = await createRoot("diffowl-reviewers-fallback-");
     process.chdir(root);
-    const path = join(root, ".diffowl", "reviewers.yml");
+    await execa("git", ["init"]);
+    await mkdir(join(root, ".git", "diffowl"));
+    const path = join(root, ".git", "diffowl", "reviewers.yml");
     await writeFile(path, "- {backend: claude, model: opus}\n");
     const fallback = await loadEffectiveReviewConfig({ author: "anthropic" }, {});
     expect(fallback.warnings.join(" ")).toContain("same-family");
@@ -42,11 +45,13 @@ describe("effective config", () => {
   it("routes across author families without changing manual preferences or explicit choices", async () => {
     const root = await createRoot("diffowl-effective-reviewers-");
     process.chdir(root);
+    await execa("git", ["init"]);
+    await mkdir(join(root, ".git", "diffowl"));
     await saveReviewBackendPreference("codex");
     await saveReviewBackendModel("codex", "gpt-6.2-astra");
     await saveReviewBackendReasoning("codex", "high");
     await writeFile(
-      join(root, ".diffowl", "reviewers.yml"),
+      join(root, ".git", "diffowl", "reviewers.yml"),
       "- { backend: codex, model: gpt-6.2-astra }\n- { backend: claude, model: opus }\n",
     );
     const opus = await loadEffectiveReviewConfig({ author: "openai" }, {});

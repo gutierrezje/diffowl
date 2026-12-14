@@ -6,6 +6,8 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
 import {
+  checkRecentHookFailure,
+  formatHookFailure,
   enqueuePendingReview,
   isHookQueueStopFailure,
   listPendingReviews,
@@ -100,6 +102,9 @@ describe("runPendingHookReviews", () => {
           },
         },
       });
+      const failure = await checkRecentHookFailure();
+      if (!failure) throw new Error("Missing hook failure");
+      expect(formatHookFailure(failure)).toContain("diffowl review --commit a --author openai");
       expect(observed, "attempt " + attempt).toEqual({
         a: ["openai", undefined],
         b: ["anthropic", "one-off"],

@@ -206,7 +206,7 @@ With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own mode
 
 ### Automatic reviewer selection
 
-Opt in once per repository. Linked worktrees share the ordered choices in `.diffowl/reviewers.yml`. Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
+Opt in once per repository. Linked worktrees share the ordered choices under Git’s common directory at `diffowl/reviewers.yml`. Checking out a branch cannot change this list. Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
 
 ```sh
 diffowl reviewers codex:gpt-6.2-astra claude:opus
@@ -219,7 +219,7 @@ diffowl reviewers --reset
 Use a model ID supported by each account. The preview never starts a provider. When you run a review, DiffOwl sends the review context to the selected provider. A failed provider stops that review without trying another.
 
 1. An explicit `--backend`, `--model` or `DIFFOWL_MODEL` bypasses the list and uses the usual manual settings for any missing choice.
-2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Conflicting signals or no signal mean the author is unknown. DiffOwl does not inspect Git identities or guess who wrote a branch.
+2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Conflicting signals or no signal mean the author is unknown. An unrecognized explicit author stops automatic selection. Use `--author unknown` to request the first reviewer. DiffOwl does not inspect Git identities or guess who wrote a branch.
 3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning.
 4. `--reasoning` overrides saved reasoning. A saved variant applies only to the same backend and model.
 
@@ -262,7 +262,7 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 ```text
 .diffowl.yml                                  # Committed project policy
 .diffowl/preferences.yml                      # Gitignored backend, model, and reasoning choices
-.diffowl/reviewers.yml                        # Optional ordered reviewers shared by worktrees
+.git/diffowl/reviewers.yml                    # Optional reviewers in the common Git directory
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/reviews/review-<timestamp>-<id>.md   # Immutable review snapshot
 .diffowl/reviews/resolved/                    # Reports archived by the resolution skill

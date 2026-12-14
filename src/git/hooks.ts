@@ -40,6 +40,7 @@ function loggedStdio(outFd: number): ExecaOptions["stdio"] {
 }
 
 export interface HookFailure {
+  author?: string;
   commit?: string;
   exitCode: number;
   timestamp: string;
@@ -143,6 +144,7 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
   for (const item of pending) {
     const result = await readHookResult(join(dir, "pending-reviews", `${item.sha}.result.json`));
     if (result && result.exitCode !== 0 && result.message !== "Review started.") {
+      if (item.author) result.author = authorFamily({}, item.author);
       return result;
     }
   }
@@ -166,7 +168,11 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
     }
 
     const failure: HookFailure = { exitCode, timestamp };
-    if (commit) failure.commit = commit;
+    if (commit) {
+      failure.commit = commit;
+      const author = pending.find((item) => item.sha === commit)?.author;
+      if (author) failure.author = authorFamily({}, author);
+    }
     if (message) failure.message = message;
     return failure;
   } catch {
@@ -208,7 +214,10 @@ export function formatHookFailure(failure: HookFailure): string {
   const detail = failure.message ? `: ${failure.message}` : "";
   const header = `Post-commit hook failed at ${new Date(failure.timestamp).toLocaleString()}${detail}. Check .diffowl/hook.log`;
   if (!failure.commit) return header;
-  return `${header}\nRetry:\n  diffowl review --commit ${failure.commit}\n  diffowl review --commit ${failure.commit} --depth shallow`;
+  const flag =
+    failure.author && failure.author !== "unrecognized" ? ` --author ${failure.author}` : "";
+  const retry = `diffowl review --commit ${failure.commit}${flag}`;
+  return `${header}\nRetry:\n  ${retry}\n  ${retry} --depth shallow`;
 }
 
 /**

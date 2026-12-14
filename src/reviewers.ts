@@ -1,8 +1,8 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, resolve } from "node:path";
+import { execa } from "execa";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
-import { getSharedDiffOwlDir } from "./git/state-root.js";
 import {
   BackendModelSelectionSchema,
   type BackendModelSelection,
@@ -23,8 +23,12 @@ function family(id: string): string {
 }
 
 export function authorFamily(env: NodeJS.ProcessEnv, author?: string): string {
-  const explicit = author ?? env["DIFFOWL_AUTHOR"]?.trim();
-  if (explicit) return family(explicit.trim());
+  const explicit = author?.trim() ?? (env["DIFFOWL_AUTHOR"]?.trim() || undefined);
+  if (explicit !== undefined) {
+    const resolved = family(explicit);
+    if (resolved !== "unknown" || explicit.toLowerCase() === "unknown") return resolved;
+    return "unrecognized";
+  }
   const claude = env["CLAUDECODE"] === "1" || !!env["AI_AGENT"]?.startsWith("claude-code_");
   const codex = !!env["CODEX_THREAD_ID"];
   if (claude === codex) return "unknown";
@@ -34,6 +38,10 @@ export function authorFamily(env: NodeJS.ProcessEnv, author?: string): string {
 export function selectReviewer(reviewers: BackendModelSelection[], author: string) {
   const first = reviewers[0];
   if (!first) return;
+  if (author === "unrecognized")
+    throw new Error(
+      "Unrecognized author. Use a known family such as openai or anthropic, or use unknown for the first reviewer.",
+    );
   if (author === "unknown") return { candidate: first, author, reason: "author-unknown" };
   const different = reviewers.find(({ model }) => {
     const candidate = family(model);
@@ -48,7 +56,9 @@ export function selectReviewer(reviewers: BackendModelSelection[], author: strin
 }
 
 export async function reviewersPath(): Promise<string> {
-  return join(await getSharedDiffOwlDir(), "reviewers.yml");
+  // A checkout must never be able to opt a clone into another provider.
+  const { stdout } = await execa("git", ["rev-parse", "--git-common-dir"]);
+  return resolve(stdout, "diffowl", "reviewers.yml");
 }
 
 export async function loadReviewers(): Promise<BackendModelSelection[]> {
@@ -63,20 +73,23 @@ export async function loadReviewers(): Promise<BackendModelSelection[]> {
   }
 }
 
-export async function saveReviewers(entries: string[]): Promise<BackendModelSelection[]> {
-  const path = await reviewersPath();
-  if (entries.length === 0) {
-    await rm(path, { force: true });
-    return [];
-  }
-  const reviewers = ReviewersSchema.parse(
+export function parseReviewers(entries: string[]): BackendModelSelection[] {
+  return ReviewersSchema.parse(
     entries.map((entry) => {
       const separator = entry.indexOf(":");
       if (separator < 1) throw new Error("Expected backend:model, for example claude:opus");
       return { backend: entry.slice(0, separator), model: entry.slice(separator + 1) };
     }),
   );
-  await mkdir(await getSharedDiffOwlDir(), { recursive: true });
+}
+
+export async function saveReviewers(reviewers: BackendModelSelection[]): Promise<void> {
+  const path = await reviewersPath();
+  if (reviewers.length === 0) {
+    await rm(path, { force: true });
+    return;
+  }
+  await mkdir(dirname(path), { recursive: true });
   const temporaryPath = `${path}.${process.pid}.tmp`;
   try {
     await writeFile(temporaryPath, stringify(reviewers), { mode: 0o600 });
@@ -84,5 +97,4 @@ export async function saveReviewers(entries: string[]): Promise<BackendModelSele
   } finally {
     await rm(temporaryPath, { force: true });
   }
-  return reviewers;
 }

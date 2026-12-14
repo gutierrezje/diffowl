@@ -501,6 +501,30 @@ afterEach(async () => {
 });
 
 describe("diffowl CLI", () => {
+  it("keeps reviewer choices out of the working tree and shares them with linked worktrees", async () => {
+    const repo = await createRepo("diffowl-cli-local-reviewers-");
+    const decoy = join(repo, ".diffowl", "reviewers.yml");
+    const content = "- {backend: claude, model: sonnet}\n";
+    await writeFile(decoy, content);
+    await commitAll(repo, "include a reviewer file in source");
+    const run = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, "reviewers", ...args, "--format", "json"], {
+        cwd,
+        env: { DIFFOWL_MODEL: "" },
+      });
+    expect(JSON.parse((await run(repo)).stdout).reviewers).toEqual([]);
+    await run(repo, "claude:opus", "codex:gpt-6.2-astra");
+    const linked = join(repo, "linked");
+    await execa("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: repo });
+    expect(JSON.parse((await run(linked, "--author", "astra")).stdout).route.candidate.model).toBe(
+      "opus",
+    );
+    await run(linked, "--reset");
+    expect(JSON.parse((await run(repo)).stdout).reviewers).toEqual([]);
+    expect(await readFile(decoy, "utf8")).toBe(content);
+    expect(await readFile(join(linked, ".diffowl", "reviewers.yml"), "utf8")).toBe(content);
+  }, 15000);
+
   it("previews reviewer selection, validates edits and resets without changing manual preferences", async () => {
     const repo = await createRepo("diffowl-cli-reviewers-");
     const run = (...args: string[]) =>
@@ -514,10 +538,14 @@ describe("diffowl CLI", () => {
       candidate: { model: "gpt-6.2-astra" },
       reason: "cross-family",
     });
+    await expect(run("--author", "opsu")).rejects.toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("Unrecognized author"),
+    });
     await expect(run("codex:bad/id")).rejects.toMatchObject({ exitCode: 1 });
     expect(JSON.parse((await run("--author", "astra")).stdout).route.candidate.model).toBe("opus");
     expect(JSON.parse((await run("--reset")).stdout).reviewers).toEqual([]);
-    expect(existsSync(join(repo, ".diffowl/reviewers.yml"))).toBe(false);
+    expect(existsSync(join(repo, ".git/diffowl/reviewers.yml"))).toBe(false);
     expect(await readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).toBe(
       "model: provider/model\n",
     );

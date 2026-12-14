@@ -8,6 +8,7 @@ import { createInterface } from "node:readline/promises";
 import {
   authorFamily,
   loadReviewers,
+  parseReviewers,
   reviewersPath,
   saveReviewers,
   selectReviewer,
@@ -953,11 +954,15 @@ program
       try {
         if (entries.length && options.reset)
           throw new Error("Cannot pass reviewers and --reset together");
-        const reviewers =
-          options.reset || entries.length ? await saveReviewers(entries) : await loadReviewers();
+        const reviewers = options.reset
+          ? []
+          : entries.length
+            ? parseReviewers(entries)
+            : await loadReviewers();
         const author = authorFamily(process.env, options.author);
         const override = process.env["DIFFOWL_MODEL"]?.trim();
         const route = override ? undefined : selectReviewer(reviewers, author);
+        if (options.reset || entries.length) await saveReviewers(reviewers);
         if (format === "json") {
           console.log(
             JSON.stringify({
