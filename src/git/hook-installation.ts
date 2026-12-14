@@ -421,6 +421,6 @@ function hasExecutableMode(mode: number): boolean {
   return process.platform === "win32" || (mode & 0o111) !== 0;
 }
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }

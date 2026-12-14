@@ -3,7 +3,16 @@
 import { Command } from "commander";
 import chalk from "chalk";
 import ora from "ora";
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
+import {
+  authorFamily,
+  loadReviewers,
+  parseReviewers,
+  reviewersPath,
+  saveReviewers,
+  selectReviewer,
+} from "./reviewers.js";
 import {
   loadConfig,
   saveConfig,
@@ -170,6 +179,7 @@ const CliErrorSchema = z.preprocess(
 );
 
 type ReviewCommandOptions = {
+  author?: string;
   staged: boolean;
   commit?: string;
   base?: string | true;
@@ -297,6 +307,7 @@ program
   .option("--fail-on-findings", "Exit 1 when the review status is open")
   .option("--depth <depth>", "Review context depth: shallow or default")
   .option("--reasoning <variant>", "Backend-native reasoning variant")
+  .option("--author <family>", "Identify the author for automatic reviewer selection")
   .option("--model <id>", "Review model override")
   .option("--backend <backend>", "Review backend override: opencode, codex, cursor, or claude")
   .option("--verbose", "Include suppressed findings and extra review details")
@@ -327,7 +338,9 @@ program
       await failReview(format, "Not a git repository", { hook: options.hook, hookCommit });
     }
 
-    const reviewOverrides: Parameters<typeof loadEffectiveReviewConfigOrExit>[0] = {};
+    const reviewOverrides: Parameters<typeof loadEffectiveReviewConfigOrExit>[0] = {
+      author: authorFamily(process.env, options.author),
+    };
     if (options.backend !== undefined) {
       reviewOverrides.backend = options.backend;
     }
@@ -343,7 +356,8 @@ program
       !jsonMode &&
       canSelectModelInteractively(process.stdin.isTTY, process.stdout.isTTY) &&
       options.model === undefined &&
-      !process.env["DIFFOWL_MODEL"]?.trim()
+      !process.env["DIFFOWL_MODEL"]?.trim() &&
+      (options.backend !== undefined || !existsSync(await reviewersPath()))
     ) {
       console.log(chalk.yellow("No .diffowl.yml found. Running first-time setup...\n"));
       try {
@@ -408,6 +422,12 @@ program
 
     if (!jsonMode) {
       printHeader();
+      if (effective.route)
+        console.log(
+          chalk.dim(
+            `Reviewer ${selection.backend}:${selection.requestedModel} (author ${effective.route.author}, ${effective.route.reason})`,
+          ),
+        );
       for (const warning of reviewWarnings) {
         console.warn(chalk.yellow(`⚠ ${warning}`));
       }
@@ -920,6 +940,61 @@ function printAgentPathResult(result: AgentPathResult): void {
     }
   }
 }
+
+program
+  .command("reviewers")
+  .description("Set or preview automatic reviewer selection for this repository")
+  .argument("[entries...]", "Ordered backend:model choices, e.g. codex:gpt-6.2-astra claude:opus")
+  .option("--author <family>", "Preview selection for an author family or model")
+  .option("--reset", "Disable automatic selection and keep saved manual preferences")
+  .option("--format <format>", "Output format: text or json", "text")
+  .action(
+    async (entries: string[], options: { author?: string; reset?: boolean; format: string }) => {
+      const format = resolveReviewOutputFormat(options.format);
+      try {
+        if (entries.length && options.reset)
+          throw new Error("Cannot pass reviewers and --reset together");
+        const reviewers = options.reset
+          ? []
+          : entries.length
+            ? parseReviewers(entries)
+            : await loadReviewers();
+        const author = authorFamily(process.env, options.author);
+        const override = process.env["DIFFOWL_MODEL"]?.trim();
+        const route = override ? undefined : selectReviewer(reviewers, author);
+        if (options.reset || entries.length) await saveReviewers(reviewers);
+        if (format === "json") {
+          console.log(
+            JSON.stringify({
+              reviewers,
+              author,
+              route: route ?? null,
+              model_override: override || null,
+            }),
+          );
+          return;
+        }
+        if (!reviewers.length) {
+          console.log(
+            "Automatic selection is off. Set it with diffowl reviewers codex:gpt-6.2-astra claude:opus",
+          );
+          return;
+        }
+        console.log("Reviewers in preference order");
+        for (const { backend, model } of reviewers) console.log(`  ${backend}:${model}`);
+        if (route)
+          console.log(
+            `Author ${author} → ${route.candidate.backend}:${route.candidate.model} (${route.reason})`,
+          );
+        else console.log("DIFFOWL_MODEL overrides automatic selection.");
+      } catch (error) {
+        const failure = CliErrorSchema.parse(error);
+        if (format === "json") writeJsonError(failure.message);
+        else console.error(chalk.red(failure.message));
+        process.exit(1);
+      }
+    },
+  );
 
 // Backend command
 program

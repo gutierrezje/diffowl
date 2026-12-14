@@ -6,6 +6,8 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
 import {
+  checkRecentHookFailure,
+  formatHookFailure,
   enqueuePendingReview,
   isHookQueueStopFailure,
   listPendingReviews,
@@ -69,6 +71,90 @@ describe("isHookQueueStopFailure", () => {
 });
 
 describe("runPendingHookReviews", () => {
+  it("keeps each commit's author and model override across workers and retries", async () => {
+    const root = await createHookStatusRoot();
+    process.chdir(root);
+    const dir = join(root, ".diffowl");
+    vi.stubEnv("DIFFOWL_AUTHOR", "openai");
+    vi.stubEnv("DIFFOWL_MODEL", undefined);
+    await enqueuePendingReview(dir, "a");
+    vi.stubEnv("DIFFOWL_AUTHOR", "anthropic");
+    vi.stubEnv("DIFFOWL_MODEL", "one-off");
+    await enqueuePendingReview(dir, "b");
+    await writeFile(
+      join(dir, "pending-reviews", "c"),
+      JSON.stringify({ sha: "c", queuedAt: new Date().toISOString() }),
+    );
+    vi.stubEnv("DIFFOWL_AUTHOR", "worker");
+    vi.stubEnv("DIFFOWL_MODEL", "stale");
+    for (const attempt of [1, 2]) {
+      const observed: Record<string, (string | undefined)[]> = {};
+      const failed = createReviewProcess("Review timed out after 900s");
+      await runPendingHookReviews({
+        reviewProcess: {
+          async run(request) {
+            const env = request.options.env;
+            observed[String(request.args.at(-1))] = [
+              env?.["DIFFOWL_AUTHOR"],
+              env?.["DIFFOWL_MODEL"],
+            ];
+            await failed.process.run(request);
+          },
+        },
+      });
+      const failure = await checkRecentHookFailure();
+      if (!failure) throw new Error("Missing hook failure");
+      expect(formatHookFailure(failure)).toContain("diffowl review --commit a --author openai");
+      expect(observed, "attempt " + attempt).toEqual({
+        a: ["openai", undefined],
+        b: ["anthropic", "one-off"],
+        c: ["unknown", undefined],
+      });
+    }
+  });
+
+  it.each([
+    [
+      { author: "anthropic", model: "provider/one-off" },
+      "--author anthropic --model provider/one-off",
+    ],
+    [{ author: "openai", model: "opus[1m]" }, "--author openai --model 'opus[1m]'"],
+    [{}, "--author unknown"],
+  ] as const)(
+    "preserves queued choices in manual retry instructions for %j",
+    async (selection, flags) => {
+      const root = await createHookStatusRoot();
+      process.chdir(root);
+      const dir = join(root, ".diffowl", "pending-reviews");
+      await mkdir(dir);
+      const commit = "abc1234";
+      await writeFile(
+        join(dir, commit),
+        JSON.stringify({ sha: commit, queuedAt: new Date().toISOString(), ...selection }),
+      );
+      vi.stubEnv("DIFFOWL_AUTHOR", "openai");
+      vi.stubEnv("DIFFOWL_MODEL", "stale");
+      for (const file of [
+        join(root, ".diffowl", "last-hook-status.json"),
+        join(dir, commit + ".result.json"),
+      ]) {
+        await writeFile(
+          file,
+          JSON.stringify({
+            commit,
+            exitCode: 1,
+            timestamp: new Date().toISOString(),
+            message: "Review failed.",
+          }),
+        );
+        const failure = await checkRecentHookFailure();
+        if (!failure) throw new Error("Missing hook failure");
+        const command = `diffowl review --commit ${commit} ${flags}`;
+        expect(formatHookFailure(failure)).toContain(`${command}\n  ${command} --depth shallow`);
+      }
+    },
+  );
+
   it("reviews untouched commits before retrying older failures", async () => {
     const root = await createHookStatusRoot();
     process.chdir(root);

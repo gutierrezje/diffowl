@@ -104,6 +104,20 @@ When you fix a finding instead, record the fix with the command that proves it:
 diffowl findings fix fnd_abc --note "Added a null guard." --verified-by "pnpm run test"
 ```
 
+## Switch reviewers automatically
+
+If you write some PRs in Codex and others in Claude Code, sign in to both CLIs and set the pair once per repository.
+
+```sh
+diffowl reviewers codex:gpt-6.2-astra claude:opus
+diffowl reviewers --author astra  # preview Opus
+diffowl reviewers --author opus   # preview Astra
+```
+
+Run `diffowl review` as usual inside either client. Opus reviews Codex work and Astra reviews Claude Code work. Installed post-commit hooks remember which client queued each commit, even when a different session retries it. In a plain terminal, use `diffowl review --author opus` to identify the writer. With no author signal, the first reviewer wins.
+
+Choose model IDs available to your accounts. Run `diffowl reviewers --reset` to return to your saved manual settings. See [automatic reviewer selection](docs/reference.md#automatic-reviewer-selection) for detection and overrides.
+
 ## Next steps
 
 - [Review a branch before you open a pull request](docs/how-to.md#review-a-branch-before-you-open-a-pull-request)

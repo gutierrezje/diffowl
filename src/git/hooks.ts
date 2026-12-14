@@ -15,9 +15,10 @@ import type { Options as ExecaOptions } from "execa";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
+import { authorFamily } from "../reviewers.js";
 import { trimHookLog } from "../review/retention.js";
 import { childEnvironment } from "./environment.js";
-import { getHookCommand } from "./hook-installation.js";
+import { getHookCommand, shellQuote } from "./hook-installation.js";
 import { getSharedDiffOwlDir } from "./state-root.js";
 
 export {
@@ -39,6 +40,7 @@ function loggedStdio(outFd: number): ExecaOptions["stdio"] {
 }
 
 export interface HookFailure {
+  queued?: Pick<PendingReview, "author" | "model">;
   commit?: string;
   exitCode: number;
   timestamp: string;
@@ -55,6 +57,8 @@ const PendingReviewSchema = z.object({
   sha: z.string(),
   queuedAt: z.string(),
   attemptedAt: z.string().optional(),
+  author: z.string().optional(),
+  model: z.string().optional(),
 });
 const ActiveHookReviewSchema = z.object({
   sha: z.string(),
@@ -64,6 +68,8 @@ const ActiveHookReviewSchema = z.object({
 export interface PendingReview {
   sha: string;
   queuedAt: string;
+  author?: string | undefined;
+  model?: string | undefined;
   path: string;
   attempt: "first-attempt" | "retry";
   state: "pending" | "in-progress";
@@ -138,6 +144,7 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
   for (const item of pending) {
     const result = await readHookResult(join(dir, "pending-reviews", `${item.sha}.result.json`));
     if (result && result.exitCode !== 0 && result.message !== "Review started.") {
+      result.queued = { author: item.author, model: item.model };
       return result;
     }
   }
@@ -161,7 +168,11 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
     }
 
     const failure: HookFailure = { exitCode, timestamp };
-    if (commit) failure.commit = commit;
+    if (commit) {
+      failure.commit = commit;
+      const queued = pending.find((item) => item.sha === commit);
+      if (queued) failure.queued = { author: queued.author, model: queued.model };
+    }
     if (message) failure.message = message;
     return failure;
   } catch {
@@ -203,7 +214,15 @@ export function formatHookFailure(failure: HookFailure): string {
   const detail = failure.message ? `: ${failure.message}` : "";
   const header = `Post-commit hook failed at ${new Date(failure.timestamp).toLocaleString()}${detail}. Check .diffowl/hook.log`;
   if (!failure.commit) return header;
-  return `${header}\nRetry:\n  diffowl review --commit ${failure.commit}\n  diffowl review --commit ${failure.commit} --depth shallow`;
+  let retry = `diffowl review --commit ${failure.commit}`;
+  if (failure.queued) {
+    const author = authorFamily({}, failure.queued.author ?? "unknown");
+    if (author !== "unrecognized") retry += ` --author ${author}`;
+    const model = failure.queued.model;
+    // cmd.exe treats POSIX single quotes as literal characters in ordinary model IDs.
+    if (model) retry += ` --model ${/^[\w./:@-]+$/.test(model) ? model : shellQuote(model)}`;
+  }
+  return `${header}\nRetry:\n  ${retry}\n  ${retry} --depth shallow`;
 }
 
 /**
@@ -370,6 +389,10 @@ export async function runPendingHookReviews(
       } catch {}
       const child = childEnvironment("repository", { DIFFOWL_HOOK_RESULT: resultPath });
       delete child.env["DIFFOWL_HOOK_LOCK"];
+      // The worker can outlive the coding session and drain other sessions' commits.
+      child.env["DIFFOWL_AUTHOR"] = next.author ?? "unknown";
+      if (next.model) child.env["DIFFOWL_MODEL"] = next.model;
+      else delete child.env["DIFFOWL_MODEL"];
       try {
         await reviewProcess.run({
           command: process.execPath,
@@ -466,7 +489,16 @@ export async function enqueuePendingReview(dir: string, sha: string): Promise<vo
 
   await writeFile(
     marker,
-    JSON.stringify({ sha, queuedAt: new Date().toISOString() }, null, 2),
+    JSON.stringify(
+      {
+        sha,
+        queuedAt: new Date().toISOString(),
+        author: authorFamily(process.env),
+        model: process.env["DIFFOWL_MODEL"]?.trim() || undefined,
+      },
+      null,
+      2,
+    ),
     "utf-8",
   );
 }
@@ -501,6 +533,8 @@ export async function listPendingReviews(dir: string): Promise<PendingReview[]> 
         return {
           sha: parsed.data.sha,
           queuedAt: parsed.data.queuedAt,
+          author: parsed.data.author,
+          model: parsed.data.model,
           path,
           attempt:
             parsed.data.attemptedAt !== undefined || resultFiles.has(resultFile)
@@ -531,6 +565,8 @@ async function markPendingReviewAttempt(review: PendingReview): Promise<void> {
         {
           sha: review.sha,
           queuedAt: review.queuedAt,
+          author: review.author,
+          model: review.model,
           attemptedAt: new Date().toISOString(),
         },
         null,

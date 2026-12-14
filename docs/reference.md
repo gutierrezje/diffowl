@@ -11,6 +11,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl readiness`     | Check branch review coverage and findings without changes             |
 | `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
 | `diffowl findings`      | Inspect and update durable findings                                   |
+| `diffowl reviewers`     | Configure or preview automatic reviewer selection                     |
 | `diffowl backend`       | View or change the local review backend                               |
 | `diffowl model`         | View or change the model for the selected backend                     |
 | `diffowl reasoning`     | View or change reasoning for the selected model                       |
@@ -41,6 +42,7 @@ Branch review matches the committed diff of a pull request. Commit review and br
 | `--commit <ref>`        | Review one commit                                             |
 | `--base [ref]`          | Review committed branch changes since the merge base          |
 | `--depth <depth>`       | Context depth: `shallow` or `default`                         |
+| `--author <family>`     | Identify the writer for automatic reviewer selection          |
 | `--model <id>`          | Use this model for one review                                 |
 | `--backend <backend>`   | Use `opencode`, `codex`, `cursor`, or `claude` for one review |
 | `--reasoning <variant>` | Use this backend-native reasoning variant for one review      |
@@ -202,6 +204,27 @@ The backend, model, and reasoning choices live in the gitignored `.diffowl/prefe
 
 With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. A legacy preference file that contains only `model: provider/model` selects OpenCode.
 
+### Automatic reviewer selection
+
+Opt in once per repository. Linked worktrees share the ordered choices under Git’s common directory at `diffowl/reviewers.yml`. Checking out a branch cannot change this list. Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
+
+```sh
+diffowl reviewers codex:gpt-6.2-astra claude:opus
+diffowl reviewers                         # preview this session
+diffowl reviewers --author opus --format json
+diffowl review --base origin/main --author astra
+diffowl reviewers --reset
+```
+
+Use a model ID supported by each account. The preview never starts a provider. When you run a review, DiffOwl sends the review context to the selected provider. A failed provider stops that review without trying another.
+
+1. An explicit `--backend`, `--model` or `DIFFOWL_MODEL` bypasses the list and uses the usual manual settings for any missing choice.
+2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Conflicting signals or no signal mean the author is unknown. An unrecognized explicit author stops automatic selection. Use `--author unknown` to request the first reviewer. DiffOwl does not inspect Git identities or guess who wrote a branch.
+3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning.
+4. `--reasoning` overrides saved reasoning. A saved variant applies only to the same backend and model.
+
+The post-commit hook saves the author family and any `DIFFOWL_MODEL` override when it queues the commit. The worker uses those values even on retry and reads the current reviewer list at review time. Older queue entries have an unknown author. To identify a writer in a regular shell, run `DIFFOWL_AUTHOR=opus git commit` or set the variable for that session. If your hook points to an older CLI, run `diffowl hook install` with the updated build.
+
 ### Reasoning variants
 
 Reasoning variants are backend-native names, not a shared DiffOwl scale. A model can offer `low` and `high`, `thinking`, one value, or none. DiffOwl never translates one backend's names into another's. With no preference saved, the backend default applies.
@@ -239,6 +262,7 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 ```text
 .diffowl.yml                                  # Committed project policy
 .diffowl/preferences.yml                      # Gitignored backend, model, and reasoning choices
+.git/diffowl/reviewers.yml                    # Optional reviewers in the common Git directory
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/reviews/review-<timestamp>-<id>.md   # Immutable review snapshot
 .diffowl/reviews/resolved/                    # Reports archived by the resolution skill
