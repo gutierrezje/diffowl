@@ -218,7 +218,9 @@ export function formatHookFailure(failure: HookFailure): string {
   if (failure.queued) {
     const author = authorFamily({}, failure.queued.author ?? "unknown");
     if (author !== "unrecognized") retry += ` --author ${author}`;
-    if (failure.queued.model) retry += ` --model ${shellQuote(failure.queued.model)}`;
+    const model = failure.queued.model;
+    // cmd.exe treats POSIX single quotes as literal characters in ordinary model IDs.
+    if (model) retry += ` --model ${/^[\w./:@-]+$/.test(model) ? model : shellQuote(model)}`;
   }
   return `${header}\nRetry:\n  ${retry}\n  ${retry} --depth shallow`;
 }

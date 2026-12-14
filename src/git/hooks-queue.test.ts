@@ -116,8 +116,9 @@ describe("runPendingHookReviews", () => {
   it.each([
     [
       { author: "anthropic", model: "provider/one-off" },
-      "--author anthropic --model 'provider/one-off'",
+      "--author anthropic --model provider/one-off",
     ],
+    [{ author: "openai", model: "opus[1m]" }, "--author openai --model 'opus[1m]'"],
     [{}, "--author unknown"],
   ] as const)(
     "preserves queued choices in manual retry instructions for %j",
