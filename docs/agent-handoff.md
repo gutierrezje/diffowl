@@ -70,50 +70,35 @@ any further policy edit needs a new one; a moved base with unchanged policies do
 
 ## Finding dispositions
 
-Use `diffowl findings list --format json` and
-`diffowl findings show <fnd_id> --format json` to inspect candidates, observations,
-and lifecycle events. The list exposes open/regressed findings, not deferred
-ones. If `blockers.deferred` is nonzero, retain IDs from prior lifecycle receipts
-and inspect them with `show` when available. If IDs are unavailable, report the
-returned deferred count and the discovery limitation as an explicit blocker;
-an empty list is not evidence of readiness. To act on a deferred finding, run
-`diffowl findings reopen <fnd_id> --reason '<why it is actionable now>' --actor agent`,
-then fix or dismiss it; do not run another review or dismiss it automatically. Select
-relevant findings for the
-target branch; the backlog can also contain unrelated work. Correlate known
-finding IDs with the exact review/finding receipts available for this task.
-Readiness returns counts, and the finding detail does not expose review target
-OIDs. If those receipts cannot establish a candidate's relevance, report the
-scope-discovery gap as a blocker instead of mutating an unrelated finding or
-reading SQLite to reconstruct scope. Record decisions with durable IDs:
+Use `blocking_findings` from readiness for this branch. The repository backlog
+can include unrelated work and omits deferred findings. Inspect each ID with
+`diffowl findings show <fnd_id> --format json` and verify the concern against the
+current branch. If an older CLI only returns counts, use exact review receipts
+to establish scope or report the missing IDs as a blocker.
+
+Reopen a deferred finding before fixing or dismissing it. Record each decision
+with its durable ID.
 
 ```sh
+diffowl findings reopen <fnd_id> --reason '<why it is actionable now>' --actor agent
 diffowl findings fix <fnd_id> --note '<fix evidence>' --verified-by '<passed check>' --actor agent
 diffowl findings dismiss <fnd_id> --reason '<reproducible non-bug evidence>' --actor agent
 diffowl findings defer <fnd_id> --reason '<reason and follow-up>' --actor agent
 ```
 
-Verify a fix before recording it; add `--commit <sha>` only when that commit
-exists. A deferral is auditable but still blocks version 1 readiness until the
-finding is reopened and fixed or dismissed. Do not dismiss a real issue merely
-to obtain ready, infer resolution from a later
-review's omission, or change immutable Markdown reports. For an untracked
-blocker there is no lifecycle ID: report that limitation explicitly. Re-running
-a review that omits it does not clear it.
+Verify fixes before recording them. Add `--commit <sha>` only for an existing
+commit. Deferrals still block handoff. Report untracked blockers explicitly
+because they have no lifecycle ID. A later review omitting a finding cannot
+resolve it. Never dismiss a real issue to reach ready or edit a saved report.
 
 ## Handoff proof
 
-Attach the final CLI JSON unchanged, preferably as a compact JSON block. It
-already contains the machine-verifiable receipt: `schema_version`, exact
-`target.base_commit`, `target.merge_base_commit`, `target.head_commit`,
-`policy_sha256`, `policy_change`, `worktree_clean`, `coverage.checkpoint_review_id`, ordered
-`coverage.repair_review_ids`, `coverage.uncovered_commits`, `blockers`, `result`,
-`reason`, `next_action`, `exit_code`, and `diagnostic`. Add the total blocker
-count (`open + regressed + deferred + untracked`) in the accompanying sentence.
-Use full OIDs and durable review IDs, never a mutable `latest.md` alias.
+Attach the final CLI JSON unchanged. State the total finding blockers
+(`open + regressed + deferred + untracked`) alongside it. Keep the full commit
+and review IDs. A mutable report alias cannot identify the reviewed change.
 
-The sum is a finding-blocker total. A dirty worktree or operational error can
-prevent readiness while that sum is zero; report those reasons separately.
+Report a dirty worktree or operational error separately. Either can prevent
+handoff even with zero finding blockers.
 
 For not-ready or error, attach the actual response and name the unresolved
 action/diagnostic. If no valid response exists, include the command, process

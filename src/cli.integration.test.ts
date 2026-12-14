@@ -271,17 +271,19 @@ describe("readiness CLI", () => {
       next_action: "review-branch",
     });
     await publish("base", true);
-    expect(await query()).toMatchObject({
+    const blocked = await query();
+    expect(blocked).toMatchObject({
       next_action: "disposition-findings",
       blockers: { open: 1 },
+      blocking_findings: [{ id: expect.stringMatching(/^fnd_/), status: "open" }],
     });
+    const findingId = blocked.blocking_findings[0].id;
     const checkpoint = await publish("base"); // Later model omission is not a disposition.
     expect(await query()).toMatchObject({
       next_action: "disposition-findings",
       blockers: { open: 1 },
+      blocking_findings: [{ id: findingId, status: "open" }],
     });
-    const backlog = JSON.parse((await run("findings", "list", "--format", "json")).stdout);
-    const findingId = backlog.findings[0].finding.id;
     const fixed = await run(
       "findings",
       "fix",
@@ -318,6 +320,7 @@ describe("readiness CLI", () => {
       worktree_clean: true,
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [], uncovered_commits: [] },
       blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
+      blocking_findings: [],
       diagnostic: null,
     });
     await writeFile(join(repo, "price.ts"), "export const price = 13;\n");
@@ -372,7 +375,12 @@ describe("readiness CLI", () => {
       result: "not-ready",
       next_action: "disposition-findings",
       blockers: { deferred: 1 },
+      blocking_findings: [{ id: findingId, status: "deferred" }],
     });
+    const human = await run("readiness", "--base", "main");
+    expect(human.exitCode).toBe(1);
+    expect(human.stdout).toContain(`deferred: diffowl findings show ${findingId}`);
+    expect(human.stdout).not.toContain("findings list");
     const deferredDetail = JSON.parse(
       (await run("findings", "show", findingId, "--format", "json")).stdout,
     );

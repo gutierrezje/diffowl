@@ -49,6 +49,8 @@ const NEXT_ACTION = {
   "policy-changed-on-branch": "acknowledge-policy-change",
   "operational-error": "repair-dependency",
 } as const satisfies Record<ReadinessReason, string>;
+type BlockingStatus = "open" | "regressed" | "deferred";
+
 export interface ReadinessResult {
   schema_version: 1;
   result: "ready" | "not-ready" | "error";
@@ -65,7 +67,8 @@ export interface ReadinessResult {
     repair_review_ids: string[];
     uncovered_commits: string[];
   };
-  blockers: { open: number; regressed: number; deferred: number; untracked: number };
+  blockers: Record<BlockingStatus | "untracked", number>;
+  blocking_findings: { id: string; status: BlockingStatus }[];
   diagnostic: string | null;
 }
 
@@ -82,6 +85,7 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
     worktree_clean: null,
     coverage: { checkpoint_review_id: null, repair_review_ids: [], uncovered_commits: [] },
     blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
+    blocking_findings: [],
     diagnostic: null,
   };
   try {
@@ -166,6 +170,7 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
           finding.status === "deferred")
       ) {
         result.blockers[finding.status]++;
+        result.blocking_findings.push({ id: finding.id, status: finding.status });
       }
     }
     result.blockers.untracked = reviews

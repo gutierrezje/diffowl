@@ -118,7 +118,8 @@ describe("enableAgentPath", () => {
     const markdown = await readFile(agentsMarkdownPath(projectRoot), "utf-8");
     expect(markdown).toContain(AGENT_PATH_INSTRUCTION_START);
     expect(markdown).toContain("`diffowl readiness --base <base-ref> --format json`");
-    expect(markdown).toContain("`diffowl findings`");
+    expect(markdown).toContain("`blocking_findings`");
+    expect(markdown).toContain("`diffowl findings show <id> --format json`");
     expect(markdown).toContain("`acknowledge-policy-change`");
     expect(markdown).toContain("Never change or loosen review policy");
     expect(markdown).toContain(AGENT_PATH_INSTRUCTION_END);
