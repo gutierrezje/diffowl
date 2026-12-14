@@ -18,7 +18,7 @@ import { isQuotaOrRateLimitError } from "../opencode/quota.js";
 import { authorFamily } from "../reviewers.js";
 import { trimHookLog } from "../review/retention.js";
 import { childEnvironment } from "./environment.js";
-import { getHookCommand } from "./hook-installation.js";
+import { getHookCommand, shellQuote } from "./hook-installation.js";
 import { getSharedDiffOwlDir } from "./state-root.js";
 
 export {
@@ -40,7 +40,7 @@ function loggedStdio(outFd: number): ExecaOptions["stdio"] {
 }
 
 export interface HookFailure {
-  author?: string;
+  queued?: Pick<PendingReview, "author" | "model">;
   commit?: string;
   exitCode: number;
   timestamp: string;
@@ -144,7 +144,7 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
   for (const item of pending) {
     const result = await readHookResult(join(dir, "pending-reviews", `${item.sha}.result.json`));
     if (result && result.exitCode !== 0 && result.message !== "Review started.") {
-      if (item.author) result.author = authorFamily({}, item.author);
+      result.queued = { author: item.author, model: item.model };
       return result;
     }
   }
@@ -170,8 +170,8 @@ export async function checkRecentHookFailure(): Promise<HookFailure | undefined>
     const failure: HookFailure = { exitCode, timestamp };
     if (commit) {
       failure.commit = commit;
-      const author = pending.find((item) => item.sha === commit)?.author;
-      if (author) failure.author = authorFamily({}, author);
+      const queued = pending.find((item) => item.sha === commit);
+      if (queued) failure.queued = { author: queued.author, model: queued.model };
     }
     if (message) failure.message = message;
     return failure;
@@ -214,9 +214,12 @@ export function formatHookFailure(failure: HookFailure): string {
   const detail = failure.message ? `: ${failure.message}` : "";
   const header = `Post-commit hook failed at ${new Date(failure.timestamp).toLocaleString()}${detail}. Check .diffowl/hook.log`;
   if (!failure.commit) return header;
-  const flag =
-    failure.author && failure.author !== "unrecognized" ? ` --author ${failure.author}` : "";
-  const retry = `diffowl review --commit ${failure.commit}${flag}`;
+  let retry = `diffowl review --commit ${failure.commit}`;
+  if (failure.queued) {
+    const author = authorFamily({}, failure.queued.author ?? "unknown");
+    if (author !== "unrecognized") retry += ` --author ${author}`;
+    if (failure.queued.model) retry += ` --model ${shellQuote(failure.queued.model)}`;
+  }
   return `${header}\nRetry:\n  ${retry}\n  ${retry} --depth shallow`;
 }
 
