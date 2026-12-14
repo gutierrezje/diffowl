@@ -1,4 +1,6 @@
+import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   buildToolPolicy,
   extractPermissionRequest,
@@ -8,6 +10,7 @@ import {
   updateTextPart,
   handledAwaitable,
   opencodeDirectoryOptions,
+  releaseDirectory,
   resolveReasoningVariant,
 } from "./client.js";
 
@@ -599,5 +602,43 @@ describe("extractPermissionRequest", () => {
         "session-1",
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("releaseDirectory", () => {
+  async function serve(status: number) {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(status === 200 ? "true" : JSON.stringify({ message: "instance unavailable" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = z.object({ port: z.number() }).parse(server.address());
+    return { requests, port, close: () => new Promise((resolve) => server.close(resolve)) };
+  }
+
+  it("asks the server to dispose the instance it keeps for the directory", async () => {
+    const server = await serve(200);
+    try {
+      await releaseDirectory("/tmp/review checkout/tree", server.port);
+    } finally {
+      await server.close();
+    }
+
+    expect(server.requests).toEqual([
+      "POST /instance/dispose?directory=%2Ftmp%2Freview%20checkout%2Ftree",
+    ]);
+  });
+
+  it("rejects when the server refuses", async () => {
+    const server = await serve(500);
+    try {
+      await expect(releaseDirectory("/tmp/checkout", server.port)).rejects.toThrow(
+        "OpenCode request failed (phase=instance-dispose",
+      );
+    } finally {
+      await server.close();
+    }
   });
 });

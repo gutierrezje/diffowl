@@ -166,7 +166,8 @@ describe("runEvalCaseTrial", () => {
     expect(runReview).toHaveBeenCalledOnce();
     expect(runReview).toHaveBeenCalledWith(
       expect.objectContaining({
-        directory: expect.stringContaining("diffowl-eval-missing-validation-"),
+        // The pipeline reviews a pinned checkout of the commit, not the materialized fixture.
+        directory: expect.stringContaining("diffowl-review-checkout-"),
         localContext: expect.stringContaining("Local Review Context"),
       }),
     );

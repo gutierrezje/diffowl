@@ -16,6 +16,7 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
 import { trimHookLog } from "../review/retention.js";
+import { childEnvironment } from "./environment.js";
 import { getHookCommand } from "./hook-installation.js";
 import { getSharedDiffOwlDir } from "./state-root.js";
 
@@ -367,18 +368,13 @@ export async function runPendingHookReviews(
       try {
         await unlink(resultPath);
       } catch {}
-      const env = { ...process.env };
-      delete env["DIFFOWL_HOOK_LOCK"];
-      env["DIFFOWL_HOOK_RESULT"] = resultPath;
+      const child = childEnvironment("repository", { DIFFOWL_HOOK_RESULT: resultPath });
+      delete child.env["DIFFOWL_HOOK_LOCK"];
       try {
         await reviewProcess.run({
           command: process.execPath,
           args: [cli, "review", "--hook", "--commit", next.sha],
-          options: {
-            cwd: process.cwd(),
-            stdio: loggedStdio(outFd),
-            env,
-          },
+          options: { cwd: process.cwd(), stdio: loggedStdio(outFd), ...child },
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

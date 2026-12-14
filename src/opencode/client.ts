@@ -772,6 +772,25 @@ export function opencodeDirectoryOptions(directory: string): OpencodeDirectoryOp
   return { query: { directory } };
 }
 
+const RELEASE_DIRECTORY_TIMEOUT_MS = 5_000;
+
+/**
+ * Disposes the instance the server keeps for `directory`, with its MCP processes and watchers.
+ *
+ * The server holds one instance per directory until told otherwise. It must be asked while the
+ * directory still exists: once the directory is gone the request succeeds but releases nothing.
+ */
+export async function releaseDirectory(directory: string, port: number): Promise<void> {
+  const client = createOpencodeClient({ baseUrl: `http://127.0.0.1:${port}` });
+  await withOpenCodeDiagnostics("instance-dispose", { port }, () =>
+    client.instance.dispose({
+      ...opencodeDirectoryOptions(directory),
+      signal: AbortSignal.timeout(RELEASE_DIRECTORY_TIMEOUT_MS),
+      throwOnError: true,
+    }),
+  );
+}
+
 export function handledAwaitable<T>(promise: Promise<T>): Promise<T> {
   promise.catch(() => {
     // The caller still awaits the original promise. This only prevents Node from

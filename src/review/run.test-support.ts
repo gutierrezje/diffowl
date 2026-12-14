@@ -154,6 +154,11 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
     journal: ReviewExecutionJournal;
   } = {
     ...defaultReviewPipelineDeps,
+    openReviewCheckout: vi.fn(async (projectRoot: string) => ({
+      directory: projectRoot,
+      disposable: false,
+      dispose: async () => {},
+    })),
     readReviewCheckout: vi.fn(async () => ({
       head: snapshot.targetCommit ?? "abc123",
       status: "",

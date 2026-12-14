@@ -77,6 +77,7 @@ async function execute(
   try {
     const directory = await Promise.race([realpath(input.review.directory), stopped]);
     const before = await captureRepositoryState(directory, {
+      disposable: input.review.disposableDirectory,
       signal: snapshotController.signal,
     }).catch((error: Error) => {
       throw stopReason ?? error;
@@ -262,18 +263,19 @@ async function execute(
       void messages.catch(() => undefined);
     }
     const cleanupSignal = AbortSignal.timeout(Math.ceil(closeTimeoutMs));
-    const after = await captureRepositoryState(directory, { signal: cleanupSignal }).catch(
-      (error: Error) => {
-        throw withCleanupFailure(
-          failure ?? stopReason,
-          cleanupSignal.aborted
-            ? new CursorReviewError("teardown", "Cursor repository check deadline exceeded.", {
-                cause: error,
-              })
-            : error,
-        );
-      },
-    );
+    const after = await captureRepositoryState(directory, {
+      disposable: input.review.disposableDirectory,
+      signal: cleanupSignal,
+    }).catch((error: Error) => {
+      throw withCleanupFailure(
+        failure ?? stopReason,
+        cleanupSignal.aborted
+          ? new CursorReviewError("teardown", "Cursor repository check deadline exceeded.", {
+              cause: error,
+            })
+          : error,
+      );
+    });
     const comparison = compareRepositoryStates(before, after);
     if (comparison.kind === "changed")
       throw new CursorReviewError(

@@ -1,18 +1,20 @@
 import type { DiffOwlConfig } from "../config.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import { runReview } from "./client.js";
+import { releaseDirectory, runReview } from "./client.js";
 import { ensureServer, isServerRunning } from "./server.js";
 
 interface OpenCodeExecutorDependencies {
   ensureServer: typeof ensureServer;
   isServerRunning: typeof isServerRunning;
   runReview: typeof runReview;
+  releaseDirectory: typeof releaseDirectory;
 }
 
 const defaultDependencies: OpenCodeExecutorDependencies = {
   ensureServer,
   isServerRunning,
   runReview,
+  releaseDirectory,
 };
 
 export function createOpenCodeReviewExecutor(
@@ -27,10 +29,28 @@ export function createOpenCodeReviewExecutor(
 
       const reviewStart = performance.now();
       options.onStatus?.("Reviewing changes...");
-      const result = await dependencies.runReview(options.review);
-      const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
+      try {
+        const result = await dependencies.runReview(options.review);
+        const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 
-      return { review: result, timings: [serverTiming, reviewTiming] };
+        return { review: result, timings: [serverTiming, reviewTiming] };
+      } finally {
+        if (options.review.disposableDirectory) {
+          // Every other review shares the project directory. A review checkout is a new directory
+          // each time, so the long-running server would otherwise keep one instance per review.
+          try {
+            await dependencies.releaseDirectory(
+              options.review.directory,
+              options.review.config.server.port,
+            );
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            options.onWarning?.(
+              `OpenCode kept its state for the review checkout until the server restarts: ${reason}`,
+            );
+          }
+        }
+      }
     },
   };
 }

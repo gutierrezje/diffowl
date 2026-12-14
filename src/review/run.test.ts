@@ -696,6 +696,7 @@ describe("runReviewPipeline", () => {
     if (outcome.kind !== "completed") return;
     expect(outcome.report.timings).toEqual(reportTimings);
     expect(outcome.timings.map((timing) => timing.phase)).toEqual([
+      "review-checkout",
       "context-build",
       "context-render",
       "executor",

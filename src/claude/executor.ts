@@ -97,6 +97,7 @@ async function execute(
   );
   try {
     const before = await captureRepositoryState(input.review.directory, {
+      disposable: input.review.disposableDirectory,
       signal: controller.signal,
     }).catch((error: Error) => {
       controller.signal.throwIfAborted();
@@ -118,6 +119,7 @@ async function execute(
     );
     try {
       const after = await captureRepositoryState(input.review.directory, {
+        disposable: input.review.disposableDirectory,
         signal: cleanup.signal,
       }).catch((error: Error) => {
         if ("error" in outcome)

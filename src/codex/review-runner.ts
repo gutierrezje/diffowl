@@ -388,6 +388,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       repositoryAfter = await withDeadline(
         captureRepositoryState(directory, {
           includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
+          disposable: input.disposableDirectory,
         }),
         repositoryDeadline,
         "repository-after-turn",
@@ -574,6 +575,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       withDeadline(
         captureRepositoryState(directory, {
           includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
+          disposable: input.disposableDirectory,
         }),
         deadline,
         "repository-before-turn",
@@ -740,6 +742,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
         withDeadline(
           captureRepositoryState(directory, {
             includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
+            disposable: input.disposableDirectory,
           }),
           performance.now() + input.closeTimeoutMs,
           "repository-after-close",
