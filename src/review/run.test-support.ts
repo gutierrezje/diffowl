@@ -43,7 +43,6 @@ export const config: EffectiveReviewConfig = {
 export const persisted: PersistReviewRunResult = {
   reviewId: ReviewIdSchema.parse("rev_1"),
   execution: null,
-  possibleDuplicateSuggestions: [],
   reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
   actionableFindings: [],
   lifecycleSuppressedFindings: [],

@@ -22,7 +22,6 @@ verification artifacts; product-state mutations stay in the scratch.
 | `diffowl findings list|summary|show` | `findings-inspect` |
 | `diffowl readiness [--base <ref>] [--format json]` | Manual [readiness recipe](readiness.md); `findings-inspect` supplies scratch setup only |
 | `diffowl findings dismiss|defer|fix|reopen` | `finding-disposition` |
-| `diffowl findings duplicates show|list|confirm|reject` | `finding-duplicate-disposition` |
 | State migrations, retention, and linked-worktree storage | Manual [durable-state recipe](durable-state.md); no dedicated controller ID |
 | Hidden `hook-run` and `hook-worker` | Manual background review journey using the configured provider; see [hook lifecycle](hook-lifecycle.md) |
 | `diffowl cursor login/status/models` | [Cursor manual recipe](cursor-sdk.md); login writes the SDK credential store outside the scratch and requires explicit sign-in. |
@@ -56,8 +55,7 @@ the changed branch even when its feature ID has an automated driver.
   `preference-model-options`, `preference-preserve-policy`, `preference-reset`.
 - [Hook lifecycle](hook-lifecycle.md): `hook-install-status`, `hook-uninstall`,
   `agent-hook-install-summary`.
-- [Findings](findings.md): `findings-inspect`, `finding-disposition`,
-  `finding-duplicate-disposition`.
+- [Findings](findings.md): `findings-inspect`, `finding-disposition`.
 - [Interactive setup](init.md): `init-codex-setup`, `init-agent-path`.
 - [Durable state](durable-state.md): migrations, retention, and worktree storage.
 - [Readiness](readiness.md): committed coverage, lifecycle blockers, and read-only proof.

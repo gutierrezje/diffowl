@@ -179,7 +179,7 @@ Version 1 preserves its count and cannot record a lifecycle disposition for an
 untracked concern; a later omission does not clear that blocker.
 Finding relevance includes merged side-branch commits, while coverage repairs
 follow the first-parent chain. Absence from a later review never resolves a
-finding. Possible-duplicate suggestions have no lifecycle effect until explicitly confirmed.
+finding.
 
 Version 1 adds `blocking_findings` without changing the counts or the readiness
 decision. It lists each blocking finding with a durable ID once as `{ id, status }`,
@@ -259,7 +259,7 @@ query that copy, and remove it. SQLite readers can create sidecars even with
 read-only mode; no SQLite connection opens the repository database. Compare Git,
 policy, and hook-queue inputs around the query and return an error if they change.
 The proof describes the captured database snapshot, not future mutations. Reading must not recreate deleted state,
-upgrade a schema, prune executions, expire duplicate suggestions, or create logs.
+upgrade a schema, prune executions, or create logs.
 
 ## Acceptance evidence
 
