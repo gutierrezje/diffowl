@@ -7,13 +7,24 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+DiffOwl can now switch reviewers as you move between Codex and Claude Code.
+Set the pair once per clone. Linked worktrees share the selection.
+
+**Before upgrading**, remove any `diffowl findings duplicates` calls from scripts.
+Existing dismissals, deferrals, and event history are preserved. If a Git hook
+points to an older CLI, run `diffowl hook install` with the updated build.
+
 ### Added
 
 - `diffowl reviewers codex:gpt-6.2-astra claude:opus` lets Opus review Codex work
   and Astra review Claude Code work. Hooks remember the author of each queued
   commit across retries. Use `diffowl review --author opus` outside the client.
+  Preview the selection with `diffowl reviewers` or return to manual selection
+  with `diffowl reviewers --reset`.
 - Readiness now lists the finding IDs that block handoff, including deferred
-  findings omitted from the default list.
+  findings omitted from the default list. The JSON output adds `blocking_findings`.
 
 ### Changed
 
@@ -39,8 +50,7 @@ increments that may include backward-compatible features and fixes.
 ### Removed
 
 - Reviews no longer suggest possible duplicates. The `diffowl findings duplicates`
-  commands are gone. Existing dismissals, deferrals, and event history are
-  preserved. Reviews still recognize exact matches by file and evidence.
+  commands are gone. Reviews still recognize exact matches by file and evidence.
 
 ## [0.5.5] - 2026-12-02
 
@@ -437,6 +447,7 @@ reviewer prompt; the measurement machinery itself is internal tooling.
 
 See the Git history and release notes for versions at and before `v0.3.1`.
 
+[0.6.0]: https://github.com/gutierrezje/diffowl/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/gutierrezje/diffowl/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/gutierrezje/diffowl/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/gutierrezje/diffowl/compare/v0.5.2...v0.5.3
