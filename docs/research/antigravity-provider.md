@@ -54,15 +54,16 @@ clients. I found no documented ACP equivalent of `--json-schema`
 ACP would need the existing marker-based review parser or another verified
 output contract. Switching protocols alone would leave the isolation problem.
 
-**Proposed trial** once implemented. Use a synthetic staged change in a
-disposable repository. Pin the backend and a slug from the local catalog
-on the review command so [automatic selection](../../src/effective-config.ts)
-cannot route the trial to another reviewer.
+**Proposed first trial** once implemented. Use a synthetic staged change
+in a disposable repository. Replace the example model with a slug from
+`agy models`. Explicit flags bypass [automatic selection](../../src/effective-config.ts).
+Shallow depth requests a context-only review. The adapter must independently
+disable tools for this test.
 
 ```sh
 agy                    # Sign in directly with Google if needed
 agy models
-diffowl review --staged --backend antigravity --model gemini-4-neon-high
+diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high
 ```
 
 1. Discover the same executable for version checks and execution. Preserve
