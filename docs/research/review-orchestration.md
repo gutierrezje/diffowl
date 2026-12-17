@@ -170,12 +170,17 @@ there is no unique newest stable match, stop with guidance to pin an ID.
 Do not try the next reviewer. In particular, preserve the provider prefix
 on OpenCode choices and never scan other providers to resolve a short name.
 
-For Codex, reuse the [existing connection](../../src/codex/review-runner.ts)
-and paginate even without a reasoning override when resolving a floating
-name. Use the result for effort checks, `thread/start` and every
-`turn/start`, including schema repairs. Reuse the matching rule for
-[save-time warnings](../../src/codex/model-availability.ts). The
-[journal](../../src/state/repositories/review-executions.ts) keeps the
+For Codex, use only visible entries (`includeHidden: false` on every
+page) for floating names, both for save-time warnings and at execution.
+Keep the [existing lookup](../../src/codex/model-availability.ts) with
+`includeHidden: true` for exact pins. Test both paths with a fixture
+where Luna 6 is visible and 6.1 is hidden. The alias should select 6
+while a pin to 6.1 should stay at 6.1.
+
+Resolve the alias on the [existing connection](../../src/codex/review-runner.ts)
+even without a reasoning override. Use the result for effort checks,
+`thread/start` and every `turn/start`, including schema repairs.
+The [journal](../../src/state/repositories/review-executions.ts) keeps the
 original `requestedModel`. The sent value stays local to the adapter.
 Only provider evidence can populate [`effectiveModel`](../../src/output/json.ts).
 
