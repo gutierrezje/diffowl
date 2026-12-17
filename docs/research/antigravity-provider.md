@@ -54,14 +54,15 @@ clients. I found no documented ACP equivalent of `--json-schema`
 ACP would need the existing marker-based review parser or another verified
 output contract. Switching protocols alone would leave the isolation problem.
 
-**Proposed usage** once implemented. Choose a slug from the local catalog.
+**Proposed trial** once implemented. Use a synthetic staged change in a
+disposable repository. Pin the backend and a slug from the local catalog
+on the review command so [automatic selection](../../src/effective-config.ts)
+cannot route the trial to another reviewer.
 
 ```sh
 agy                    # Sign in directly with Google if needed
 agy models
-diffowl backend antigravity
-diffowl model gemini-4-neon-high    # Example only
-diffowl review --staged
+diffowl review --staged --backend antigravity --model gemini-4-neon-high
 ```
 
 1. Discover the same executable for version checks and execution. Preserve
@@ -92,8 +93,8 @@ diffowl review --staged
    observed model separately. Leave the effective model unknown if all we
    have is the requested override. Use terminal usage once per process.
    [DiffOwl's usage type](../../src/review/usage.ts) requires cache writes,
-   which Google's example omits. Omit incomplete usage rather than inventing
-   zeroes. Check whether the totals already include thinking and cached tokens.
+   which Google's example omits. Leave incomplete usage unset. Check whether
+   the totals already include thinking and cached tokens.
 
 ## What could block shipping
 
