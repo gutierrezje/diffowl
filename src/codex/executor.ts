@@ -1,3 +1,4 @@
+import { getCodexExecutable } from "./runtime.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import {
@@ -15,16 +16,17 @@ export type CodexCommandOptions = {
 };
 
 export type CodexReviewExecutorOptions = {
-  command: CodexCommandOptions;
+  command?: CodexCommandOptions;
   model: string;
-  reasoningVariant?: string;
-  protocolTimeoutMs: number;
-  interruptTimeoutMs: number;
-  closeTimeoutMs: number;
+  reasoningVariant?: string | undefined;
+  protocolTimeoutMs?: number;
+  interruptTimeoutMs?: number;
+  closeTimeoutMs?: number;
   includeIgnoredRepositoryPaths?: boolean;
 };
 
 export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): ReviewExecutor {
+  const command = options.command ?? { executable: getCodexExecutable() };
   return {
     execute: async (input) => {
       input.onStatus?.("Checking Codex compatibility...");
@@ -32,15 +34,14 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
       const protocolStart = performance.now();
       try {
         const protocolOptions: ProtocolEvidenceOptions = {
-          executable: options.command.executable,
+          executable: command.executable,
           timeoutMs: Math.min(
-            options.protocolTimeoutMs,
+            options.protocolTimeoutMs ?? 30_000,
             remainingTimeout(deadline, "protocol-check"),
           ),
         };
-        if (options.command.prefixArgs !== undefined)
-          protocolOptions.prefixArgs = options.command.prefixArgs;
-        if (options.command.env !== undefined) protocolOptions.env = options.command.env;
+        if (command.prefixArgs !== undefined) protocolOptions.prefixArgs = command.prefixArgs;
+        if (command.env !== undefined) protocolOptions.env = command.env;
         if (input.review.signal !== undefined) protocolOptions.signal = input.review.signal;
         await inspectCodexProtocol(protocolOptions);
       } catch (error) {
@@ -71,18 +72,18 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
       }
       const reviewOptions: CodexReviewInput = {
         ...input.review,
-        executable: options.command.executable,
-        args: [...(options.command.prefixArgs ?? []), "app-server", "--stdio"],
+        executable: command.executable,
+        args: [...(command.prefixArgs ?? []), "app-server", "--stdio"],
         model: options.model,
         timeoutMs: reviewTimeoutMs,
-        interruptTimeoutMs: options.interruptTimeoutMs,
-        closeTimeoutMs: options.closeTimeoutMs,
+        interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
+        closeTimeoutMs: options.closeTimeoutMs ?? 5_000,
         includeIgnoredRepositoryPaths: options.includeIgnoredRepositoryPaths ?? false,
       };
       if (options.reasoningVariant !== undefined) {
         reviewOptions.reasoningVariant = options.reasoningVariant;
       }
-      if (options.command.env !== undefined) reviewOptions.env = options.command.env;
+      if (command.env !== undefined) reviewOptions.env = command.env;
       if (input.onWarning !== undefined) reviewOptions.onWarning = input.onWarning;
       if (input.onTelemetry !== undefined) reviewOptions.onTelemetry = input.onTelemetry;
       let outcome: Awaited<ReturnType<typeof executeCodexReview>>;

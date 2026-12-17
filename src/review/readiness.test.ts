@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
+import { ReviewCancelledError } from "./errors.js";
 import { getReadiness } from "./readiness.js";
 import { acceptPolicyChange, type PolicyConfirmationIo } from "./policy-change.js";
 import { getBranchDiff, getCommitComparison } from "../git/diff.js";
@@ -574,6 +575,36 @@ describe("review readiness", () => {
     });
   });
 
+  it.each(["provider", "database"] as const)(
+    "rejects a late success when cancellation wins during %s work",
+    async (phase) => {
+      const controller = new AbortController();
+      await expect(
+        pipelineReview(
+          [],
+          { kind: "base", ref: "main" },
+          root,
+          async () => {
+            if (phase === "provider") controller.abort();
+          },
+          controller,
+        ),
+      ).rejects.toThrow(ReviewCancelledError);
+      const state = await openStateDatabase(join(root, ".diffowl"));
+      try {
+        expect(state.db.prepare("SELECT terminal_outcome FROM review_executions").all()).toEqual([
+          { terminal_outcome: "cancelled" },
+        ]);
+        expect(state.db.prepare("SELECT id FROM reviews").all()).toEqual([]);
+      } finally {
+        closeStateDatabase(state);
+      }
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        reason: "review-failed",
+      });
+    },
+  );
+
   async function pipelineReview(
     findings: ReviewFinding[] = [],
     target: ReviewTarget = { kind: "base", ref: "main" },
@@ -582,6 +613,7 @@ describe("review readiness", () => {
       reviewDirectory: string,
       disposableDirectory?: boolean,
     ) => Promise<void> = async () => {},
+    cancel?: AbortController,
   ) {
     const config = await loadConfigFromRoot(root);
     const assignment = createSingleReviewAssignment(
@@ -595,17 +627,15 @@ describe("review readiness", () => {
     return runReviewPipeline(
       {
         target,
-        config: { ...config, model: "test", reasoning: { kind: "backend-default" } },
+        config,
+        ...(cancel && { signal: cancel.signal }),
         depth: config.context.depth,
         verbose: false,
         projectRoot: directory,
         diffOwlDir: join(root, ".diffowl"),
         timings: [],
         persistEmptyDiff: false,
-      },
-      {
-        ...defaultReviewPipelineDeps,
-        createExecutor: () => ({
+        executor: {
           assignment,
           async execute(options) {
             await duringReview(options.review.directory, options.review.disposableDirectory);
@@ -626,7 +656,15 @@ describe("review readiness", () => {
               },
             };
           },
-        }),
+        },
+      },
+      {
+        ...defaultReviewPipelineDeps,
+        persistCanonicalReview(dir, input) {
+          const pending = defaultReviewPipelineDeps.persistCanonicalReview(dir, input);
+          cancel?.abort();
+          return pending;
+        },
         async writeMarkdownReport(markdown) {
           const path = join(root, ".diffowl", "review.md");
           await writeFile(path, markdown);

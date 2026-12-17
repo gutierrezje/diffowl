@@ -6,21 +6,26 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 import { BoundaryValueSchema, type BoundaryValue } from "./wire.js";
+import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
 const HEALTH_TIMEOUT_MS = 2000;
 const STARTUP_WAIT_MS = 3000;
 const MAX_RETRIES = 10;
 const PORT_RELEASE_WAIT_MS = 5000;
+const MANAGED_STOP_WAIT_MS = 15000;
 const PORT_RELEASE_POLL_MS = 200;
 
 const ServerHealthResponseSchema = z.object({
-  healthy: BoundaryValueSchema.optional(),
-  version: BoundaryValueSchema.optional(),
+  healthy: z.boolean(),
+  version: z.string().optional().catch(undefined),
 });
 const ProcessErrorSchema = z.object({ code: BoundaryValueSchema.optional() });
 
 export interface ServerDependencies {
-  fetch: (input: string, init?: { signal: AbortSignal }) => Promise<ServerResponse>;
+  fetch: (
+    input: string,
+    init?: { signal: AbortSignal; headers?: Record<string, string> },
+  ) => Promise<ServerResponse>;
   execa: (command: string, args?: string[], options?: ServerCommandOptions) => ServerCommandResult;
   existsSync: (path: string) => boolean;
   readFile: (path: string, encoding: "utf-8") => Promise<string>;
@@ -31,7 +36,7 @@ export interface ServerDependencies {
   kill: (pid: number, signal: NodeJS.Signals | 0) => boolean;
 }
 
-type ServerResponse = { ok: boolean; json: () => Promise<BoundaryValue> };
+type ServerResponse = { ok: boolean; status?: number; json: () => Promise<BoundaryValue> };
 type ServerCommandOptions = Partial<ChildEnvironment> & {
   timeout?: number;
   detached?: boolean;
@@ -48,6 +53,7 @@ const defaultDependencies: ServerDependencies = {
     const response = await fetch(input, init);
     return {
       ok: response.ok,
+      status: response.status,
       json: async () => BoundaryValueSchema.parse(await response.json()),
     };
   },
@@ -64,6 +70,7 @@ const defaultDependencies: ServerDependencies = {
 export type ServerHealth = {
   healthy: boolean;
   version?: string;
+  authenticationRequired?: boolean;
 };
 
 /**
@@ -72,30 +79,96 @@ export type ServerHealth = {
 export async function getServerHealth(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
+  signal?: AbortSignal,
 ): Promise<ServerHealth | null> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
-    const res = await dependencies.fetch(`http://127.0.0.1:${port}/global/health`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) {
-      return null;
+    const fetchHealth = (path: string, headers?: Record<string, string>) => {
+      const timeout = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const url = `http://127.0.0.1:${port}${path}`;
+      return headers === undefined
+        ? dependencies.fetch(url, { signal: requestSignal })
+        : dependencies.fetch(url, { signal: requestSignal, headers });
+    };
+    const res = await fetchHealth("/global/health");
+    if (res.ok) {
+      const parsedBody = ServerHealthResponseSchema.safeParse(await res.json().catch(() => null));
+      if (parsedBody.success) {
+        const health: ServerHealth = { healthy: parsedBody.data.healthy };
+        if (parsedBody.data.version !== undefined) health.version = parsedBody.data.version;
+        return health;
+      }
     }
 
-    const parsedBody = ServerHealthResponseSchema.safeParse(await res.json());
-    if (!parsedBody.success) return null;
-
-    const health: ServerHealth = { healthy: parsedBody.data.healthy === true };
-    const version = z.string().safeParse(parsedBody.data.version);
-    if (version.success) {
-      health.version = version.data;
+    // V2 serves the web app at the old health route. Its authenticated info endpoint
+    // identifies the actual server and avoids mistaking an HTML response for v1.
+    let v2 = await fetchHealth("/api/info");
+    const challenge =
+      !v2.ok && v2.status === 401
+        ? z
+            .object({ _tag: z.literal("UnauthorizedError"), message: z.string() })
+            .safeParse(await v2.json().catch(() => null))
+        : undefined;
+    const publicInfo = v2.ok
+      ? z
+          .object({ version: z.string().regex(/^2\./), pid: z.number().positive() })
+          .safeParse(await v2.json().catch(() => null))
+      : undefined;
+    if (!challenge?.success && !publicInfo?.success) return null;
+    // A JSON challenge is not proof of the listener's identity. Check the local
+    // process before sending any configured or generated password.
+    if (!(await isV2ServeListener(port, dependencies))) {
+      return { healthy: false, authenticationRequired: true };
     }
-    return health;
+    if (publicInfo?.success) return { healthy: true, version: publicInfo.data.version };
+    const headers = await v2Headers(port);
+    if (Object.keys(headers).length === 0) return { healthy: false, authenticationRequired: true };
+    v2 = await fetchHealth("/api/info", headers);
+    if (!v2.ok) {
+      // An authenticated v2 endpoint returns a JSON error, while a web fallback is HTML.
+      return v2.status === 401 || v2.status === 403
+        ? { healthy: false, authenticationRequired: true }
+        : null;
+    }
+    const info = z
+      .object({ version: z.string().regex(/^2\./), pid: z.number().positive() })
+      .safeParse(await v2.json().catch(() => null));
+    return info.success ? { healthy: true, version: info.data.version } : null;
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
+}
+
+async function isV2ServeListener(port: number, dependencies: ServerDependencies): Promise<boolean> {
+  const pids = await findListenerPids(port, dependencies);
+  for (const pid of pids) {
+    try {
+      const result =
+        process.platform === "win32"
+          ? await dependencies.execa(
+              "powershell",
+              [
+                "-NoProfile",
+                "-Command",
+                `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
+              ],
+              { timeout: 5000 },
+            )
+          : await dependencies.execa("ps", ["-p", String(pid), "-o", "command="], {
+              timeout: 5000,
+            });
+      // Require the executable and subcommand as adjacent arguments.
+      if (
+        /(?:^|\s|["'])[^\s"']*[/\\]opencode(?:\.exe)?["']?\s+serve(?:\s|$)|(?:^|\s)opencode(?:\.exe)?\s+serve(?:\s|$)/i.test(
+          result.stdout ?? "",
+        )
+      ) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
 }
 
 /**
@@ -112,7 +185,7 @@ export async function getInstalledOpencodeVersion(
     }
 
     const match = trimmed.match(/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/);
-    return match?.[1] ?? trimmed;
+    return match?.[1] ?? null;
   } catch {
     return null;
   }
@@ -124,8 +197,9 @@ export async function getInstalledOpencodeVersion(
 export async function isServerRunning(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const health = await getServerHealth(port, dependencies);
+  const health = await getServerHealth(port, dependencies, signal);
   return health?.healthy === true;
 }
 
@@ -137,10 +211,18 @@ export async function isServerRunning(
 export async function ensureServer(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
+  signal?: AbortSignal,
 ): Promise<string> {
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  const health = await getServerHealth(port, dependencies);
+  signal?.throwIfAborted();
+  const health = await getServerHealth(port, dependencies, signal);
+  signal?.throwIfAborted();
+  if (health?.authenticationRequired) {
+    throw new Error(
+      `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`,
+    );
+  }
   if (health?.healthy) {
     const cliVersion = await getInstalledOpencodeVersion(dependencies);
     if (health.version && cliVersion && health.version !== cliVersion) {
@@ -161,23 +243,27 @@ export async function ensureServer(
     );
   }
 
-  await spawnServer(port, dependencies);
+  signal?.throwIfAborted();
+  const spawned = await spawnServer(port, dependencies);
 
-  for (let i = 0; i < MAX_RETRIES; i++) {
-    await sleep(STARTUP_WAIT_MS / MAX_RETRIES);
-    if (await isServerRunning(port, dependencies)) {
-      return baseUrl;
+  try {
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      await sleep(STARTUP_WAIT_MS / MAX_RETRIES, signal);
+      if (await isServerRunning(port, dependencies, signal)) return baseUrl;
+      signal?.throwIfAborted();
     }
-  }
 
-  await sleep(STARTUP_WAIT_MS);
-  if (await isServerRunning(port, dependencies)) {
-    return baseUrl;
-  }
+    await sleep(STARTUP_WAIT_MS, signal);
+    if (await isServerRunning(port, dependencies, signal)) return baseUrl;
+    signal?.throwIfAborted();
 
-  throw new Error(
-    `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
-  );
+    throw new Error(
+      `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
+    );
+  } catch (error) {
+    if (spawned.v2) await cleanupFailedV2Start(spawned.pid, dependencies);
+    throw error;
+  }
 }
 
 async function checkOpencodeInstalled(dependencies: ServerDependencies): Promise<void> {
@@ -199,30 +285,56 @@ async function checkOpencodeInstalled(dependencies: ServerDependencies): Promise
 /**
  * Spawn opencode serve as a detached background process
  */
-async function spawnServer(port: number, dependencies: ServerDependencies): Promise<void> {
+async function spawnServer(
+  port: number,
+  dependencies: ServerDependencies,
+): Promise<{ pid?: number; v2: boolean }> {
   const dir = await dependencies.ensureDiffOwlDir();
   const pidFile = join(dir, "server.pid");
 
   await checkOpencodeInstalled(dependencies);
 
-  const subprocess = dependencies.execa("opencode", ["serve", "--port", String(port)], {
-    detached: true,
-    stdio: "ignore",
-    cleanup: false,
-    // The server outlives this review and serves later ones in other directories.
-    ...childEnvironment("none"),
-  });
-
-  // Detached startup failures are reported by ensureServer's health check.
-  // Attach this immediately so a fast child exit cannot become an unhandled
-  // rejection before hook-mode reviews can write failure status.
-  void subprocess.catch(() => {});
-
-  if (subprocess.pid) {
-    await dependencies.writeFile(pidFile, String(subprocess.pid), "utf-8");
+  const version = await getInstalledOpencodeVersion(dependencies);
+  if (!version)
+    throw new Error("Could not determine the installed OpenCode version. Use OpenCode 1 or 2.");
+  if (!/^[12]\./.test(version)) {
+    throw new Error(`Unsupported OpenCode version ${version}. Use OpenCode 1 or 2.`);
   }
+  const v2 = version.startsWith("2.");
+  const environment = v2 ? await createV2ServerEnvironment(port) : {};
+  let subprocess: ServerCommandResult | undefined;
+  try {
+    subprocess = dependencies.execa("opencode", ["serve", "--port", String(port)], {
+      detached: true,
+      stdio: "ignore",
+      cleanup: false,
+      // The server outlives this review and serves later ones in other directories.
+      ...childEnvironment("none", environment),
+    });
+    // Detached startup failures are reported by ensureServer's health check.
+    void subprocess.catch(() => {});
+    if (subprocess.pid) await dependencies.writeFile(pidFile, String(subprocess.pid), "utf-8");
+    subprocess.unref?.();
+    return subprocess.pid === undefined ? { v2 } : { pid: subprocess.pid, v2 };
+  } catch (error) {
+    if (v2) await cleanupFailedV2Start(subprocess?.pid, dependencies);
+    throw error;
+  }
+}
 
-  subprocess.unref?.();
+async function cleanupFailedV2Start(pid: number | undefined, dependencies: ServerDependencies) {
+  if (pid !== undefined && (await isOpencodeProcess(pid, dependencies))) {
+    try {
+      dependencies.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  const pidFile = join(dependencies.getDiffOwlDir(), "server.pid");
+  if (
+    pid !== undefined &&
+    (await dependencies.readFile(pidFile, "utf-8").catch(() => "")) === String(pid)
+  ) {
+    await dependencies.unlink(pidFile).catch(() => {});
+  }
 }
 
 /**
@@ -246,7 +358,7 @@ export async function stopServer(
   dependencies: ServerDependencies = defaultDependencies,
 ): Promise<boolean> {
   if (await stopManagedServer(dependencies)) {
-    await waitUntilPortFree(port, dependencies);
+    await waitUntilPortFree(port, dependencies, MANAGED_STOP_WAIT_MS);
     return true;
   }
 
@@ -266,7 +378,7 @@ export async function stopServer(
   }
 
   await cleanupPidFile(dependencies);
-  await waitUntilPortFree(port, dependencies);
+  await waitUntilPortFree(port, dependencies, MANAGED_STOP_WAIT_MS);
   return true;
 }
 
@@ -378,7 +490,7 @@ async function findListenerPids(port: number, dependencies: ServerDependencies):
   try {
     const { stdout } = await dependencies.execa(
       "lsof",
-      ["-tiTCP:" + String(port), "-sTCP:LISTEN"],
+      ["-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"],
       {
         timeout: 5000,
       },
@@ -433,8 +545,12 @@ function parsePids(stdout: string): number[] {
     .filter((value) => Number.isInteger(value) && value > 0);
 }
 
-async function waitUntilPortFree(port: number, dependencies: ServerDependencies): Promise<void> {
-  const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
+async function waitUntilPortFree(
+  port: number,
+  dependencies: ServerDependencies,
+  timeoutMs = PORT_RELEASE_WAIT_MS,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!(await isPortListening(port, dependencies))) {
       return;
@@ -444,7 +560,7 @@ async function waitUntilPortFree(port: number, dependencies: ServerDependencies)
 
   if (await isPortListening(port, dependencies)) {
     throw new Error(
-      `OpenCode server on port ${port} did not stop within ${PORT_RELEASE_WAIT_MS}ms. Retry: diffowl server stop && diffowl server start`,
+      `OpenCode server on port ${port} did not stop within ${timeoutMs}ms. Retry: diffowl server stop && diffowl server start`,
     );
   }
 }
@@ -495,8 +611,19 @@ async function isOpencodeProcess(pid: number, dependencies: ServerDependencies):
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
 
 function describeError<Failure>(error: Failure): string {

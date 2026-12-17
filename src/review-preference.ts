@@ -2,11 +2,12 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
+import { OpenCodeModelSchema } from "./config.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
 import {
+  backendNames,
   BackendModelSelectionSchema,
   formatReviewBackend,
-  OpenCodeModelSchema,
   parseBackendModel,
   ReviewBackendSchema,
   type BackendModelSelection,
@@ -15,12 +16,6 @@ import {
 import { parseReasoningVariant } from "./review/reasoning.js";
 
 const PREFERENCES_FILENAME = "preferences.yml";
-const MODEL_PREFERENCE_ORDER = {
-  opencode: 0,
-  codex: 1,
-  cursor: 2,
-  claude: 3,
-} satisfies Record<ReviewBackend, number>;
 const LegacyPreferenceFileSchema = z.object({ model: OpenCodeModelSchema }).strict();
 const CurrentPreferenceFileSchema = z
   .object({
@@ -197,7 +192,7 @@ async function writeReviewPreferences(preferences: CurrentReviewPreferences): Pr
 
 function canonicalizeModels(models: BackendModelSelection[]): BackendModelSelection[] {
   return [...models].sort(
-    (left, right) => MODEL_PREFERENCE_ORDER[left.backend] - MODEL_PREFERENCE_ORDER[right.backend],
+    (left, right) => backendNames.indexOf(left.backend) - backendNames.indexOf(right.backend),
   );
 }
 

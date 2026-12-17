@@ -1,9 +1,10 @@
 {
   "name": "diffowl",
   "version": "0.5.5",
-  "description": "Local AI code review CLI for OpenCode, Codex, Claude Code, and Cursor",
+  "description": "Local AI code review CLI for OpenCode, Codex, Claude Code, Cursor, and Antigravity",
   "keywords": [
     "ai",
+    "antigravity",
     "claude",
     "claude-code",
     "code-review",
@@ -57,6 +58,7 @@
   "dependencies": {
     "@cursor/sdk": "1.0.31",
     "@opencode-ai/sdk": "^1.15.11",
+    "@opencode/client": "2.5.1",
     "chalk": "^5.6.2",
     "commander": "^14.0.3",
     "execa": "^9.6.1",

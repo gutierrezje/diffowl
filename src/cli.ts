@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import {
   authorFamily,
+  canRouteReviewer,
   loadReviewers,
   parseReviewers,
   reviewersPath,
@@ -39,6 +40,8 @@ import {
   saveReviewBackendReasoning,
 } from "./review-preference.js";
 import {
+  backendNames,
+  reviewBackends,
   formatReviewBackend,
   parseBackendModel,
   parseReviewBackend,
@@ -46,11 +49,6 @@ import {
   type ReviewSelection,
 } from "./review/backend-selection.js";
 import { parseReasoningVariant } from "./review/reasoning.js";
-import {
-  formatMissingCodexModelWarning,
-  inspectCodexModelAvailability,
-} from "./codex/model-availability.js";
-import { getAvailableModels } from "./opencode/client.js";
 import { parseLatestOrdinalLocator } from "./output/locator.js";
 import { ReviewCancelledError } from "./review/errors.js";
 import type {
@@ -144,11 +142,7 @@ import { InvalidFindingTransitionError } from "./state/db.js";
 import type { SqliteDatabase } from "./state/sqlite.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
-import {
-  defaultReviewPipelineDeps,
-  getReviewFailureExecution,
-  runReviewPipeline,
-} from "./review/run.js";
+import { getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
 import { getSlowestReviewExecutionPhase } from "./review/execution-telemetry.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
@@ -309,7 +303,7 @@ program
   .option("--reasoning <variant>", "Backend-native reasoning variant")
   .option("--author <family>", "Identify the author for automatic reviewer selection")
   .option("--model <id>", "Review model override")
-  .option("--backend <backend>", "Review backend override: opencode, codex, cursor, or claude")
+  .option("--backend <backend>", `Review backend override: ${backendNames.join(", ")}`)
   .option("--verbose", "Include suppressed findings and extra review details")
   .option("--format <format>", "Output format: text or json", "text")
   .action(async (options: ReviewCommandOptions) => {
@@ -479,54 +473,51 @@ program
     });
 
     try {
-      // Preserve CLI executor validation before the pipeline's skip checks.
       const executor = createSelectedReviewExecutor(
-        createSingleReviewAssignment(selection, config.reasoning),
+        createSingleReviewAssignment(selection, effective.reasoning),
       );
-      const outcome = await runReviewPipeline(
-        {
-          target,
-          config,
-          depth,
-          verbose,
-          projectRoot,
-          diffOwlDir,
-          timings,
-          persistEmptyDiff: jsonMode,
-          initialDiagnostics: effective.warnings,
-          signal: cancelController.signal,
-          onProgress: (event) => {
-            if (spinner) {
-              spinner.text = formatReviewProgress(event);
-            }
-          },
-          onDiagnostics: (diagnostics) => {
-            if (!spinner) {
-              return;
-            }
-            spinner.warn("Local review context built with warnings.");
-            for (const diagnostic of diagnostics) {
-              console.log(chalk.yellow(`  - ${diagnostic}`));
-            }
-            console.log();
-            spinner.start(`Connecting to ${formatReviewBackend(selection.backend)}...`);
-          },
-          onStatus: (message) => {
-            if (spinner) {
-              spinner.text = message;
-            }
-          },
-          onWarning: (message) => {
-            reviewWarnings.push(message);
-            if (spinner) {
-              const status = spinner.text;
-              spinner.warn(message);
-              spinner.start(status);
-            }
-          },
+      const outcome = await runReviewPipeline({
+        executor,
+        target,
+        config,
+        depth,
+        verbose,
+        projectRoot,
+        diffOwlDir,
+        timings,
+        persistEmptyDiff: jsonMode,
+        initialDiagnostics: effective.warnings,
+        signal: cancelController.signal,
+        onProgress: (event) => {
+          if (spinner) {
+            spinner.text = formatReviewProgress(event);
+          }
         },
-        { ...defaultReviewPipelineDeps, createExecutor: () => executor },
-      );
+        onDiagnostics: (diagnostics) => {
+          if (!spinner) {
+            return;
+          }
+          spinner.warn("Local review context built with warnings.");
+          for (const diagnostic of diagnostics) {
+            console.log(chalk.yellow(`  - ${diagnostic}`));
+          }
+          console.log();
+          spinner.start(`Connecting to ${formatReviewBackend(selection.backend)}...`);
+        },
+        onStatus: (message) => {
+          if (spinner) {
+            spinner.text = message;
+          }
+        },
+        onWarning: (message) => {
+          reviewWarnings.push(message);
+          if (spinner) {
+            const status = spinner.text;
+            spinner.warn(message);
+            spinner.start(status);
+          }
+        },
+      });
       if (interruptForceExit !== undefined) clearTimeout(interruptForceExit);
 
       if (outcome.kind === "empty-diff") {
@@ -944,7 +935,7 @@ function printAgentPathResult(result: AgentPathResult): void {
 program
   .command("reviewers")
   .description("Set or preview automatic reviewer selection for this repository")
-  .argument("[entries...]", "Ordered backend:model choices, e.g. codex:gpt-6.2-astra claude:opus")
+  .argument("[entries...]", "Ordered backend:model choices, e.g. codex:luna claude:haiku")
   .option("--author <family>", "Preview selection for an author family or model")
   .option("--reset", "Disable automatic selection and keep saved manual preferences")
   .option("--format <format>", "Output format: text or json", "text")
@@ -960,8 +951,10 @@ program
             ? parseReviewers(entries)
             : await loadReviewers();
         const author = authorFamily(process.env, options.author);
-        const override = process.env["DIFFOWL_MODEL"]?.trim();
-        const route = override ? undefined : selectReviewer(reviewers, author);
+        const override = process.env["DIFFOWL_MODEL"]?.trim() || undefined;
+        const route = canRouteReviewer(undefined, override)
+          ? selectReviewer(reviewers, author)
+          : undefined;
         if (options.reset || entries.length) await saveReviewers(reviewers);
         if (format === "json") {
           console.log(
@@ -976,7 +969,7 @@ program
         }
         if (!reviewers.length) {
           console.log(
-            "Automatic selection is off. Set it with diffowl reviewers codex:gpt-6.2-astra claude:opus",
+            "Automatic selection is off. Set it with diffowl reviewers codex:luna claude:haiku",
           );
           return;
         }
@@ -1000,7 +993,7 @@ program
 program
   .command("backend")
   .description("View or change the local review backend")
-  .argument("[backend]", "Review backend: opencode, codex, cursor, or claude")
+  .argument("[backend]", `Review backend: ${backendNames.join(", ")}`)
   .option("--reset", "Use the backward-compatible OpenCode default")
   .action(async (backendValue: string | undefined, options: { reset?: boolean }) => {
     if (backendValue && options.reset) {
@@ -1023,7 +1016,7 @@ program
         backend = parseReviewBackend(backendValue);
       } catch {
         console.error(chalk.red(`Invalid backend: ${backendValue}`));
-        console.error(chalk.dim("Expected one of: opencode, codex, cursor, claude"));
+        console.error(chalk.dim(`Expected one of: ${backendNames.join(", ")}`));
         process.exit(1);
       }
       let path: string;
@@ -1044,11 +1037,10 @@ program
     console.log(`${chalk.bold("Current backend:")} ${formatReviewBackend(backend)}`);
     console.log(`Preference source: ${source}`);
     console.log(`Model: ${model ?? "not selected"}`);
-    for (const runtimeBackend of ["opencode", "codex", "cursor", "claude"] as const) {
-      const runtime = runtimes[runtimeBackend];
+    for (const { backend: runtimeBackend, version } of runtimes) {
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${
-          runtime.available ? `available (${runtime.version})` : "not installed"
+          version !== null ? `available (${version})` : "not installed"
         }`,
       );
     }
@@ -1264,6 +1256,7 @@ async function selectModelInteractively(
   const spinner = ora("Querying available models from OpenCode...").start();
   let models: string[] = [];
   try {
+    const { getAvailableModels } = await import("./opencode/client.js");
     models = await getAvailableModels(port, { autoStart: config.server.auto_start });
     spinner.stop();
   } catch (err) {
@@ -1334,15 +1327,10 @@ async function selectModelInteractively(
 async function selectNativeModelInteractively(options: {
   allowKeepCurrent: boolean;
   currentModel?: string;
-  backend: "codex" | "cursor" | "claude";
+  backend: Exclude<ReviewBackend, "opencode">;
 }): Promise<void> {
   const label = formatReviewBackend(options.backend);
-  const example =
-    options.backend === "cursor"
-      ? "composer-2.5"
-      : options.backend === "claude"
-        ? "sonnet"
-        : "gpt-5.4";
+  const example = reviewBackends[options.backend].example;
   if (!canSelectModelInteractively(process.stdin.isTTY, process.stdout.isTTY)) {
     console.error(
       chalk.red(
@@ -1380,9 +1368,16 @@ async function selectNativeModelInteractively(options: {
 }
 
 async function warnCodexModelAvailability(model: string): Promise<void> {
+  const {
+    formatAmbiguousCodexModelWarning,
+    formatMissingCodexModelWarning,
+    inspectCodexModelAvailability,
+  } = await import("./codex/model-availability.js");
   const availability = await inspectCodexModelAvailability(model);
   if (availability === "not-advertised") {
     console.warn(chalk.yellow(`⚠ ${formatMissingCodexModelWarning(model)}`));
+  } else if (availability === "ambiguous") {
+    console.warn(chalk.yellow("⚠ " + formatAmbiguousCodexModelWarning(model)));
   } else if (availability === "not-chatgpt") {
     console.warn(
       chalk.yellow(

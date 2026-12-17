@@ -3,7 +3,7 @@
 **Generated:** 2026-07-09
 **Commit:** 449f08c
 
-Local AI code review CLI. Orchestrates a headless OpenCode server and delegates repo analysis to a local agent.
+Local AI code review CLI. Choose a reviewer offline, then run the review through the selected backend.
 
 ## Agent skills
 
@@ -49,6 +49,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Change review prompt / agent behavior             | `src/review/prompt.ts`                                  |
 | Tweak diff parser                                 | `src/git/diff.ts`                                       |
 | Change report format                              | `src/review/formatter.ts`                               |
+| Reviewer routing and backend registration         | `src/reviewers.ts`, `src/review/backend-selection.ts`   |
 | Review pipeline engine                            | `src/review/run.ts`                                     |
 | Add context source (AST, refs)                    | `src/review/context.ts`, `src/review/ast/`              |
 | Adjust server lifecycle                           | `src/opencode/server.ts`                                |
@@ -140,8 +141,10 @@ reported gaps. An isolated commit or staged review is not a branch checkpoint.
 ## Notes
 
 - After changing `src/**`, rebuild before running `node dist/cli.js`; the global binary and the dogfood hook do not pick up branch changes.
-- Unit tests are heavily mocked and will miss simple ReferenceErrors. Always run `pnpm run lint` before committing.
-- /tdd skill always for any moderate to large change
+- Run `pnpm run lint` before committing. Exercise changed CLI paths with the rebuilt binary in a disposable repository.
+- Choose verification by risk. Prefer integration and end-to-end checks for user journeys and property tests for rules across many inputs. Keep unit tests when they catch distinct failures.
+- Reproduce bugs before fixing them when practical. Use `/tdd` on request or when a cheap failing check helps. Check that important tests catch a broken implementation.
+- For consequential races or state machines, consider a small TLA+ model. State its bounds and assumptions, then replay critical event orders against the implementation. See the [review publication check](verification/README.md).
 
 ## Cursor Cloud specific instructions
 

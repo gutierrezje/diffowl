@@ -1,41 +1,70 @@
 import type { DiffOwlConfig } from "../config.js";
+import { parseBackendModel } from "../review/backend-selection.js";
+import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import type { ReviewAssignment } from "../review/provenance.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import { releaseDirectory, runReview } from "./client.js";
+import { releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
 import { ensureServer, isServerRunning } from "./server.js";
 
 interface OpenCodeExecutorDependencies {
   ensureServer: typeof ensureServer;
   isServerRunning: typeof isServerRunning;
-  runReview: typeof runReview;
-  releaseDirectory: typeof releaseDirectory;
+  runReview: typeof runOpenCodeReview;
+  releaseDirectory: typeof releaseOpenCodeDirectory;
 }
 
 const defaultDependencies: OpenCodeExecutorDependencies = {
   ensureServer,
   isServerRunning,
-  runReview,
-  releaseDirectory,
+  runReview: runOpenCodeReview,
+  releaseDirectory: releaseOpenCodeDirectory,
 };
 
 export function createOpenCodeReviewExecutor(
+  assignment: ReviewAssignment,
   dependencies: OpenCodeExecutorDependencies = defaultDependencies,
 ): ReviewExecutor {
+  if (assignment.selection.backend !== "opencode") {
+    throw new Error("OpenCode executor requires an OpenCode assignment.");
+  }
+  const model = parseBackendModel("opencode", assignment.selection.requestedModel);
   return {
     execute: async (options) => {
+      const timeout = AbortSignal.timeout(options.review.config.timeout * 1000);
+      const signal = options.review.signal
+        ? AbortSignal.any([options.review.signal, timeout])
+        : timeout;
       const serverStart = performance.now();
+      let reviewStarted = false;
       options.onStatus?.("Connecting to OpenCode...");
-      await prepareReviewServer(options.review.config, dependencies);
-      const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
-
-      const reviewStart = performance.now();
-      options.onStatus?.("Reviewing changes...");
       try {
-        const result = await dependencies.runReview(options.review);
+        signal.throwIfAborted();
+        await prepareReviewServer(options.review.config, dependencies, signal);
+        signal.throwIfAborted();
+        const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
+        const reviewStart = performance.now();
+        options.onStatus?.("Reviewing changes...");
+        reviewStarted = true;
+        const { effectiveModel, ...review } = await dependencies.runReview(
+          { ...options.review, signal },
+          model,
+          assignment.reasoning,
+        );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 
-        return { review: result, timings: [serverTiming, reviewTiming] };
+        const result: Awaited<ReturnType<ReviewExecutor["execute"]>> = {
+          review,
+          timings: [serverTiming, reviewTiming],
+        };
+        if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
+        return result;
+      } catch (error) {
+        if (options.review.signal?.aborted)
+          throw new ReviewCancelledError("Review cancelled by user.");
+        if (timeout.aborted) throw new ReviewTimeoutError("OpenCode review timed out.");
+        throw error;
       } finally {
-        if (options.review.disposableDirectory) {
+        if (reviewStarted && options.review.disposableDirectory) {
           // Every other review shares the project directory. A review checkout is a new directory
           // each time, so the long-running server would otherwise keep one instance per review.
           try {
@@ -58,13 +87,14 @@ export function createOpenCodeReviewExecutor(
 async function prepareReviewServer(
   config: DiffOwlConfig,
   dependencies: Pick<OpenCodeExecutorDependencies, "ensureServer" | "isServerRunning">,
+  signal: AbortSignal,
 ): Promise<void> {
   if (config.server.auto_start) {
-    await dependencies.ensureServer(config.server.port);
+    await dependencies.ensureServer(config.server.port, undefined, signal);
     return;
   }
 
-  if (await dependencies.isServerRunning(config.server.port)) {
+  if (await dependencies.isServerRunning(config.server.port, undefined, signal)) {
     return;
   }
 

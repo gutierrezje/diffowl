@@ -1,13 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
+import { createSingleReviewAssignment } from "../review/provenance.js";
 import type { ReviewOptions, ReviewResult } from "../review/types.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
 
-const config: EffectiveReviewConfig = {
-  model: "provider/model",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 300,
@@ -42,6 +41,15 @@ function result(overrides: Partial<ReviewResult> = {}): ReviewResult {
   };
 }
 
+const assignment = createSingleReviewAssignment(
+  {
+    backend: "opencode",
+    requestedModel: "provider/model",
+    source: { backend: "command", model: "command" },
+  },
+  { kind: "backend-default" },
+);
+
 const releaseDirectory = async () => {};
 
 describe("createOpenCodeReviewExecutor", () => {
@@ -52,7 +60,7 @@ describe("createOpenCodeReviewExecutor", () => {
       result({ sessionId: options.directory }),
     );
     const onStatus = vi.fn();
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
       runReview,
@@ -63,9 +71,13 @@ describe("createOpenCodeReviewExecutor", () => {
 
     expect(onStatus).toHaveBeenNthCalledWith(1, "Connecting to OpenCode...");
     expect(onStatus).toHaveBeenNthCalledWith(2, "Reviewing changes...");
-    expect(isServerRunning).toHaveBeenCalledWith(4096);
+    expect(isServerRunning).toHaveBeenCalledWith(4096, undefined, expect.any(AbortSignal));
     expect(ensureServer).not.toHaveBeenCalled();
-    expect(runReview).toHaveBeenCalledWith(reviewOptions());
+    expect(runReview).toHaveBeenCalledWith(
+      { ...reviewOptions(), signal: expect.any(AbortSignal) },
+      "provider/model",
+      { kind: "backend-default" },
+    );
     expect(execution.review.report.timings).toEqual([{ phase: "model", label: "Model", ms: 7 }]);
     expect(execution.timings).toEqual([
       expect.objectContaining({
@@ -85,7 +97,7 @@ describe("createOpenCodeReviewExecutor", () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
     const isServerRunning = vi.fn(async () => false);
     const runReview = vi.fn(async () => result());
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
       runReview,
@@ -99,14 +111,14 @@ describe("createOpenCodeReviewExecutor", () => {
     expect(runReview).not.toHaveBeenCalled();
   });
 
-  it("starts OpenCode before forwarding an aborted review signal", async () => {
+  it("does not start OpenCode for an already cancelled review", async () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
     const isServerRunning = vi.fn(async () => false);
     const runReview = vi.fn(async (options: ReviewOptions) => {
       expect(options.signal?.aborted).toBe(true);
       throw new Error("Review cancelled by user.");
     });
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
       runReview,
@@ -123,13 +135,14 @@ describe("createOpenCodeReviewExecutor", () => {
         }),
       }),
     ).rejects.toThrow("Review cancelled by user.");
-    expect(ensureServer).toHaveBeenCalledWith(4096);
+    expect(ensureServer).not.toHaveBeenCalled();
+    expect(runReview).not.toHaveBeenCalled();
     expect(isServerRunning).not.toHaveBeenCalled();
   });
 
   it("releases the server's state for a review checkout once the review ends", async () => {
     const steps: string[] = [];
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer: async () => "http://127.0.0.1:4096",
       isServerRunning: async () => true,
       runReview: async () => {
@@ -150,7 +163,7 @@ describe("createOpenCodeReviewExecutor", () => {
 
   it("releases a review checkout when the review fails and reports the review's failure", async () => {
     const released: string[] = [];
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer: async () => "http://127.0.0.1:4096",
       isServerRunning: async () => true,
       runReview: async () => {
@@ -172,7 +185,7 @@ describe("createOpenCodeReviewExecutor", () => {
 
   it("keeps the review result and warns when a review checkout cannot be released", async () => {
     const warnings: string[] = [];
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer: async () => "http://127.0.0.1:4096",
       isServerRunning: async () => true,
       runReview: async () => result({ sessionId: "kept" }),
@@ -192,7 +205,7 @@ describe("createOpenCodeReviewExecutor", () => {
 
   it("leaves the server's state for the live checkout in place", async () => {
     const released: string[] = [];
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer: async () => "http://127.0.0.1:4096",
       isServerRunning: async () => true,
       runReview: async () => result(),
@@ -213,7 +226,7 @@ describe("createOpenCodeReviewExecutor", () => {
       expect(options.config.timeout).toBe(300);
       throw new Error("Review timed out after 300 seconds");
     });
-    const executor = createOpenCodeReviewExecutor({
+    const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
       runReview,

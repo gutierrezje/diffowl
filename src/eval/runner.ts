@@ -2,7 +2,6 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { createOpenCodeReviewExecutor } from "../opencode/executor.js";
 import { loadConfigFromRoot, type DiffOwlConfig } from "../config.js";
 import { loadReviewSnapshot } from "../review/context.js";
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "../review/filters.js";
@@ -20,10 +19,10 @@ import type {
   ReviewOptions,
   ReviewTiming,
 } from "../review/types.js";
-import { assignReviewExecutor } from "../review/executor.js";
+import { createSelectedReviewExecutor } from "../review/executor.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
 import { BACKEND_DEFAULT_REASONING, selectReasoningVariant } from "../review/reasoning.js";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { AssignedReviewExecutor } from "../review/types.js";
 import type { ReviewUsage } from "../review/usage.js";
 import { BASELINE_AGENT_PROMPT, buildBaselinePrompt, renderBaselineDiff } from "./baseline.js";
 import type { EvalCase } from "./case-types.js";
@@ -51,12 +50,9 @@ import type {
 } from "./runner-types.js";
 
 export interface EvalRunnerDependencies {
-  executor: ReviewExecutor;
+  executor?: ReviewExecutor;
 }
 
-const defaultDependencies: EvalRunnerDependencies = {
-  executor: createOpenCodeReviewExecutor(),
-};
 const DEFAULT_EVAL_MODEL = "opencode/big-pickle";
 
 function resolveEvalRunMode(options: EvalRunnerOptions): EvalRunMode {
@@ -67,7 +63,7 @@ function resolveEvalRunMode(options: EvalRunnerOptions): EvalRunMode {
 export async function runEvalCase(
   evalCase: EvalCase,
   options: EvalRunnerOptions = {},
-  dependencies: EvalRunnerDependencies = defaultDependencies,
+  dependencies: EvalRunnerDependencies = {},
 ): Promise<EvalCaseRunResult> {
   const mode = resolveEvalRunMode(options);
   const trials = options.trials ?? 1;
@@ -89,7 +85,7 @@ export async function runEvalCase(
 export async function runEvalCaseBoth(
   evalCase: EvalCase,
   options: Omit<EvalRunnerOptions, "mode"> = {},
-  dependencies: EvalRunnerDependencies = defaultDependencies,
+  dependencies: EvalRunnerDependencies = {},
 ): Promise<EvalDualCaseRunResult> {
   const diffowl = await runEvalCase(evalCase, { ...options, mode: "diffowl" }, dependencies);
   const baseline = await runEvalCase(evalCase, { ...options, mode: "baseline" }, dependencies);
@@ -99,7 +95,7 @@ export async function runEvalCaseBoth(
 export async function runEvalCaseTrial(
   evalCase: EvalCase,
   options: EvalRunnerOptions = {},
-  dependencies: EvalRunnerDependencies = defaultDependencies,
+  dependencies: EvalRunnerDependencies = {},
   trial = 0,
 ): Promise<EvalTrialResult> {
   const mode = resolveEvalRunMode(options);
@@ -231,14 +227,18 @@ export function buildDiffowlGetFindingsForStep(
   dependencies: EvalRunnerDependencies,
 ): (ctx: EvalIdentityStepContext) => Promise<EvalIdentityStepReview> {
   return async (ctx) => {
-    const config = resolveEvalRunnerConfig(await loadConfigFromRoot(ctx.workDir), options);
+    const { config, executor } = resolveEvalRunnerConfig(
+      await loadConfigFromRoot(ctx.workDir),
+      options,
+      dependencies,
+    );
     const review = await runDiffowlReview({
       workDir: ctx.workDir,
       diffOwlDir: ctx.diffOwlDir,
       target: ctx.target,
       config,
       options,
-      dependencies,
+      executor,
     });
 
     const stepResult: EvalIdentityStepReview = {
@@ -264,17 +264,21 @@ async function runReviewForMaterializedCase(
   trial: number,
   startedAt: number,
 ): Promise<EvalTrialResult> {
-  const config = resolveEvalRunnerConfig(await loadConfigFromRoot(materialized.workDir), options);
+  const { config, executor } = resolveEvalRunnerConfig(
+    await loadConfigFromRoot(materialized.workDir),
+    options,
+    dependencies,
+  );
   const review =
     mode === "baseline"
-      ? await runBaselineReview(materialized, config, options, dependencies)
+      ? await runBaselineReview(materialized, config, options, executor)
       : await runDiffowlReview({
           workDir: materialized.workDir,
           diffOwlDir: join(materialized.workDir, ".diffowl"),
           target: materialized.target,
           config,
           options,
-          dependencies,
+          executor,
         });
 
   const result: EvalTrialResult = {
@@ -312,17 +316,18 @@ async function runDiffowlReview(params: {
   workDir: string;
   diffOwlDir: string;
   target: ReviewTarget;
-  config: EffectiveReviewConfig;
+  config: DiffOwlConfig;
   options: EvalRunnerOptions;
-  dependencies: EvalRunnerDependencies;
+  executor: AssignedReviewExecutor;
 }): Promise<EvalReviewOutcome> {
-  const { workDir, diffOwlDir, target, config, options, dependencies } = params;
+  const { workDir, diffOwlDir, target, config, options, executor } = params;
   // Snapshot of the findings that entered the persist path — post-filter but
   // pre-dedup. Sampled here because it is the last point where two findings
   // that share a fingerprint still exist as two distinct findings; the scorer
   // needs them to tell a genuine collapse apart from a detection miss.
   let preDedupFindings: ReviewFinding[] = [];
   const pipelineInput: ReviewPipelineInput = {
+    executor,
     target,
     config,
     depth: config.context.depth,
@@ -337,7 +342,7 @@ async function runDiffowlReview(params: {
   }
   const outcome = await runReviewPipeline(
     pipelineInput,
-    buildEvalPipelineDeps(dependencies, (findings) => {
+    buildEvalPipelineDeps((findings) => {
       preDedupFindings = [...findings];
     }),
   );
@@ -367,9 +372,9 @@ async function runDiffowlReview(params: {
  */
 async function runBaselineReview(
   materialized: MaterializedEvalCase,
-  config: EffectiveReviewConfig,
+  config: DiffOwlConfig,
   options: EvalRunnerOptions,
-  dependencies: EvalRunnerDependencies,
+  executor: AssignedReviewExecutor,
 ): Promise<EvalReviewOutcome> {
   const depth = config.context.depth;
   const snapshot = await loadReviewSnapshot(materialized.workDir, materialized.target);
@@ -390,7 +395,7 @@ async function runBaselineReview(
   if (options.signal) {
     reviewOptions.signal = options.signal;
   }
-  const execution = await dependencies.executor.execute({ review: reviewOptions });
+  const execution = await executor.execute({ review: reviewOptions });
   const reviewResult = execution.review;
 
   const filtered = applyActionableFindingFilters(
@@ -415,23 +420,10 @@ async function runBaselineReview(
 
 /** Trials grade findings, not reports: no markdown is rendered and no report file is written. */
 function buildEvalPipelineDeps(
-  dependencies: EvalRunnerDependencies,
   onPersistInput: (findings: ReviewFinding[]) => void,
 ): ReviewPipelineDeps {
   return {
     ...defaultReviewPipelineDeps,
-    createExecutor: (config) =>
-      assignReviewExecutor(
-        createSingleReviewAssignment(
-          {
-            backend: "opencode",
-            requestedModel: config.model,
-            source: { backend: "legacy", model: "legacy" },
-          },
-          config.reasoning,
-        ),
-        dependencies.executor,
-      ),
     persistCanonicalReview: async (diffOwlDir, input) => {
       onPersistInput(input.findings);
       return defaultReviewPipelineDeps.persistCanonicalReview(diffOwlDir, input);
@@ -445,21 +437,34 @@ function buildEvalPipelineDeps(
 export function resolveEvalRunnerConfig(
   base: DiffOwlConfig,
   options: EvalRunnerOptions,
-): EffectiveReviewConfig {
-  const model = resolveEvalModel(options.model) || DEFAULT_EVAL_MODEL;
-  return {
-    ...base,
-    model,
-    min_confidence: options.minConfidence ?? base.min_confidence,
-    focus: options.focus ?? base.focus,
-    context: {
-      ...base.context,
-      depth: options.depth ?? base.context.depth,
+  dependencies: EvalRunnerDependencies = {},
+) {
+  const assignment = createSingleReviewAssignment(
+    {
+      backend: "opencode",
+      requestedModel: resolveEvalModel(options.model) ?? DEFAULT_EVAL_MODEL,
+      source: {
+        backend: "command",
+        model: options.model?.trim()
+          ? "command"
+          : process.env["DIFFOWL_EVAL_MODEL"]?.trim()
+            ? "environment"
+            : "legacy",
+      },
     },
-    reasoning:
-      options.reasoning === undefined
-        ? BACKEND_DEFAULT_REASONING
-        : selectReasoningVariant(options.reasoning),
+    options.reasoning === undefined
+      ? BACKEND_DEFAULT_REASONING
+      : selectReasoningVariant(options.reasoning),
+  );
+  const executor = createSelectedReviewExecutor(assignment, dependencies.executor);
+  return {
+    executor,
+    config: {
+      ...base,
+      min_confidence: options.minConfidence ?? base.min_confidence,
+      focus: options.focus ?? base.focus,
+      context: { ...base.context, depth: options.depth ?? base.context.depth },
+    },
   };
 }
 

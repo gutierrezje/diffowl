@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import { writeFile } from "node:fs/promises";
+import { execa } from "execa";
+
+const args = process.argv.slice(2);
+const mode = process.env.MOCK_AGY_MODE;
+if (args.includes("--version")) {
+  console.log("1.5.32");
+} else if (args.includes("login")) {
+  if (mode === "signed-out") process.exitCode = 1;
+} else if (args.includes("models")) {
+  if (mode === "catalog-failed") process.exitCode = 1;
+  else if (mode === "catalog-malformed") console.log("not a model catalog");
+  else
+    console.log(
+      [
+        "gemini-3-neon-high\tGemini 3 Neon (High)",
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-low\tGemini 4 Neon (Low)",
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+      ].join("\n"),
+    );
+} else {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  const prompt = JSON.parse(input);
+  const evidence = process.env.MOCK_AGY_EVIDENCE;
+  if (evidence) {
+    await writeFile(
+      evidence,
+      JSON.stringify({
+        args,
+        prompt,
+        cwd: process.cwd(),
+        pid: process.pid,
+        leakedEnvironment: [
+          "GEMINI_API_KEY",
+          "GOOGLE_API_KEY",
+          "ANTIGRAVITY_API_KEY",
+          "AGY_ENDPOINT",
+        ].filter((key) => process.env[key] !== undefined),
+      }),
+    );
+  }
+  if (mode === "mutation" && evidence) await writeFile(evidence, "changed\n");
+  if (mode === "descendant") {
+    const child = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      cleanup: false,
+      reject: false,
+      stdio: "ignore",
+    });
+    void child.catch(() => undefined);
+    child.unref();
+    if (evidence) await writeFile(evidence, String(child.pid));
+  }
+  const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const conversation = "agy-fixture-conversation";
+  const model = args[args.indexOf("--model") + 1];
+  if (mode === "error-before-init") {
+    emit({ event: "result", result: { conversation_id: "", status: "ERROR" } });
+    process.exitCode = 1;
+  } else {
+    emit({
+      event: "init",
+      conversation_id: conversation,
+      init: {
+        cwd: mode === "wrong-workspace" ? "/different" : process.cwd(),
+        model: mode === "wrong-model" ? "other-model" : model,
+        tools: ["view_file", "run_command", "write_to_file", "finish"],
+        permission_mode: mode === "unsafe-permissions" ? "auto" : "strict",
+      },
+    });
+    if (mode === "hang") await new Promise(() => setInterval(() => {}, 1_000));
+    emit({
+      event: "step_update",
+      step_update: { conversation_id: conversation, step_type: "user_input" },
+    });
+    emit({
+      event: "step_update",
+      step_update: { conversation_id: conversation, step_type: "checkpoint" },
+    });
+    if (mode === "tool")
+      emit({
+        event: "step_update",
+        step_update: { conversation_id: conversation, step_type: "tool" },
+      });
+    if (mode === "bad-json") process.stdout.write("not json\n");
+    const repairing = prompt.message.content.includes("Previous review document:");
+    const structured_output =
+      mode === "invalid" || (mode === "retry" && !repairing)
+        ? { summary: "Incomplete" }
+        : { summary: repairing ? "Repaired review" : "Synthetic review", findings: [] };
+    if (mode !== "missing-result") {
+      emit({
+        event: "result",
+        result: {
+          conversation_id: mode === "wrong-conversation" ? "other" : conversation,
+          status: mode === "failed-result" ? "ERROR" : "SUCCESS",
+          structured_output,
+          usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 1, cache_read_tokens: 0 },
+        },
+      });
+    }
+    if (mode === "after-result")
+      emit({
+        event: "step_update",
+        step_update: { conversation_id: conversation, step_type: "finish" },
+      });
+    if (mode === "nonzero") process.exitCode = 7;
+  }
+}

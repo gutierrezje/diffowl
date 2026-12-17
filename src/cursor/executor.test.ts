@@ -5,17 +5,15 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { describe, expect, it, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { createCursorReviewExecutor } from "./executor.js";
 
 const workerFixture = fileURLToPath(new URL("./fixtures/mock-worker.mjs", import.meta.url));
 
-const config: EffectiveReviewConfig = {
-  model: "composer-2.5",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 30,
@@ -118,14 +116,17 @@ describe("createCursorReviewExecutor", () => {
   });
 
   it("fails clearly when a saved reasoning override cannot be represented by the SDK", async () => {
-    const executor = createCursorReviewExecutor({ model: "composer-2.5" });
+    const executor = createCursorReviewExecutor({
+      model: "composer-2.5",
+      reasoningVariant: "high",
+    });
 
     await expect(
       executor.execute({
         review: {
           target: { kind: "staged" },
           directory: process.cwd(),
-          config: { ...config, reasoning: { kind: "variant", value: "high" } },
+          config,
           depth: "default",
         },
       }),

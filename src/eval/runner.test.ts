@@ -63,13 +63,19 @@ describe("resolveEvalRunnerConfig", () => {
         reasoning: "low",
         focus: ["security"],
       }),
-    ).toEqual({
-      ...baseConfig,
-      model: "override/model",
-      min_confidence: "high",
-      focus: ["security"],
-      context: { depth: "shallow" },
-      reasoning: { kind: "variant", value: "low" },
+    ).toMatchObject({
+      config: {
+        ...baseConfig,
+        min_confidence: "high",
+        focus: ["security"],
+        context: { depth: "shallow" },
+      },
+      executor: {
+        assignment: {
+          selection: { backend: "opencode", requestedModel: "override/model" },
+          reasoning: { kind: "variant", value: "low" },
+        },
+      },
     });
   });
 
@@ -84,10 +90,8 @@ describe("resolveEvalRunnerConfig", () => {
       reasoning: "low",
     });
 
-    expect(resolved).toMatchObject({
-      context: { depth: "shallow", max_files: 25 },
-      reasoning: { kind: "variant", value: "low" },
-    });
+    expect(resolved.config.context).toEqual({ depth: "shallow", max_files: 25 });
+    expect(resolved.executor.assignment.reasoning).toEqual({ kind: "variant", value: "low" });
   });
 
   it("reads DIFFOWL_EVAL_MODEL when no explicit model is provided", () => {
@@ -95,7 +99,9 @@ describe("resolveEvalRunnerConfig", () => {
     process.env["DIFFOWL_EVAL_MODEL"] = "env/model";
     try {
       expect(resolveEvalModel()).toBe("env/model");
-      expect(resolveEvalRunnerConfig(baseConfig, {}).model).toBe("env/model");
+      expect(
+        resolveEvalRunnerConfig(baseConfig, {}).executor.assignment.selection.requestedModel,
+      ).toBe("env/model");
     } finally {
       if (previous === undefined) {
         delete process.env["DIFFOWL_EVAL_MODEL"];

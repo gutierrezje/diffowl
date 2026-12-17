@@ -20,14 +20,12 @@ import {
 } from "./provenance.js";
 import { BACKEND_DEFAULT_REASONING } from "./reasoning.js";
 import { defaultReviewPipelineDeps, runReviewSkipChecks, type ReviewPipelineDeps } from "./run.js";
-import type { EffectiveReviewConfig } from "./runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
 import type { AssignedReviewExecutor, ReviewFinding } from "./types.js";
 
-export const config: EffectiveReviewConfig = {
-  model: "provider/model",
+export const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 300,
@@ -172,7 +170,6 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
       }),
     ),
     computeDiffHash: vi.fn(() => "hash"),
-    createExecutor: vi.fn(() => deps.executor),
     executor,
     journal,
     enrichReviewFindingsWithDurableMetadata: vi.fn((findings) => findings),
@@ -198,9 +195,13 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
   return deps;
 }
 
-export function skipInput(overrides: Partial<Parameters<typeof runReviewSkipChecks>[0]> = {}) {
+export function skipInput(
+  executor: AssignedReviewExecutor,
+  overrides: Partial<Parameters<typeof runReviewSkipChecks>[0]> = {},
+) {
   return {
     target: { kind: "staged" } as const,
+    executor,
     config,
     depth: "default" as const,
     verbose: false,

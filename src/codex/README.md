@@ -1,8 +1,7 @@
 # Codex App Server adapter
 
 This module owns DiffOwl's production Codex App Server implementation. Users
-select it with `diffowl backend codex`. OpenCode remains the default for existing
-installations and preferences.
+can select a Codex reviewer with `diffowl reviewers codex:luna claude:haiku`.
 
 ## Execution contract
 
@@ -34,6 +33,19 @@ repository snapshot.
 The child environment uses an allowlist. API-key, token, secret, password,
 credential, and SSH-agent variables do not cross the process boundary. The
 adapter accepts ChatGPT authentication only.
+
+## Model selection
+
+Bare lowercase names such as `luna`, `sol`, and `astra` follow the selected
+model line. At execution, the adapter checks every visible catalog page and
+selects the newest stable `gpt-<version>-<line>` model. A catalog entry with
+the exact name takes precedence as a native alias. Missing or equally recent
+matches stop the review and explain how to choose an explicit ID.
+
+An explicit ID such as `gpt-6-luna` stays pinned. Reasoning checks and save-time
+availability checks include hidden models for exact IDs. The review journal
+retains the requested name and records the effective model only when Codex
+reports it.
 
 ## Compatibility
 

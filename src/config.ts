@@ -3,8 +3,13 @@ import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
-import { OpenCodeModelSchema } from "./review/backend-selection.js";
 import { ReasoningVariantSchema, type ReasoningVariant } from "./review/reasoning.js";
+
+export const OpenCodeModelSchema = z
+  .string()
+  .trim()
+  .min(1, "OpenCode model must not be empty")
+  .regex(/^[^/\s]+\/\S+$/, "OpenCode model must use provider/model format");
 
 export const ReviewConfidenceSchema = z.enum(["low", "medium", "high"]);
 export const ReviewContextDepthSchema = z.enum(["shallow", "default"]);

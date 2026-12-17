@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ReviewCancelledError } from "../review/errors.js";
 import type { ReviewCoverageEvidence } from "../review/coverage.js";
 import { retainFailedExecutions, type ExecutionRetention } from "./execution-retention.js";
 import type {
@@ -51,6 +52,7 @@ export interface PersistCanonicalReviewInput extends PersistReviewOutputInput {
     | { kind: "persisted-execution"; executionId: ReviewExecutionId }
     | {
         kind: "running-execution";
+        signal?: AbortSignal;
         executionId: ReviewExecutionId;
         execution: CompletedReviewExecutionProvenance;
         telemetry: ReviewExecutionTelemetry;
@@ -268,6 +270,14 @@ async function persistReviewOutput(
   const state = await openStateDatabaseForWrite(diffOwlDir);
 
   try {
+    // Opening SQLite yields. Once this synchronous transaction starts, publication wins.
+    if (
+      input.kind === "canonical" &&
+      input.source.kind === "running-execution" &&
+      input.source.signal?.aborted
+    ) {
+      throw new ReviewCancelledError("Review cancelled by user.");
+    }
     return runInTransaction(state.db, () => {
       insertReviewOperation(state.db, input.operation);
       let execution: ReviewExecutionRecord | null;

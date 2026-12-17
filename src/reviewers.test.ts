@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { authorFamily, selectReviewer } from "./reviewers.js";
+import { authorFamily, parseReviewers, selectReviewer } from "./reviewers.js";
 
 it("prefers the explicit author over the environment, then looks for an unambiguous session", () => {
   const env = { CODEX_THREAD_ID: "thread", DIFFOWL_AUTHOR: "opus" };
@@ -12,7 +12,18 @@ it("prefers the explicit author over the environment, then looks for an unambigu
 });
 
 it("preserves author families when a worker reads back the normalized marker", () => {
-  for (const id of ["astra", "opus", "gemini-3", "kimi-k2", "deepseek-v4"]) {
+  for (const id of [
+    "astra",
+    "sol",
+    "luna",
+    "fable",
+    "opus",
+    "gemini-3",
+    "kimi-k2",
+    "deepseek-v4",
+    "composer-2.5",
+    "grok-4.7",
+  ]) {
     const author = authorFamily({}, id);
     expect(author).not.toBe("unknown");
     expect(authorFamily({ DIFFOWL_AUTHOR: author })).toBe(author);
@@ -34,4 +45,37 @@ it("prefers a known different model family across providers and keeps the config
   expect(selectReviewer([same], "openai")?.reason).toBe("same-family");
   expect(selectReviewer([custom], "openai")?.reason).toBe("family-unknown");
   expect(selectReviewer([], "anthropic")).toBeUndefined();
+});
+
+it("chooses the first known independent family in every ordered pair", () => {
+  const models = [
+    ["codex:luna", "openai"],
+    ["codex:sol", "openai"],
+    ["codex:gpt-6.2-astra", "openai"],
+    ["codex:futureline", "openai"],
+    ["claude:fable", "anthropic"],
+    ["claude:haiku", "anthropic"],
+    ["opencode:openrouter/anthropic/claude-opus-5", "anthropic"],
+    ["opencode:google/custom", "google"],
+    ["cursor:other", "unknown"],
+    ["antigravity:gemini-4-neon-high", "google"],
+    ["antigravity:claude-opus-5-5-high", "anthropic"],
+  ] as const;
+  for (const author of ["openai", "anthropic", "google"]) {
+    for (const a of models) {
+      for (const b of models) {
+        const candidates = parseReviewers([a[0], b[0]]);
+        const firstEligible = [a, b].findIndex(
+          ([, family]) => family !== "unknown" && family !== author,
+        );
+        const route = selectReviewer(candidates, author);
+        expect(route?.candidate, `${author}: ${a[0]} ${b[0]}`).toEqual(
+          candidates[Math.max(0, firstEligible)],
+        );
+        expect(route?.reason).toBe(
+          firstEligible >= 0 ? "cross-family" : a[1] === author ? "same-family" : "family-unknown",
+        );
+      }
+    }
+  }
 });

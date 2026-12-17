@@ -49,6 +49,8 @@ export const AssistantInfoSchema = z.object({
   role: z.literal("assistant"),
   sessionID: z.string(),
   id: z.string(),
+  providerID: z.string().optional(),
+  modelID: z.string().optional(),
   error: BoundaryValueSchema.optional(),
   cost: BoundaryValueSchema.optional(),
   tokens: BoundaryValueSchema.optional(),

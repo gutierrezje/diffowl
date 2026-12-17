@@ -19,8 +19,8 @@ import { execa } from "execa";
 import { z } from "zod";
 import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
-import { assignReviewExecutor } from "./review/executor.js";
-import { defaultReviewPipelineDeps, runReviewPipeline } from "./review/run.js";
+import { createSelectedReviewExecutor } from "./review/executor.js";
+import { runReviewPipeline } from "./review/run.js";
 import type { ReviewFinding } from "./review/types.js";
 import * as processLease from "./state/process-lease.js";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
@@ -49,7 +49,7 @@ const ReviewTargetDocumentSchema = z.object({
 });
 const CliReviewSchema = z.object({
   model: z.string(),
-  backend: z.enum(["opencode", "codex", "cursor", "claude"]),
+  backend: z.enum(["opencode", "codex", "cursor", "claude", "antigravity"]),
   requested_model: z.string(),
   effective_model: z.string().nullable(),
   preference_source: z.json(),
@@ -111,6 +111,8 @@ describe("first-run setup CLI", () => {
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
     { backend: "claude", model: "sonnet" },
+    { backend: "antigravity", model: "gemini-4-neon-high" },
+    { backend: "codex", model: "luna" },
   ])(
     "honors explicit $backend selection without prompting or starting OpenCode",
     async ({ backend, model }) => {
@@ -559,21 +561,28 @@ describe("diffowl CLI", () => {
       await commitAll(repo, "initial");
       await writeFile(join(repo, "src/app.ts"), "export const value = 2;\n");
       await commitAll(repo, "change");
-      await execa(process.execPath, [cliPath, "reviewers", "codex:gpt-6.2-astra", "claude:opus"], {
+      await execa(process.execPath, [cliPath, "reviewers", "codex:luna", "claude:fable"], {
         cwd: repo,
       });
       const env = {
         DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
         DIFFOWL_CLAUDE_EXECUTABLE: await createMockClaudeExecutable(),
-        MOCK_APP_SERVER_MODE: "spike-marker",
-        MOCK_APP_SERVER_MODEL: "gpt-6.2-astra",
+        MOCK_APP_SERVER_MODE: "catalog-review",
+        MOCK_APP_SERVER_MODEL: "gpt-6-luna",
+        MOCK_APP_SERVER_CATALOG: JSON.stringify([
+          [
+            { id: "gpt-7-sol", model: "gpt-7-sol", hidden: false },
+            { id: "gpt-6-luna", model: "gpt-6-luna", hidden: false },
+            { id: "gpt-6.1-luna", model: "gpt-6.1-luna", hidden: true },
+          ],
+        ]),
         AI_AGENT: "",
         DIFFOWL_AUTHOR: "",
         DIFFOWL_MODEL: "",
       };
       for (const [thread, claude, backend, model] of [
-        ["test", "", "claude", "opus"],
-        ["", "1", "codex", "gpt-6.2-astra"],
+        ["test", "", "claude", "fable"],
+        ["", "1", "codex", "luna"],
       ] as const) {
         const result = await execa(
           process.execPath,
@@ -583,10 +592,156 @@ describe("diffowl CLI", () => {
         expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
           backend,
           requested_model: model,
+          ...(backend === "codex" && { effective_model: "gpt-6-luna" }),
         });
       }
     },
     15000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the queued author on retry and never sends a failed alias to the next provider",
+    async () => {
+      const repo = await createRepo("diffowl-queued-alias-", { localModel: false });
+      const dir = join(repo, ".diffowl");
+      await stageCodeChange(repo);
+      await commitAll(repo, "initial");
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+        DIFFOWL_CLAUDE_EXECUTABLE: await createMockClaudeExecutable(),
+        MOCK_APP_SERVER_MODE: "catalog-review",
+        MOCK_APP_SERVER_MODEL: "gpt-6-luna",
+        MOCK_CLAUDE_EVIDENCE: join(dir, "unexpected-claude.json"),
+        DIFFOWL_AUTHOR: "openai",
+        DIFFOWL_MODEL: "worker-override",
+      };
+      const run = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
+        execa(process.execPath, [cliPath, ...args], { cwd: repo, env: { ...env, ...extra } });
+      await run(["reviewers", "claude:haiku", "codex:luna"], { DIFFOWL_MODEL: "" });
+      // Hold the worker lock so both attempts can be driven from another session.
+      const lock = join(dir, "hook-review.lock");
+      await writeFile(lock, String(process.pid));
+      await run(["hook-run"], { DIFFOWL_AUTHOR: "haiku", DIFFOWL_MODEL: "" });
+      await unlink(lock);
+      await run(["hook-worker"], { MOCK_APP_SERVER_CATALOG: "[[]]" });
+      expect(existsSync(env.MOCK_CLAUDE_EVIDENCE)).toBe(false);
+      await run(["hook-worker"], {
+        MOCK_APP_SERVER_CATALOG: JSON.stringify([
+          [{ id: "gpt-6-luna", model: "gpt-6-luna", hidden: false }],
+        ]),
+      });
+      const state = await openStateDatabase(dir);
+      try {
+        expect(
+          state.db
+            .prepare(
+              "SELECT backend, requested_model, effective_model, terminal_outcome FROM review_executions ORDER BY created_at",
+            )
+            .all(),
+        ).toEqual([
+          {
+            backend: "codex",
+            requested_model: "luna",
+            effective_model: null,
+            terminal_outcome: "failed",
+          },
+          {
+            backend: "codex",
+            requested_model: "luna",
+            effective_model: "gpt-6-luna",
+            terminal_outcome: "completed",
+          },
+        ]);
+      } finally {
+        closeStateDatabase(state);
+      }
+      expect(await readdir(join(dir, "pending-reviews"))).toEqual([]);
+      expect(existsSync(env.MOCK_CLAUDE_EVIDENCE)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "previews and runs a shallow Antigravity alias through the CLI and the hook queue",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-");
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
+      tempDirs.push(home);
+      const dir = join(repo, ".diffowl");
+      const evidence = join(home, "review.json");
+      const env = {
+        HOME: home,
+        USERPROFILE: home,
+        DIFFOWL_MODEL: "",
+        DIFFOWL_AUTHOR: "openai",
+        DIFFOWL_ANTIGRAVITY_EXECUTABLE: join(projectRoot, "src/antigravity/fixtures/mock-agy.mjs"),
+        DIFFOWL_CODEX_EXECUTABLE: join(home, "must-not-run"),
+        MOCK_AGY_EVIDENCE: evidence,
+      };
+      const run = (...args: string[]) =>
+        execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
+      await writeFile(join(repo, ".diffowl.yml"), "context:\n  depth: shallow\n");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+      await stageCodeChange(repo);
+      await commitAll(repo, "initial");
+      await run("backend", "antigravity");
+      await run("model", "gemini-neon-high");
+      await run("reasoning", "high");
+      const preferences = await readFile(join(dir, "preferences.yml"), "utf8");
+      const preview = await run(
+        "reviewers",
+        "codex:luna",
+        "antigravity:gemini-neon-high",
+        "--format",
+        "json",
+      );
+      expect(JSON.parse(preview.stdout).route).toMatchObject({
+        candidate: { backend: "antigravity", model: "gemini-neon-high" },
+        reason: "cross-family",
+      });
+      expect(
+        JSON.parse((await run("reviewers", "--author", "gemini", "--format", "json")).stdout).route
+          .candidate.backend,
+      ).toBe("codex");
+      expect(existsSync(evidence)).toBe(false);
+      const result = await run("review", "--format", "json");
+      expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
+        backend: "antigravity",
+        requested_model: "gemini-neon-high",
+        effective_model: null,
+        session_id: "agy-fixture-conversation",
+      });
+      expect(JSON.parse(await readFile(evidence, "utf8")).args).toContain("gemini-4-neon-high");
+      const lock = join(dir, "hook-review.lock");
+      await writeFile(lock, String(process.pid));
+      await run("hook-run");
+      await unlink(lock);
+      await execa(process.execPath, [cliPath, "hook-worker"], {
+        cwd: repo,
+        env: { ...env, DIFFOWL_AUTHOR: "gemini" },
+      });
+      const db = await openStateDatabase(dir);
+      try {
+        const rows = db.db
+          .prepare(
+            "SELECT backend, requested_model, reasoning_effort, terminal_outcome FROM review_executions",
+          )
+          .all();
+        expect(rows).toEqual(
+          Array(2).fill({
+            backend: "antigravity",
+            requested_model: "gemini-neon-high",
+            reasoning_effort: "high",
+            terminal_outcome: "completed",
+          }),
+        );
+      } finally {
+        closeStateDatabase(db);
+      }
+      await run("reviewers", "--reset");
+      expect(await readFile(join(dir, "preferences.yml"), "utf8")).toBe(preferences);
+    },
+    30_000,
   );
 
   it("reports an environment-provided Cursor SDK key without displaying it", async () => {
@@ -2072,8 +2227,6 @@ describe("numbered report findings", () => {
     }));
     const config = {
       ...(await loadConfigFromRoot(repo)),
-      model: "test",
-      reasoning: { kind: "backend-default" as const },
     };
     const assignment = createSingleReviewAssignment(
       {
@@ -2081,7 +2234,7 @@ describe("numbered report findings", () => {
         requestedModel: "test",
         source: { backend: "command", model: "command" },
       },
-      config.reasoning,
+      { kind: "backend-default" },
     );
     const review = async (cwd: string) => {
       const previous = process.cwd();
@@ -2093,28 +2246,22 @@ describe("numbered report findings", () => {
         close() {},
       });
       try {
-        const result = await runReviewPipeline(
-          {
-            target: { kind: "last-commit" },
-            config,
-            projectRoot: process.cwd(),
-            diffOwlDir: join(repo, ".diffowl"),
-            depth: "default",
-            verbose: false,
-            timings: [],
-            persistEmptyDiff: false,
-          },
-          {
-            ...defaultReviewPipelineDeps,
-            createExecutor: () =>
-              assignReviewExecutor(assignment, {
-                execute: async () => ({
-                  review: { report: { summary: "Reviewed", findings }, sessionId: "numbered" },
-                  timings: [],
-                }),
-              }),
-          },
-        );
+        const result = await runReviewPipeline({
+          target: { kind: "last-commit" },
+          config,
+          projectRoot: process.cwd(),
+          diffOwlDir: join(repo, ".diffowl"),
+          depth: "default",
+          verbose: false,
+          timings: [],
+          persistEmptyDiff: false,
+          executor: createSelectedReviewExecutor(assignment, {
+            execute: async () => ({
+              review: { report: { summary: "Reviewed", findings }, sessionId: "numbered" },
+              timings: [],
+            }),
+          }),
+        });
         if (result.kind !== "completed") throw new Error("Expected a published report");
         return readFile(result.reportPath, "utf8");
       } finally {

@@ -317,7 +317,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   const deadline = performance.now() + input.timeoutMs;
   const directory = await withDeadline(realpath(input.directory), deadline, "repository-directory");
-  const executionInput = { ...input, directory } satisfies CodexReviewInput;
   const prompts = resolveReviewPrompts({ ...input, documentMode: "native-json" });
   const developerInstructions = prompts.system;
   const peerEnv = buildCodexEnvironment(input.env);
@@ -481,23 +480,22 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     const email = accountValue["email"];
     if (email !== null && !isText(email)) throw protocolError("account/read.account.email");
 
-    // The catalog is queried only to validate a requested effort; a missing model then
-    // warns for free. Reviews without an effort leave model rejection to the provider.
-    let validatedReasoningVariant = input.reasoningVariant;
-    if (input.reasoningVariant !== undefined) {
-      const capabilityInput: ResolveCodexModelInput = {
-        model: input.model,
-        variant: input.reasoningVariant,
-        deadline,
-        events,
-        requestModelList: (params, requestDeadline, signal) =>
-          requestWithin(peer, "model/list", params, requestDeadline, "model/list", signal),
-      };
-      if (input.signal !== undefined) capabilityInput.signal = input.signal;
-      const capabilities = await resolveCodexModelCapabilities(capabilityInput);
-      validatedReasoningVariant = capabilities.variant;
-      if (capabilities.warning !== undefined) addRuntimeDiagnostic(capabilities.warning);
-    }
+    const capabilityInput: ResolveCodexModelInput = {
+      model: input.model,
+      deadline,
+      events,
+      requestModelList: (params, requestDeadline, signal) =>
+        requestWithin(peer, "model/list", params, requestDeadline, "model/list", signal),
+    };
+    if (input.reasoningVariant !== undefined) capabilityInput.variant = input.reasoningVariant;
+    if (input.signal !== undefined) capabilityInput.signal = input.signal;
+    const capabilities = await resolveCodexModelCapabilities(capabilityInput);
+    if (capabilities.warning !== undefined) addRuntimeDiagnostic(capabilities.warning);
+    const executionInput = {
+      ...input,
+      directory,
+      model: capabilities.model,
+    } satisfies CodexReviewInput;
 
     events.push("sent:thread/start");
     const thread = asRecord(
@@ -507,7 +505,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
           "thread/start",
           {
             cwd: directory,
-            model: input.model,
+            model: capabilities.model,
             approvalPolicy: "never",
             sandbox: "read-only",
             ephemeral: true,
@@ -590,15 +588,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       try {
         input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turnNumber });
         turnId = await timed("turn-start", () =>
-          startTurn(
-            peer,
-            executionInput,
-            threadId,
-            prompt,
-            deadline,
-            events,
-            validatedReasoningVariant,
-          ),
+          startTurn(peer, executionInput, threadId, prompt, deadline, events, capabilities.variant),
         );
       } catch (error) {
         await checkRepositoryAfterTurn(ensureThrownValue(error));
@@ -1413,7 +1403,8 @@ function isActiveCancellation(cause: unknown): cause is ActiveCancellation {
 }
 
 function attachErrorCause(cause: unknown, details: { readonly diagnostic: unknown }): void {
-  if (cause instanceof Error)
+  // A later repository check can time out during teardown. Preserve the original failure.
+  if (cause instanceof Error && cause.cause === undefined)
     Object.defineProperty(cause, "cause", { value: details.diagnostic, configurable: true });
 }
 

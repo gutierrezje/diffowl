@@ -1,6 +1,8 @@
 import { createOpencodeClient } from "@opencode-ai/sdk";
-import { ensureServer, isServerRunning } from "./server.js";
+import { ensureServer, getServerHealth } from "./server.js";
 import { parseProviderPayload, type ProviderPayload } from "./provider-payload.js";
+import { createV2Client } from "./v2-server.js";
+import { listReadyV2Models } from "./v2-models.js";
 
 /**
  * Get all available models from the OpenCode server.
@@ -9,12 +11,23 @@ export async function getAvailableModels(
   port: number,
   options: { autoStart?: boolean } = {},
 ): Promise<string[]> {
-  if (!(await isServerRunning(port))) {
+  let health = await getServerHealth(port);
+  if (!health?.healthy) {
     if (options.autoStart === false) {
       throw new Error(`OpenCode server is not running on port ${port}.`);
     }
 
     await ensureServer(port);
+    health = await getServerHealth(port);
+  }
+
+  if (!health?.healthy) throw new Error("Could not verify the OpenCode server.");
+  if (health.version?.startsWith("2.")) {
+    const catalog = await listReadyV2Models(await createV2Client(port, health));
+    return catalog
+      .filter((model) => model.enabled && model.status === "active")
+      .map((model) => `${model.provider}/${model.id}`)
+      .sort();
   }
 
   const client = createOpencodeClient({

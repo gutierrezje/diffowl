@@ -45,6 +45,12 @@ function fakeServeChild(
 }
 
 describe("getServerHealth", () => {
+  beforeEach(() => {
+    mocks.fetch.mockReset();
+    mocks.execa.mockReset();
+    mocks.kill.mockReset();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     Reflect.deleteProperty(globalThis, "fetch");
@@ -61,6 +67,70 @@ describe("getServerHealth", () => {
       healthy: true,
       version: "1.17.7",
     });
+  });
+
+  it("never sends a configured password to an unrecognized listener", async () => {
+    vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+    try {
+      mocks.fetch.mockImplementation(async (url) =>
+        url.endsWith("/global/health")
+          ? { ok: true, json: async () => null }
+          : {
+              ok: false,
+              status: 401,
+              json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+            },
+      );
+      mocks.execa.mockImplementation(async (command) => ({
+        stdout: command === "lsof" ? "12345" : "node unrelated-opencode-server.js",
+      }));
+
+      await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+        healthy: false,
+        authenticationRequired: true,
+      });
+      expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+        "Could not verify or authenticate",
+      );
+      expect(mocks.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("authenticates only after identifying an OpenCode serve listener", async () => {
+    vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+    try {
+      mocks.fetch.mockImplementation(async (url, init) => {
+        if (url.endsWith("/global/health")) return { ok: true, json: async () => null };
+        if (!init?.headers) {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+          };
+        }
+        return { ok: true, json: async () => ({ version: "2.5.1", pid: 12345 }) };
+      });
+      mocks.execa.mockImplementation(async (command) => ({
+        stdout: command === "lsof" ? "12345" : "/usr/local/bin/opencode serve --port 4096",
+      }));
+
+      await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+        healthy: true,
+        version: "2.5.1",
+      });
+      expect(mocks.fetch.mock.calls[1]?.[1]?.headers).toBeUndefined();
+      expect(mocks.fetch.mock.calls[1]?.[1]?.signal).not.toBe(
+        mocks.fetch.mock.calls[2]?.[1]?.signal,
+      );
+      expect(mocks.fetch.mock.calls[2]?.[1]?.headers).toEqual({
+        authorization: `Basic ${Buffer.from("opencode:test-only-password").toString("base64")}`,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -95,6 +165,8 @@ describe("ensureServer", () => {
     mocks.writeFile.mockResolvedValue(undefined);
     mocks.existsSync.mockReturnValue(false);
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
+      if (command === "opencode" && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
       // checkOpencodeInstalled: Unix `which`, Windows `where`
       if (command === "which" || command === "where") {
         return Promise.resolve({ stdout: "/usr/local/bin/opencode" });
@@ -142,6 +214,8 @@ describe("ensureServer", () => {
     let lsofCalls = 0;
     let netstatCalls = 0;
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
+      if (command === "opencode" && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
       if (command === "lsof") {
         lsofCalls += 1;
         return Promise.resolve({ stdout: lsofCalls === 1 ? "11111\n" : "" });
@@ -228,6 +302,22 @@ describe("ensureServer", () => {
     );
   });
 
+  it("does not start an unverified OpenCode version", async () => {
+    mocks.fetch.mockRejectedValue(new Error("not running"));
+    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.execa.mockImplementation(async (command) => ({
+      stdout: command === "which" || command === "where" ? "/usr/local/bin/opencode" : "unknown",
+    }));
+    await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+      "Could not determine the installed OpenCode version",
+    );
+    expect(mocks.execa).not.toHaveBeenCalledWith(
+      "opencode",
+      ["serve", "--port", "4096"],
+      expect.anything(),
+    );
+  });
+
   it("fails clearly when an unhealthy opencode listener cannot be stopped", async () => {
     mocks.fetch.mockRejectedValue(new Error("connection reset"));
     vi.stubGlobal("fetch", mocks.fetch);
@@ -289,6 +379,8 @@ describe("ensureServer", () => {
     let lsofCalls = 0;
     let netstatCalls = 0;
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
+      if (command === "opencode" && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
       // findListenerPids: Unix lsof, Windows netstat — listener gone on recheck
       if (command === "lsof") {
         lsofCalls += 1;

@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { execa } from "execa";
 import type { ReviewProgressEvent } from "../review/types.js";
 import type { ReviewExecutionTelemetryEvent } from "../review/execution-telemetry.js";
 import { ReviewCancelledError } from "../review/errors.js";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
+import { readCodexRequestLog } from "./test-support.js";
 import {
   CodexRepositoryMutatedError,
   CodexReviewCancelledError,
@@ -20,11 +21,9 @@ import {
 const fixture = fileURLToPath(new URL("./fixtures/mock-app-server.mjs", import.meta.url));
 const systemPrompt = "system instructions";
 const userPrompt = "user prompt";
-const config: EffectiveReviewConfig = {
-  model: "ignored/provider-model",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 30,
@@ -218,6 +217,167 @@ describe("executeCodexReview", () => {
 
     expect(outcome.reviewResult.report).toEqual({ summary: "schema summary", findings: [] });
     expect(outcome.evidence.events).not.toContain("sent:model/list");
+  });
+
+  it.each([
+    { mode: "catalog-review", variant: undefined, attempts: 1 },
+    { mode: "catalog-review-retry", variant: "thinking", attempts: 2 },
+  ])(
+    "resolves a floating line once for $mode and keeps the request in the evidence",
+    async ({ mode, variant, attempts }) => {
+      const root = await mkdtemp(join(tmpdir(), "codex-alias-review-"));
+      const directory = await realpath(root);
+      const log = join(tmpdir(), `${basename(directory)}-requests.jsonl`);
+      try {
+        await execa("git", ["init", "-q"], { cwd: directory });
+        const input = makeInput(mode, true, directory);
+        const reviewInput: Parameters<typeof executeCodexReview>[0] = {
+          ...input,
+          model: "luna",
+          env: {
+            ...input.env,
+            MOCK_APP_SERVER_MODEL: "gpt-6-luna",
+            MOCK_APP_SERVER_REASONING_VARIANT: variant,
+            MOCK_APP_SERVER_REQUEST_LOG: log,
+            MOCK_APP_SERVER_CATALOG: JSON.stringify([
+              [
+                {
+                  id: "gpt-6-luna",
+                  model: "gpt-6-luna",
+                  hidden: false,
+                  supportedReasoningEfforts: [{ reasoningEffort: "thinking" }],
+                },
+                {
+                  id: "gpt-6.1-luna",
+                  model: "gpt-6.1-luna",
+                  hidden: true,
+                  supportedReasoningEfforts: [],
+                },
+              ],
+              [
+                {
+                  id: "gpt-9-sol",
+                  model: "gpt-9-sol",
+                  hidden: false,
+                  supportedReasoningEfforts: [],
+                },
+              ],
+            ]),
+          },
+          timeoutMs: 10_000,
+        };
+        if (variant !== undefined) reviewInput.reasoningVariant = variant;
+        const outcome = await executeCodexReview(reviewInput);
+        expect(outcome.evidence).toMatchObject({
+          requestedModel: "luna",
+          effectiveModel: "gpt-6-luna",
+          attempts,
+        });
+        const requests = await readCodexRequestLog(log);
+        expect(
+          requests.filter(({ method }) => method === "model/list").map(({ params }) => params),
+        ).toEqual([
+          { includeHidden: false, limit: 100 },
+          { includeHidden: false, limit: 100, cursor: "page-1" },
+        ]);
+        expect(
+          requests.filter(({ method }) => method === "thread/start").map(({ params }) => params),
+        ).toEqual([{ model: "gpt-6-luna" }]);
+        const expectedTurn =
+          variant === undefined
+            ? { model: "gpt-6-luna" }
+            : { model: "gpt-6-luna", effort: variant };
+        expect(
+          requests.filter(({ method }) => method === "turn/start").map(({ params }) => params),
+        ).toEqual(Array.from({ length: attempts }, () => expectedTurn));
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        await rm(log, { force: true });
+      }
+    },
+  );
+
+  it("keeps an explicit hidden model pinned when checking reasoning", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-pinned-review-"));
+    try {
+      await execa("git", ["init", "-q"], { cwd: directory });
+      const input = makeInput("catalog-review", true, directory);
+      const outcome = await executeCodexReview({
+        ...input,
+        model: "gpt-6.1-luna",
+        reasoningVariant: "thinking",
+        env: {
+          ...input.env,
+          MOCK_APP_SERVER_MODEL: "gpt-6.1-luna",
+          MOCK_APP_SERVER_REASONING_VARIANT: "thinking",
+          MOCK_APP_SERVER_CATALOG: JSON.stringify([
+            [
+              {
+                id: "gpt-6-luna",
+                model: "gpt-6-luna",
+                hidden: false,
+                supportedReasoningEfforts: [],
+              },
+              {
+                id: "gpt-6.1-luna",
+                model: "gpt-6.1-luna",
+                hidden: true,
+                supportedReasoningEfforts: [{ reasoningEffort: "thinking" }],
+              },
+            ],
+          ]),
+        },
+        timeoutMs: 10_000,
+      });
+      expect(outcome.evidence).toMatchObject({
+        requestedModel: "gpt-6.1-luna",
+        effectiveModel: "gpt-6.1-luna",
+      });
+      expect(outcome.evidence.events).toContain("received:model/list");
+      expect(outcome.reviewResult.report.diagnostics).toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { rows: [{ id: "gpt-8-sol", model: "gpt-8-sol", hidden: false }], message: "cannot resolve" },
+    {
+      rows: [
+        { id: "gpt-6-luna", model: "gpt-6-luna", hidden: false },
+        { id: "gpt-6.0-luna", model: "gpt-6.0-luna", hidden: false },
+      ],
+      message: "ambiguous matches",
+    },
+  ])("stops before starting a thread when a line is $message", async ({ rows, message }) => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-unresolved-review-"));
+    const log = join(tmpdir(), `${basename(directory)}-requests.jsonl`);
+    try {
+      await execa("git", ["init", "-q"], { cwd: directory });
+      const input = makeInput("catalog-review", true, directory);
+      await expect(
+        executeCodexReview({
+          ...input,
+          model: "luna",
+          env: {
+            ...input.env,
+            MOCK_APP_SERVER_CATALOG: JSON.stringify([rows]),
+            MOCK_APP_SERVER_REQUEST_LOG: log,
+          },
+          timeoutMs: 10_000,
+        }),
+      ).rejects.toThrow(message);
+      const requests = await readCodexRequestLog(log);
+      expect(requests.map(({ method }) => method)).toEqual([
+        "initialize",
+        "initialized",
+        "account/read",
+        "model/list",
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(log, { force: true });
+    }
   });
 
   it("validates and forwards a supported opaque reasoning effort", async () => {
@@ -682,7 +842,8 @@ describe("executeCodexReview", () => {
       const directory = await mkdtemp(join(tmpdir(), "codex-review-close-rejection-"));
       const pidFile = join(directory, "descendant.pid");
       const controller = new AbortController();
-      const input = makeInput("cancel-active-close-rejects");
+      const repo = await temporaryRepository();
+      const input = makeInput("cancel-active-close-rejects", true, repo);
       try {
         const error = await executeCodexReview({
           ...input,
@@ -710,6 +871,7 @@ describe("executeCodexReview", () => {
             // The descendant may already have exited.
           }
         }
+        await rm(repo, { recursive: true, force: true });
         await rm(directory, { recursive: true, force: true });
       }
     },

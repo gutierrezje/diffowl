@@ -1,0 +1,344 @@
+import type { OpenCodeClient, SessionMessageInfo, V2Event } from "@opencode/client";
+import { realpath } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { resolveReviewDocument } from "../review/document.js";
+import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import { resolveReviewPrompts } from "../review/prompt.js";
+import {
+  formatReasoningVariantGuidance,
+  reasoningVariant,
+  type ReasoningSelection,
+} from "../review/reasoning.js";
+import type { ReviewOptions, ReviewUsage } from "../review/types.js";
+import { aggregateReviewUsage } from "../review/usage.js";
+import type { OpenCodeReviewResult } from "./client.js";
+import { splitOpenCodeModel } from "./model-catalog.js";
+import { loadV2Catalog, resolveV2Model } from "./v2-models.js";
+import { waitForV2Value } from "./v2-readiness.js";
+import { createV2Client, reviewAgent, reviewAgentSystem, reviewPermissions } from "./v2-server.js";
+import type { ServerHealth } from "./server.js";
+
+const EVENT_TYPES = [
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.text.delta",
+  "session.tool.called",
+  "permission.asked",
+  "form.created",
+] as const;
+
+export async function runV2Review(
+  options: ReviewOptions,
+  requestedModel: string,
+  reasoning: ReasoningSelection,
+  health: ServerHealth,
+): Promise<OpenCodeReviewResult> {
+  const { directory, config, onProgress } = options;
+  const timeout = AbortSignal.timeout(config.timeout * 1000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const client = await createV2Client(config.server.port, health);
+  let sessionId: string | undefined;
+  let promptMayBeRunning = false;
+  let stream: AsyncIterator<unknown> | undefined;
+  const eventsController = new AbortController();
+  let effectiveModel: string | undefined;
+  const usage: ReviewUsage[] = [];
+  try {
+    signal.throwIfAborted();
+    const { system, user } = resolveReviewPrompts(options);
+    const agentId = reviewAgent(system);
+    // A newly opened location may not have loaded its configured agents yet.
+    const agent = await waitForV2Value(async () => {
+      const agents = await client.agent.list({ location: { directory } }, { signal });
+      return agents.data.find((entry) => entry.id === agentId);
+    }, signal);
+    // Check the effective definition before sending any review content.
+    if (
+      !agent ||
+      agent.mode !== "primary" ||
+      agent.system !== reviewAgentSystem(agentId) ||
+      !hasReadOnlyAgentPermissions(agent.permissions)
+    ) {
+      throw new Error(
+        "OpenCode 2 is missing the DiffOwl review agent or its read-only policy. Restart the server with `diffowl server stop && diffowl server start`.",
+      );
+    }
+    const variant = reasoningVariant(reasoning);
+    const { model, metadata } = await resolveV2Model(
+      requestedModel,
+      variant !== undefined,
+      (requestSignal) => loadV2Catalog(client, directory, requestSignal),
+      signal,
+    );
+    const { providerID, modelID } = splitOpenCodeModel(model);
+    const diagnostics: string[] = [];
+    const supported =
+      variant === undefined || !metadata?.variants || metadata.variants.includes(variant);
+    if (!supported && variant !== undefined) {
+      diagnostics.push(
+        `Reasoning variant "${variant}" was requested, but ${model} does not advertise that variant; continuing with provider default. ${formatReasoningVariantGuidance(metadata!.variants!)}`,
+      );
+    }
+
+    const permissions = reviewPermissions(options.depth);
+    const sessionModel =
+      variant !== undefined && supported
+        ? { id: modelID, providerID, variant }
+        : { id: modelID, providerID };
+    const session = await client.session.create(
+      {
+        location: { directory },
+        title: "DiffOwl review",
+        agent: agentId,
+        model: sessionModel,
+        permissions,
+      },
+      { signal },
+    );
+    sessionId = session.id;
+    if (
+      session.agent !== agentId ||
+      !session.permissions ||
+      JSON.stringify(session.permissions) !== JSON.stringify(permissions)
+    ) {
+      throw new Error("OpenCode 2 did not apply the requested review session policy.");
+    }
+    if (session.model?.providerID !== providerID || session.model.id !== modelID) {
+      throw new Error("OpenCode 2 did not apply the requested review model.");
+    }
+    onProgress?.({ type: "session", message: "Created review session.", sessionId });
+    const eventSignal = AbortSignal.any([signal, eventsController.signal]);
+    const iterator = client.event
+      .subscribe({ types: EVENT_TYPES, signal: eventSignal })
+      [Symbol.asyncIterator]();
+    stream = iterator;
+    const connected = await iterator.next();
+    if (connected.done || connected.value.type !== "server.connected") {
+      throw new Error("OpenCode 2 event stream did not connect.");
+    }
+
+    let promptId = "";
+    const send = async (message: string) => {
+      signal.throwIfAborted();
+      promptMayBeRunning = true;
+      const prompt = await client.session.prompt(
+        { sessionID: session.id, text: message },
+        { signal },
+      );
+      promptId = prompt.id;
+    };
+    await send(user);
+    onProgress?.({ type: "session", message: "Sent review prompt.", sessionId });
+
+    const monitor = monitorV2Events(iterator, client, session.id, eventSignal, onProgress);
+    // The monitor can fail before the first wait starts.
+    void monitor.catch(() => {});
+    const resolved = await resolveReviewDocument({
+      waitForCandidate: async () => {
+        const attempt = await Promise.race([
+          waitForV2Attempt(client, session.id, promptId, eventSignal),
+          monitor,
+        ]);
+        promptMayBeRunning = false;
+        if (attempt.kind === "failed") throw new Error(`OpenCode session ${attempt.outcome}.`);
+        if (attempt.model.providerID !== providerID) {
+          throw new Error(`OpenCode used an unexpected provider: ${attempt.model.providerID}.`);
+        }
+        if (attempt.model.id !== modelID) {
+          throw new Error(`OpenCode used an unexpected model: ${attempt.model.id}.`);
+        }
+        effectiveModel = `${attempt.model.providerID}/${attempt.model.id}`;
+        usage.push(...attempt.usage);
+        return attempt.text;
+      },
+      sendRetry: async (message) => {
+        onProgress?.({
+          type: "session",
+          message: "Review JSON failed schema validation; retrying.",
+          sessionId: session.id,
+        });
+        await send(message);
+      },
+    });
+    if (resolved.attempt > 1)
+      diagnostics.push(`Schema validation succeeded on attempt ${resolved.attempt}.`);
+    const report = { ...resolved.report };
+    if (diagnostics.length) report.diagnostics = [...(report.diagnostics ?? []), ...diagnostics];
+    const result: OpenCodeReviewResult = { report, sessionId };
+    if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
+    const totalUsage = aggregateReviewUsage(usage);
+    if (totalUsage) result.usage = totalUsage;
+    return result;
+  } catch (error) {
+    if (options.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
+    if (timeout.aborted) throw new ReviewTimeoutError("OpenCode review timed out.");
+    throw error;
+  } finally {
+    eventsController.abort();
+    if (stream?.return) await stream.return().catch(() => {});
+    if (sessionId && promptMayBeRunning) await stopV2Session(client, sessionId);
+  }
+}
+
+function hasReadOnlyAgentPermissions(
+  permissions: readonly { action: string; resource: string; effect: string }[],
+) {
+  const deny = permissions
+    .map((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "deny")
+    .lastIndexOf(true);
+  return (
+    deny >= 0 &&
+    permissions
+      .slice(deny + 1)
+      .every(
+        (rule) =>
+          rule.effect === "deny" ||
+          (rule.effect === "allow" &&
+            rule.resource === "*" &&
+            ["read", "glob", "grep"].includes(rule.action)),
+      )
+  );
+}
+
+async function monitorV2Events(
+  iterator: AsyncIterator<V2Event>,
+  client: OpenCodeClient,
+  sessionID: string,
+  signal: AbortSignal,
+  onProgress: ReviewOptions["onProgress"],
+): Promise<never> {
+  while (true) {
+    const event = await iterator.next();
+    if (event.done) {
+      signal.throwIfAborted();
+      throw new Error("OpenCode 2 event stream ended before the review completed.");
+    }
+    const value = event.value;
+    if (value.type === "server.connected") continue;
+    if (value.type === "form.created") {
+      if (value.data.form.sessionID === sessionID) {
+        await client.session.form.cancel(
+          { sessionID, formID: value.data.form.id, message: "DiffOwl review depth policy" },
+          { signal },
+        );
+      }
+      continue;
+    }
+    if (!("sessionID" in value.data) || value.data.sessionID !== sessionID) continue;
+    if (value.type === "permission.asked") {
+      await client.permission.reply(
+        {
+          sessionID,
+          requestID: value.data.id,
+          decision: "reject",
+          message: "DiffOwl review depth policy",
+        },
+        { signal },
+      );
+    } else if (value.type === "session.tool.called") {
+      onProgress?.({ type: "tool", tool: value.data.id, status: "called", message: value.data.id });
+    } else if (value.type === "session.text.delta") {
+      onProgress?.({
+        type: "output",
+        message: "Receiving OpenCode review.",
+        characters: value.data.delta.length,
+      });
+    } else if (value.type === "session.execution.failed") {
+      throw new Error(`OpenCode session failed: ${value.data.error.message}`);
+    } else if (value.type === "session.execution.interrupted") {
+      throw new Error(`OpenCode session interrupted: ${value.data.reason}`);
+    }
+  }
+}
+
+async function waitForV2Attempt(
+  client: OpenCodeClient,
+  sessionID: string,
+  promptID: string,
+  signal: AbortSignal,
+) {
+  let interval = 100;
+  while (true) {
+    await client.experimental.session.wait({ sessionID }, { signal });
+    const attempt = inspectV2Attempt(await readV2Messages(client, sessionID, signal), promptID);
+    if (attempt.kind !== "pending") return attempt;
+    // The idle record may be committed just after the wait endpoint returns.
+    await delay(interval, undefined, { signal });
+    interval = Math.min(interval * 2, 1000);
+  }
+}
+
+async function readV2Messages(
+  client: OpenCodeClient,
+  sessionID: string,
+  signal: AbortSignal,
+): Promise<SessionMessageInfo[]> {
+  const messages: SessionMessageInfo[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const input: Parameters<typeof client.message.list>[0] = cursor
+      ? { sessionID, limit: 100, cursor }
+      : { sessionID, order: "asc", limit: 100 };
+    const page = await client.message.list(input, { signal });
+    if (page.data.length === 0) break;
+    messages.push(...page.data);
+    cursor = page.cursor.next ?? undefined;
+    if (cursor && cursors.has(cursor))
+      throw new Error("OpenCode 2 returned a repeated message cursor.");
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  return messages;
+}
+
+export function inspectV2Attempt(messages: readonly SessionMessageInfo[], promptId: string) {
+  const start = messages.findIndex((message) => message.type === "user" && message.id === promptId);
+  if (start < 0) return { kind: "pending" as const };
+  const idle = messages.findIndex(
+    (message, index) => index > start && (message.type === "idle" || message.type === "user"),
+  );
+  const outcome = messages[idle];
+  if (outcome?.type !== "idle") return { kind: "pending" as const };
+  if (outcome.outcome !== "succeeded") return { kind: "failed" as const, outcome: outcome.outcome };
+  const assistants = messages
+    .slice(start + 1, idle)
+    .filter((message) => message.type === "assistant");
+  const final = assistants.at(-1);
+  if (!final || final.error)
+    throw new Error("OpenCode 2 completed without a successful assistant response.");
+  const text = final.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+  if (!text) throw new Error("OpenCode 2 completed without an assistant response.");
+  const usage = assistants.flatMap((message) =>
+    message.tokens ? [{ tokens: message.tokens, cost: message.cost ?? null }] : [],
+  );
+  return { kind: "completed" as const, text, model: final.model, usage };
+}
+
+async function stopV2Session(client: OpenCodeClient, sessionID: string): Promise<void> {
+  const signal = AbortSignal.timeout(5000);
+  // Queued prompts can survive an interrupt. Cancel them before interrupting active work.
+  try {
+    const inbox = await client.session.inbox.list({ sessionID }, { signal });
+    await Promise.allSettled(
+      inbox.map((item) => client.session.inbox.cancel({ sessionID, inboxID: item.id }, { signal })),
+    );
+  } catch {}
+  await client.session.interrupt({ sessionID }, { signal }).catch(() => {});
+}
+
+export async function releaseV2Directory(
+  directory: string,
+  port: number,
+  health: ServerHealth,
+): Promise<void> {
+  const client = await createV2Client(port, health);
+  const target = await realpath(directory);
+  const signal = AbortSignal.timeout(5000);
+  const locations = await client.debug.location.list({ signal });
+  if (!locations.some((location) => location.directory === target)) return;
+  await client.debug.location.evict({ location: { directory: target } }, { signal });
+  const remaining = await client.debug.location.list({ signal });
+  if (remaining.some((location) => location.directory === target)) {
+    throw new Error("OpenCode 2 did not release the review directory.");
+  }
+}

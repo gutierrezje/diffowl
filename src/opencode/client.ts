@@ -1,6 +1,5 @@
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { z } from "zod";
-import { isServerRunning } from "./server.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { resolveReviewDocument, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import { ReviewCancelledError } from "../review/errors.js";
@@ -13,6 +12,11 @@ import {
 } from "./tools.js";
 import { parseProviderPayload, type ProviderResponseInput } from "./provider-payload.js";
 import { isQuotaOrRateLimitError } from "./quota.js";
+import {
+  resolveOpenCodeModelFromCatalog,
+  splitOpenCodeModel,
+  type OpenCodeCatalogModel,
+} from "./model-catalog.js";
 import {
   AssistantInfoSchema,
   BoundaryValueSchema,
@@ -38,6 +42,7 @@ import {
   formatReasoningVariantGuidance,
   reasoningVariant,
   type ReasoningVariant,
+  type ReasoningSelection,
 } from "../review/reasoning.js";
 import type { ReviewOptions, ReviewResult, ReviewTiming, ReviewUsage } from "../review/types.js";
 import { aggregateReviewUsage, parseAssistantUsage } from "../review/usage.js";
@@ -90,6 +95,7 @@ type OpenCodeEvent =
       messageId: string;
       error?: Error;
       usage?: ReviewUsage;
+      model?: string;
     }
   | { type: "session-status"; sessionId: string; status: string; message?: string }
   | { type: "session-idle"; sessionId: string };
@@ -235,14 +241,21 @@ function normalizeAssistantMessage(
     event.error = new Error(describeSessionError(value.error) || "Review failed");
   }
   if (usage) event.usage = usage;
+  if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
+
+export type OpenCodeReviewResult = ReviewResult & { effectiveModel?: string };
 
 /**
  * Run a code review using OpenCode serve.
  * Creates a session, sends the review prompt, and returns a structured report.
  */
-export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
+export async function runReview(
+  options: ReviewOptions,
+  requestedModel: string,
+  selectedReasoning: ReasoningSelection,
+): Promise<OpenCodeReviewResult> {
   const { directory, config, depth, onProgress, signal } = options;
   if (signal?.aborted) {
     throw new ReviewCancelledError("Review cancelled by user.");
@@ -252,11 +265,9 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const directoryOptions = opencodeDirectoryOptions(directory);
   const timings: ReviewTiming[] = [];
 
-  // The CLI owns startup policy. Reviews only connect to the configured server.
+  // The executor has verified the configured server and owns startup policy.
   const connectStart = performance.now();
-  if (!(await isServerRunning(port))) {
-    throw new Error(`OpenCode server is not running on port ${port}.`);
-  }
+  signal?.throwIfAborted();
   onProgress?.({ type: "server", message: `Connected to OpenCode on port ${port}.` });
   const client = createOpencodeClient({
     baseUrl: `http://127.0.0.1:${port}`,
@@ -269,6 +280,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     client.session.create({
       ...directoryOptions,
       body: {},
+      signal: signal ?? null,
     }),
   );
   const sessionId = extractSessionId(session);
@@ -276,7 +288,12 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   onProgress?.({ type: "session", message: "Created review session.", sessionId });
 
   const toolPolicyStart = performance.now();
-  const tools = await buildToolPolicy(client, depth);
+  const tools = await buildToolPolicy(
+    {
+      tool: { ids: () => client.tool.ids(signal ? { signal } : undefined) },
+    },
+    depth,
+  );
   recordTiming(timings, onProgress, "tool-policy", "OpenCode tool policy", toolPolicyStart);
 
   // Build the review prompt
@@ -285,27 +302,31 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   recordTiming(timings, onProgress, "prompt-build", "Review prompt build", promptStart);
 
   // Parse the model string (e.g. "anthropic/claude-sonnet-4-20250514")
-  const parts = config.model.split("/");
-  const providerID = parts[0]!;
-  const modelID = parts.slice(1).join("/");
+  const model = await resolveOpenCodeModelFromCatalog(requestedModel, () =>
+    loadV1Catalog(client, directoryOptions, signal),
+  );
+  const { providerID, modelID } = splitOpenCodeModel(model);
   const reasoning = await resolveReasoningVariant(
-    client,
+    {
+      provider: {
+        list: () => client.provider.list({ ...directoryOptions, signal: signal ?? null }),
+      },
+    },
     providerID,
     modelID,
-    reasoningVariant(config.reasoning),
+    reasoningVariant(selectedReasoning),
   );
 
   let fullResponse = "";
   const eventsController = new AbortController();
-  const cancelReview = () => {
-    eventsController.abort();
-  };
-  signal?.addEventListener("abort", cancelReview, { once: true });
+  const eventSignal = signal
+    ? AbortSignal.any([signal, eventsController.signal])
+    : eventsController.signal;
 
   const eventStart = performance.now();
   const sseResult = await withOpenCodeDiagnostics("event-stream-connect", { port, sessionId }, () =>
     client.global.event({
-      signal: eventsController.signal,
+      signal: eventSignal,
     }),
   );
   recordTiming(timings, onProgress, "event-stream", "OpenCode event stream connection", eventStart);
@@ -315,6 +336,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const consumedMessageIds = new Set<string>();
   const ignoreRawTexts = new Set<string>();
   const attemptMessageIds = new Set<string>();
+  let effectiveModel: string | undefined;
   const sessionTimeoutBudgetMs = config.timeout * 1000;
   const sessionTimeoutStartedAt = performance.now();
 
@@ -353,6 +375,12 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   };
 
   let attempt = createAttempt();
+  const cancelReview = () => {
+    attempt.settlement.reject(new ReviewCancelledError("Review cancelled by user."));
+    eventsController.abort();
+  };
+  signal?.addEventListener("abort", cancelReview, { once: true });
+  if (signal?.aborted) cancelReview();
 
   (async () => {
     try {
@@ -398,6 +426,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
             if (consumedMessageIds.has(normalized.messageId)) break;
             attemptMessageIds.add(normalized.messageId);
             assistantMessageIds.add(normalized.messageId);
+            if (normalized.model) effectiveModel = normalized.model;
             if (normalized.usage) {
               usageByMessageId.set(normalized.messageId, normalized.usage);
             }
@@ -476,7 +505,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
         path: { id: sessionId },
         ...directoryOptions,
         body: promptBody,
-        signal: eventsController.signal,
+        signal: eventSignal,
       }),
     );
     recordTiming(timings, onProgress, "prompt-send", "OpenCode prompt request", promptSendStart);
@@ -514,7 +543,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
             path: { id: sessionId },
             ...directoryOptions,
             body: retryBody,
-            signal: eventsController.signal,
+            signal: eventSignal,
           }),
         );
       },
@@ -529,12 +558,21 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     const usage = aggregateReviewUsage([...usageByMessageId.values()]);
     const report = { ...resolved.report, timings };
     if (diagnostics.length > 0) report.diagnostics = diagnostics;
-    const result: ReviewResult = { report, sessionId };
+    const result: OpenCodeReviewResult = { report, sessionId };
     if (usage) result.usage = usage;
+    if (effectiveModel) result.effectiveModel = effectiveModel;
 
     return result;
   } catch (err) {
     eventsController.abort();
+    await client.session
+      .abort({
+        path: { id: sessionId },
+        ...directoryOptions,
+        signal: AbortSignal.timeout(5000),
+        throwOnError: true,
+      })
+      .catch(() => {});
     if (signal?.aborted) {
       throw new ReviewCancelledError("Review cancelled by user.");
     }
@@ -542,6 +580,26 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   } finally {
     signal?.removeEventListener("abort", cancelReview);
   }
+}
+
+async function loadV1Catalog(
+  client: OpenCodeClient,
+  directoryOptions: OpencodeDirectoryOptions,
+  signal?: AbortSignal,
+): Promise<OpenCodeCatalogModel[]> {
+  const payload = parseProviderPayload(
+    await client.provider.list({ ...directoryOptions, signal: signal ?? null }),
+  );
+  if (!payload) throw new Error("OpenCode returned an invalid model catalog.");
+  return payload.all.flatMap((provider) =>
+    payload.connected.includes(provider.id)
+      ? Object.values(provider.models ?? {}).map((model) => {
+          const entry: OpenCodeCatalogModel = { provider: provider.id, id: model.id };
+          if (model.status !== undefined) entry.status = model.status;
+          return entry;
+        })
+      : [],
+  );
 }
 
 export function extractSessionMessageResult(

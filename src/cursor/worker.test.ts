@@ -7,7 +7,7 @@ import { build } from "tsup";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
 import { createCursorReviewExecutor } from "./executor.js";
 import {
   SdkLogEntrySchema,
@@ -25,11 +25,9 @@ const sdkStandIn = fileURLToPath(new URL("./fixtures/scripted-sdk.ts", import.me
 const workerSource = fileURLToPath(new URL("./worker.ts", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
-const config: EffectiveReviewConfig = {
-  model: "composer-2.5",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 30,
@@ -92,6 +90,45 @@ afterAll(async () => {
 });
 
 describe("Cursor SDK worker lifecycle", () => {
+  it.each([
+    ["sol", "gpt-6.10-sol"],
+    ["fable", "claude-fable-5-2"],
+    ["neon", "gemini-4-neon"],
+    ["composer", "composer-2.5"],
+  ])(
+    "resolves %s once before creating an SDK agent, including repairs",
+    async (model, expected) => {
+      const run = await runScenario(
+        {
+          catalog: [
+            "gpt-6.10-sol",
+            "gpt-6.9-sol",
+            "gpt-7-sol-preview",
+            "claude-fable-5-2",
+            "claude-fable-5",
+            "gemini-4-neon",
+            "composer-2.5",
+          ],
+          turns: [finish(invalidReview), finish(validReview("repaired"))],
+        },
+        { model },
+      );
+      expect(run.error).toBeUndefined();
+      expect(ops(run.log)).toEqual(["list", "create", "send", "send", "dispose"]);
+      expect(run.log[1]).toMatchObject({ model: expected });
+      expect(run.execution?.effectiveModel).toBe("composer-2.5");
+    },
+  );
+
+  it("refuses a cross-provider name collision before creating a Cursor agent", async () => {
+    const run = await runScenario(
+      { catalog: ["gpt-7-spark", "gemini-4-spark"], turns: [] },
+      { model: "spark" },
+    );
+    expect(run.error).toMatchObject({ message: expect.stringContaining("ambiguous") });
+    expect(ops(run.log)).toEqual(["list"]);
+  });
+
   it("accepts a valid first document and applies the read-only SDK policy", async () => {
     const run = await runScenario({ turns: [finish(validReview("first"))] });
 
@@ -246,6 +283,7 @@ describe("Cursor SDK worker lifecycle", () => {
 });
 
 type RunOptions = {
+  model?: string;
   signal?: AbortSignal;
   timeoutSeconds?: number;
   onTool?: () => void;
@@ -263,7 +301,7 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
     await writeFile(scriptPath, JSON.stringify({ ...script, logPath }));
     await writeFile(logPath, "");
     const executor = createCursorReviewExecutor({
-      model: "composer-2.5",
+      model: options.model ?? "composer-2.5",
       closeTimeoutMs: 2_000,
       command: { executable: process.execPath, prefixArgs: [workerBundle, scriptPath] },
     });

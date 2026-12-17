@@ -4,16 +4,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewCancelledError } from "../review/errors.js";
-import type { EffectiveReviewConfig } from "../review/runtime-config.js";
+import type { DiffOwlConfig } from "../config.js";
 import { createCodexReviewExecutor } from "./executor.js";
 
 const cliFixture = fileURLToPath(new URL("./fixtures/mock-codex-cli.mjs", import.meta.url));
 
-const config: EffectiveReviewConfig = {
-  model: "ignored/provider-model",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 30,

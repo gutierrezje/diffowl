@@ -60,10 +60,10 @@ describe("effective config", () => {
       requestedModel: "opus",
       source: { backend: "local", model: "local" },
     });
-    expect(opus.config.reasoning).toEqual({ kind: "backend-default" });
+    expect(opus.reasoning).toEqual({ kind: "backend-default" });
     const astra = await loadEffectiveReviewConfig({ author: "anthropic" }, {});
     expect(astra.selection.requestedModel).toBe("gpt-6.2-astra");
-    expect(astra.config.reasoning).toEqual({ kind: "variant", value: "high" });
+    expect(astra.reasoning).toEqual({ kind: "variant", value: "high" });
     expect(
       (await loadEffectiveReviewConfig({ author: "openai", backend: "codex" }, {})).selection
         .backend,
@@ -87,12 +87,12 @@ describe("effective config", () => {
     process.chdir(root);
     const selection = { backend: "cursor", model: "composer-2.5" };
     const legacy = await loadEffectiveReviewConfig(selection, {});
-    expect(legacy.config.reasoning).toEqual({ kind: "variant", value: "high" });
+    expect(legacy.reasoning).toEqual({ kind: "variant", value: "high" });
     expect(legacy.warnings.join(" ")).toContain("Cursor does not support reasoning overrides");
     expect(legacy.warnings.join(" ")).toContain("diffowl backend cursor");
     expect(legacy.warnings.join(" ")).not.toContain("diffowl reasoning high");
     await writeFile(join(root, ".diffowl.yml"), "{}\n");
-    expect((await loadEffectiveReviewConfig(selection, {})).config.reasoning).toEqual({
+    expect((await loadEffectiveReviewConfig(selection, {})).reasoning).toEqual({
       kind: "backend-default",
     });
   });
@@ -108,14 +108,12 @@ describe("effective config", () => {
     );
     await saveReviewBackendModel("opencode", "provider/local");
     expect(await loadEffectiveReviewConfig({}, {})).toMatchObject({
-      config: { model: "provider/local" },
-      selection: { source: { model: "local" } },
+      selection: { requestedModel: "provider/local", source: { model: "local" } },
     });
     expect(
       await loadEffectiveReviewConfig({}, { DIFFOWL_MODEL: "provider/environment" }),
     ).toMatchObject({
-      config: { model: "provider/environment" },
-      selection: { source: { model: "environment" } },
+      selection: { requestedModel: "provider/environment", source: { model: "environment" } },
     });
     expect(
       await loadEffectiveReviewConfig(
@@ -123,12 +121,10 @@ describe("effective config", () => {
         { DIFFOWL_MODEL: "provider/environment" },
       ),
     ).toMatchObject({
-      config: { model: "provider/command" },
-      selection: { source: { model: "command" } },
+      selection: { requestedModel: "provider/command", source: { model: "command" } },
     });
     await expect(loadEffectiveReviewConfig({}, { DIFFOWL_MODEL: " " })).resolves.toMatchObject({
-      config: { model: "provider/local" },
-      selection: { source: { model: "local" } },
+      selection: { requestedModel: "provider/local", source: { model: "local" } },
     });
     await writeFile(
       join(root, ".diffowl", "preferences.yml"),
@@ -150,7 +146,6 @@ describe("effective config", () => {
     process.chdir(root);
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { model: "provider/legacy" },
       selection: {
         backend: "opencode",
         requestedModel: "provider/legacy",
@@ -180,7 +175,6 @@ describe("effective config", () => {
     await saveReviewBackendPreference("codex");
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { model: "gpt-5.4" },
       selection: {
         backend: "codex",
         requestedModel: "gpt-5.4",
@@ -188,7 +182,6 @@ describe("effective config", () => {
       },
     });
     await expect(loadEffectiveReviewConfig({ backend: "opencode" })).resolves.toMatchObject({
-      config: { model: "provider/local" },
       selection: {
         backend: "opencode",
         requestedModel: "provider/local",
@@ -198,7 +191,6 @@ describe("effective config", () => {
     await expect(
       loadEffectiveReviewConfig({}, { DIFFOWL_MODEL: "gpt-5.4-mini" }),
     ).resolves.toMatchObject({
-      config: { model: "gpt-5.4-mini" },
       selection: {
         backend: "codex",
         requestedModel: "gpt-5.4-mini",
@@ -219,7 +211,7 @@ describe("effective config", () => {
     await saveReviewBackendReasoning("opencode", "saved-value");
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { reasoning: { kind: "variant", value: "saved-value" } },
+      reasoning: { kind: "variant", value: "saved-value" },
       warnings: [
         'Deprecated .diffowl.yml model "provider/project" is ignored; this review uses "provider/local". To keep the legacy value as your OpenCode preference, run `diffowl backend opencode` and then `diffowl model provider/project`; then remove model from .diffowl.yml.',
         'Deprecated .diffowl.yml reasoning.effort "legacy-value" is ignored because the selected model already uses reasoning.variant "saved-value" from .diffowl/preferences.yml. Remove only the deprecated reasoning block from .diffowl.yml; run `diffowl reasoning --reset` only if you want the backend default.',
@@ -239,19 +231,15 @@ describe("effective config", () => {
     await saveReviewBackendReasoning("opencode", "saved-value");
 
     await expect(loadEffectiveReviewConfig({ model: "provider/other" })).resolves.toMatchObject({
-      config: {
-        model: "provider/other",
-        reasoning: { kind: "variant", value: "legacy-value" },
-      },
+      selection: { requestedModel: "provider/other" },
+      reasoning: { kind: "variant", value: "legacy-value" },
     });
 
     await expect(
       loadEffectiveReviewConfig({ backend: "opencode", model: "provider/local" }),
     ).resolves.toMatchObject({
-      config: {
-        model: "provider/local",
-        reasoning: { kind: "variant", value: "saved-value" },
-      },
+      selection: { requestedModel: "provider/local" },
+      reasoning: { kind: "variant", value: "saved-value" },
     });
   });
 
@@ -268,7 +256,7 @@ describe("effective config", () => {
 
     const effective = await loadEffectiveReviewConfig({ reasoning: "thinking" });
 
-    expect(effective.config.reasoning).toEqual({ kind: "variant", value: "thinking" });
+    expect(effective.reasoning).toEqual({ kind: "variant", value: "thinking" });
     expect(effective.warnings).toEqual([
       'Deprecated .diffowl.yml reasoning.effort "legacy-value" is ignored because this review uses --reasoning "thinking". Remove the deprecated reasoning block from .diffowl.yml.',
     ]);
@@ -281,7 +269,8 @@ describe("effective config", () => {
     await saveReviewBackendReasoning("opencode", "max");
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { timeout: 300, reasoning: { kind: "variant", value: "max" } },
+      config: { timeout: 300 },
+      reasoning: { kind: "variant", value: "max" },
       warnings: [
         "Maximum reasoning can exceed the configured 300-second review timeout. The review will still stop at that deadline. Increase `timeout` in `.diffowl.yml` if you want to allow a longer quality-first review.",
       ],
@@ -296,7 +285,8 @@ describe("effective config", () => {
     await saveReviewBackendReasoning("opencode", "max");
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { timeout: 900, reasoning: { kind: "variant", value: "max" } },
+      config: { timeout: 900 },
+      reasoning: { kind: "variant", value: "max" },
       warnings: [],
     });
   });
@@ -312,7 +302,7 @@ describe("effective config", () => {
     await saveReviewBackendModel("opencode", "provider/local");
 
     await expect(loadEffectiveReviewConfig()).resolves.toMatchObject({
-      config: { reasoning: { kind: "backend-default" } },
+      reasoning: { kind: "backend-default" },
       warnings: [
         'Deprecated .diffowl.yml model "provider/project" is ignored; this review uses "provider/local". To keep the legacy value as your OpenCode preference, run `diffowl backend opencode` and then `diffowl model provider/project`; then remove model from .diffowl.yml.',
         'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in .diffowl/preferences.yml, then remove the deprecated reasoning block from .diffowl.yml.',
@@ -327,7 +317,6 @@ describe("effective config", () => {
     await expect(
       loadEffectiveReviewConfig({ backend: "codex", model: "gpt-5.4" }),
     ).resolves.toMatchObject({
-      config: { model: "gpt-5.4" },
       selection: {
         backend: "codex",
         requestedModel: "gpt-5.4",
@@ -356,7 +345,7 @@ describe("effective config", () => {
       model: "gpt-5.4",
     });
     expect(commandSelection).toMatchObject({
-      config: { model: "gpt-5.4", reasoning: { kind: "backend-default" } },
+      reasoning: { kind: "backend-default" },
       selection: {
         backend: "codex",
         requestedModel: "gpt-5.4",
@@ -372,10 +361,7 @@ describe("effective config", () => {
     await expect(
       loadEffectiveReviewConfig({ backend: "opencode" }, { DIFFOWL_MODEL: "provider/environment" }),
     ).resolves.toMatchObject({
-      config: {
-        model: "provider/environment",
-        reasoning: { kind: "backend-default" },
-      },
+      reasoning: { kind: "backend-default" },
       selection: {
         backend: "opencode",
         requestedModel: "provider/environment",
