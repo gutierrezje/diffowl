@@ -2895,6 +2895,7 @@ async function createFakeOpencodeRepo(prefix: string): Promise<{
       `#!${process.execPath}`,
       'const fs = require("node:fs");',
       `fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");`,
+      'if (process.argv[2] === "--version") console.log("1.19.6");',
       'if (process.argv[2] === "serve") {',
       `  fs.writeFileSync(${JSON.stringify(serverPid)}, String(process.pid));`,
       '  process.on("SIGTERM", () => {',
