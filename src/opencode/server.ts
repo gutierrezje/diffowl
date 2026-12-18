@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 import { BoundaryValueSchema, type BoundaryValue } from "./wire.js";
+import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
 const HEALTH_TIMEOUT_MS = 2000;
@@ -24,10 +25,11 @@ const ProcessErrorSchema = z.object({ code: BoundaryValueSchema.optional() });
 export interface ServerDependencies {
   fetch: (
     input: string,
-    init?: { signal: AbortSignal; headers?: Record<string, string> },
+    init?: { signal: AbortSignal; headers?: Record<string, string>; transport?: typeof fetch },
   ) => Promise<ServerResponse>;
   execa: (command: string, args?: string[], options?: ServerCommandOptions) => ServerCommandResult;
   existsSync: (path: string) => boolean;
+  windowsOpenCode: () => string;
   realpath: (path: string) => Promise<string>;
   readFile: (path: string, encoding: "utf-8") => Promise<string>;
   writeFile: (path: string, data: string, encoding: "utf-8") => Promise<void>;
@@ -51,14 +53,17 @@ type ServerCommandResult = Promise<{ stdout: string | undefined }> & {
 
 const defaultDependencies: ServerDependencies = {
   fetch: async (input, init) => {
-    const response = await fetch(input, { ...init, redirect: "error" });
+    const { transport = fetch, ...request } = init ?? {};
+    const response = await transport(input, { ...request, redirect: "error" });
     return {
       ok: response.ok,
       status: response.status,
       json: async () => BoundaryValueSchema.parse(await response.json()),
     };
   },
-  execa: (command, args, options) => execa(command, args, options),
+  execa: (command, args, options) =>
+    execa(process.platform === "win32" ? windowsSystemTool(command) : command, args, options),
+  windowsOpenCode,
   existsSync: (path) => existsSync(path),
   realpath,
   readFile: (path, encoding) => readFile(path, encoding),
@@ -73,7 +78,7 @@ export type ServerHealth = {
   healthy: boolean;
   version?: string;
   authenticationRequired?: boolean;
-  verifiedV2?: { port: number; pid: number; authenticated: boolean };
+  verifiedV2?: { port: number; pid: number; authenticated: boolean; transport: typeof fetch };
 };
 
 const v2Info = z.object({ version: z.string().regex(/^2\./), pid: z.number().int().positive() });
@@ -93,13 +98,14 @@ export async function getServerHealth(
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   let detectedV2 = false;
   try {
-    const fetchHealth = (path: string, headers?: Record<string, string>) => {
-      const timeout = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+    const fetchHealth = (
+      path: string,
+      auth?: { headers: Record<string, string>; transport: typeof fetch },
+    ) => {
+      const timeout = AbortSignal.timeout(auth ? 5000 : HEALTH_TIMEOUT_MS);
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const url = `http://127.0.0.1:${port}${path}`;
-      return headers === undefined
-        ? dependencies.fetch(url, { signal: requestSignal })
-        : dependencies.fetch(url, { signal: requestSignal, headers });
+      return dependencies.fetch(url, { signal: requestSignal, ...auth });
     };
     const res = await fetchHealth("/global/health");
     if (res.ok) {
@@ -118,12 +124,17 @@ export async function getServerHealth(
     let info = v2Info.safeParse(response.ok ? body : null);
     if (!challenge && !info.success) return detectedV2 ? denied : null;
     detectedV2 = true;
-    const pid = await v2ListenerPid(port, dependencies);
+    const pid = await v2ProcessId(port, dependencies);
     if (!pid) return denied;
+    const { createVerifiedFetch } = await import("./v2-connection.js");
+    const transport = createVerifiedFetch(
+      port,
+      async (clientPort) => (await v2ProcessId(port, dependencies, { pid, clientPort })) === pid,
+    );
     if (challenge) {
       const headers = await v2Headers(port);
       if (!headers["authorization"]) return denied;
-      const authenticated = await fetchHealth("/api/info", headers);
+      const authenticated = await fetchHealth("/api/info", { headers, transport });
       if (!authenticated.ok) return denied;
       info = v2Info.safeParse(await authenticated.json());
     }
@@ -131,7 +142,7 @@ export async function getServerHealth(
     return {
       healthy: true,
       version: info.data.version,
-      verifiedV2: { port, pid, authenticated: challenge },
+      verifiedV2: { port, pid, authenticated: challenge, transport },
     };
   } catch {
     signal?.throwIfAborted();
@@ -141,15 +152,19 @@ export async function getServerHealth(
 
 // Only the current user's native OpenCode process on this exact loopback endpoint
 // may receive credentials. Argument strings and listeners on other interfaces are irrelevant.
-async function v2ListenerPid(
+async function v2ProcessId(
   port: number,
   dependencies: ServerDependencies,
+  connection?: { pid: number; clientPort: number },
 ): Promise<number | null> {
   const run = async (command: string, args: string[]) =>
     (await dependencies.execa(command, args, { timeout: 5000 })).stdout?.trim() ?? "";
   if (process.platform === "win32") {
+    const filter = connection
+      ? `-State Established -RemoteAddress 127.0.0.1 -RemotePort ${connection.clientPort} -OwningProcess ${connection.pid}`
+      : "-State Listen";
     const script = `
-      $listeners = @(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort ${port})
+      $listeners = @(Get-NetTCPConnection ${filter} -LocalAddress 127.0.0.1 -LocalPort ${port})
       if ($listeners.Count -ne 1) { exit 1 }
       $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $listeners[0].OwningProcess)
       $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
@@ -164,9 +179,11 @@ async function v2ListenerPid(
     return (await matchesOpenCodeImage(image, dependencies)) ? pid : null;
   }
   const endpoint = `127.0.0.1:${port}`;
-  const fields = (
-    await run("lsof", ["-nP", "-a", "-i4TCP@" + endpoint, "-sTCP:LISTEN", "-Fpun"])
-  ).split("\n");
+  const expected = connection ? `${endpoint}->127.0.0.1:${connection.clientPort}` : endpoint;
+  const state = connection ? ["-p", String(connection.pid), "-sTCP:ESTABLISHED"] : ["-sTCP:LISTEN"];
+  const fields = (await run("lsof", ["-nP", "-a", "-i4TCP@" + endpoint, ...state, "-Fpun"])).split(
+    "\n",
+  );
   const pids = fields.filter((field) => field.startsWith("p"));
   const pid = Number(pids[0]?.slice(1));
   if (
@@ -175,7 +192,7 @@ async function v2ListenerPid(
     pid <= 0 ||
     !process.geteuid ||
     !fields.includes("u" + process.geteuid()) ||
-    !fields.includes("n" + endpoint)
+    !fields.includes("n" + expected)
   )
     return null;
   // Inspect the process image independently of its self-reported argv.
@@ -197,10 +214,11 @@ async function matchesOpenCodeImage(
 ): Promise<boolean> {
   if (!isAbsolute(image)) return false;
   const windows = process.platform === "win32";
-  const { stdout } = await dependencies.execa(windows ? "where" : "which", ["opencode"], {
-    timeout: 5000,
-  });
-  const command = stdout?.split(/\r?\n/)[0]?.trim();
+  const command = windows
+    ? dependencies.windowsOpenCode()
+    : (await dependencies.execa("which", ["opencode"], { timeout: 5000 })).stdout
+        ?.split("\n")[0]
+        ?.trim();
   if (!command || !isAbsolute(command)) return false;
   const executable =
     windows && basename(command).toLowerCase() !== "opencode.exe"
@@ -220,17 +238,17 @@ export async function getInstalledOpencodeVersion(
   dependencies: ServerDependencies = defaultDependencies,
 ): Promise<string | null> {
   try {
-    const { stdout } = await dependencies.execa("opencode", ["--version"], { timeout: 5000 });
-    const trimmed = stdout?.trim() ?? "";
-    if (!trimmed) {
-      return null;
-    }
-
-    const match = trimmed.match(/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/);
-    return match?.[1] ?? null;
+    return (await inspectInstallation(dependencies)).version;
   } catch {
     return null;
   }
+}
+
+async function inspectInstallation(dependencies: ServerDependencies) {
+  const command = process.platform === "win32" ? dependencies.windowsOpenCode() : "opencode";
+  const { stdout } = await dependencies.execa(command, ["--version"], { timeout: 5000 });
+  const version = stdout?.match(/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/)?.[1] ?? null;
+  return { command, version };
 }
 
 /**
@@ -305,22 +323,6 @@ export async function ensureServer(
   }
 }
 
-async function checkOpencodeInstalled(dependencies: ServerDependencies): Promise<void> {
-  const isWin = process.platform === "win32";
-  const checkCmd = isWin ? "where" : "which";
-  try {
-    await dependencies.execa(checkCmd, ["opencode"]);
-  } catch {
-    try {
-      await dependencies.execa("opencode", ["--version"], { timeout: 5000 });
-    } catch {
-      throw new Error(
-        "opencode not found. Install it: npm i -g opencode-ai\nSee: https://opencode.ai/docs/",
-      );
-    }
-  }
-}
-
 /**
  * Spawn opencode serve as a detached background process
  */
@@ -331,9 +333,7 @@ async function spawnServer(
   const dir = await dependencies.ensureDiffOwlDir();
   const pidFile = join(dir, "server.pid");
 
-  await checkOpencodeInstalled(dependencies);
-
-  const version = await getInstalledOpencodeVersion(dependencies);
+  const { command, version } = await inspectInstallation(dependencies);
   if (!version)
     throw new Error("Could not determine the installed OpenCode version. Use OpenCode 1 or 2.");
   if (!/^[12]\./.test(version)) {
@@ -343,7 +343,7 @@ async function spawnServer(
   const environment = v2 ? await createV2ServerEnvironment(port) : {};
   let subprocess: ServerCommandResult | undefined;
   try {
-    subprocess = dependencies.execa("opencode", ["serve", "--port", String(port)], {
+    subprocess = dependencies.execa(command, ["serve", "--port", String(port)], {
       detached: true,
       stdio: "ignore",
       cleanup: false,

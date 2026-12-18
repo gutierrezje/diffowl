@@ -161,5 +161,9 @@ export async function createV2Client(
   }
   const { OpenCode } = await import("@opencode/client");
   const headers = health.verifiedV2.authenticated ? await v2Headers(port) : {};
-  return OpenCode.make({ baseUrl: `http://127.0.0.1:${port}`, headers });
+  return OpenCode.make({
+    baseUrl: `http://127.0.0.1:${port}`,
+    headers,
+    fetch: health.verifiedV2.transport,
+  });
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createReviewSettlementCoordinator } from "./settlement.js";
+import { createReviewSettlementCoordinator, type ReconciliationResult } from "./settlement.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -185,6 +185,27 @@ describe("createReviewSettlementCoordinator", () => {
     coordinator.finish();
 
     await expect(outcome.promise).resolves.toBe(sseText);
+  });
+
+  it("ignores a delayed snapshot after a newer streamed message starts", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const snapshot = deferred<ReconciliationResult>();
+    const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+    coordinator.acceptText("first partial", { messageId: "first" });
+    await vi.advanceTimersByTimeAsync(1000);
+    coordinator.acceptText("second partial", { messageId: "second" });
+    snapshot.resolve({
+      kind: "text",
+      messageId: "first",
+      model: "old/model",
+      text: 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}',
+    });
+    await Promise.resolve();
+    expect(coordinator.isSettled()).toBe(false);
+    const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
+    expect(coordinator.acceptText(latest, { messageId: "second" })).toBe(true);
+    await expect(outcome.promise).resolves.toBe(latest);
   });
 
   it("prefers same-length canonical reconciled text over provisional SSE text", async () => {

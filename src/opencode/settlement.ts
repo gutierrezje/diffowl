@@ -119,7 +119,15 @@ export function createReviewSettlementCoordinator(options: {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
     try {
-      const result = await options.reconcile();
+      const messageAtRequest = currentMessageId;
+      let result = await options.reconcile();
+      // A persisted snapshot may predate a newer message received over the stream.
+      if (
+        currentMessageId !== messageAtRequest &&
+        (result.kind !== "text" || result.messageId !== currentMessageId)
+      ) {
+        result = { kind: "empty" };
+      }
       switch (result.kind) {
         case "review-error":
           settle({ kind: "reject", error: result.error });

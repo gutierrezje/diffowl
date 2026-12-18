@@ -36,6 +36,9 @@ export function createOpenCodeReviewExecutor(
         : timeout;
       const serverStart = performance.now();
       let reviewStarted = false;
+      const unreportedWarnings: string[] = [];
+      const onWarning =
+        options.onWarning ?? ((message: string) => unreportedWarnings.push(message));
       options.onStatus?.("Connecting to OpenCode...");
       try {
         signal.throwIfAborted();
@@ -49,7 +52,7 @@ export function createOpenCodeReviewExecutor(
           { ...options.review, signal },
           model,
           assignment.reasoning,
-          options.onWarning,
+          onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 
@@ -60,9 +63,15 @@ export function createOpenCodeReviewExecutor(
         if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
         return result;
       } catch (error) {
+        const warning = unreportedWarnings.length ? ` ${unreportedWarnings.join(" ")}` : "";
         if (options.review.signal?.aborted)
-          throw new ReviewCancelledError("Review cancelled by user.");
-        if (timeout.aborted) throw new ReviewTimeoutError("OpenCode review timed out.");
+          throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
+        if (timeout.aborted)
+          throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
+        if (warning) {
+          if (error instanceof Error) error.message += warning;
+          else throw new Error(`OpenCode review failed.${warning}`, { cause: error });
+        }
         throw error;
       } finally {
         if (reviewStarted && options.review.disposableDirectory) {
