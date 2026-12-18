@@ -633,10 +633,12 @@ export function extractSessionMessageResult(
     }
 
     if (info.error) {
-      return {
+      const result: ReconciliationResult = {
         kind: "review-error",
         error: new Error(`OpenCode session failed: ${describeSessionError(info.error)}`),
       };
+      if (messageId.success) result.messageId = messageId.data;
+      return result;
     }
 
     if (!Array.isArray(parts)) continue;

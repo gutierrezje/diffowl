@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractSessionMessageResult } from "./client.js";
 import { createReviewSettlementCoordinator, type ReconciliationResult } from "./settlement.js";
 
 afterEach(() => {
@@ -187,26 +188,58 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(sseText);
   });
 
-  it("ignores a delayed snapshot after a newer streamed message starts", async () => {
-    vi.useFakeTimers();
-    const outcome = deferred<string>();
-    const snapshot = deferred<ReconciliationResult>();
-    const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
-    coordinator.acceptText("first partial", { messageId: "first" });
-    await vi.advanceTimersByTimeAsync(1000);
-    coordinator.acceptText("second partial", { messageId: "second" });
-    snapshot.resolve({
-      kind: "text",
-      messageId: "first",
-      model: "old/model",
-      text: 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}',
-    });
-    await Promise.resolve();
-    expect(coordinator.isSettled()).toBe(false);
-    const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
-    expect(coordinator.acceptText(latest, { messageId: "second" })).toBe(true);
-    await expect(outcome.promise).resolves.toBe(latest);
-  });
+  it.each(["text", "error"] as const)(
+    "keeps superseded %s out of every later poll and stream update",
+    async (kind) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+      void outcome.promise.catch(() => {});
+      const obsolete = 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}';
+      coordinator.acceptText("first partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1000);
+      coordinator.acceptText("second partial", { messageId: "second" });
+      snapshot.resolve(
+        kind === "text"
+          ? { kind: "text", messageId: "first", model: "old/model", text: obsolete }
+          : persistedFailure("first"),
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(coordinator.isSettled()).toBe(false);
+      expect(coordinator.acceptText(obsolete, { messageId: "first" })).toBe(false);
+      const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
+      expect(coordinator.acceptText(latest, { messageId: "second" })).toBe(true);
+      await expect(outcome.promise).resolves.toBe(latest);
+    },
+  );
+
+  it.each(["assistant", "transport"] as const)(
+    "retains a current %s failure when the stream advances during the last poll",
+    async (kind) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, {
+        timeoutMs: 1500,
+        reconcile: () => snapshot.promise,
+      });
+      coordinator.acceptText("first partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1500);
+      coordinator.acceptText("second partial", { messageId: "second" });
+      const assertion = expect(outcome.promise).rejects.toThrow(
+        kind === "assistant"
+          ? "OpenCode session failed: second failed"
+          : "Last session reconciliation error: offline",
+      );
+      snapshot.resolve(
+        kind === "assistant"
+          ? persistedFailure("second")
+          : { kind: "transport-error", error: new Error("offline") },
+      );
+      await assertion;
+    },
+  );
 
   it("prefers same-length canonical reconciled text over provisional SSE text", async () => {
     vi.useFakeTimers();
@@ -458,6 +491,11 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).rejects.toThrow("SSE failed");
   });
 });
+
+function persistedFailure(id: string) {
+  const error = { data: { message: `${id} failed` } };
+  return extractSessionMessageResult({ data: [{ info: { role: "assistant", id, error } }] });
+}
 
 function createCoordinator(
   outcome: ReturnType<typeof deferred<string>>,

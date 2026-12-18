@@ -27,7 +27,7 @@ export type ReviewTextSource = { messageId?: string; model?: string; reconciled?
 export type ReconciliationResult =
   | { kind: "empty" }
   | { kind: "text"; text: string; messageId?: string; model?: string }
-  | { kind: "review-error"; error: Error }
+  | { kind: "review-error"; error: Error; messageId?: string }
   | { kind: "transport-error"; error: Error };
 
 type SettlementOutcome =
@@ -47,7 +47,9 @@ export function createReviewSettlementCoordinator(options: {
   let fullResponse = "";
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
-  const modelsByMessageId = new Map<string, string>();
+  // Polls and late stream events can repeat an earlier message throughout this attempt.
+  const superseded = new Set<string>();
+  const isSuperseded = (id?: string) => id !== undefined && superseded.has(id);
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
@@ -79,16 +81,17 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const acceptText = (text: string, source?: ReviewTextSource) => {
-    if (settled) return false;
-
     const incomingId = source?.messageId;
+    if (settled || isSuperseded(incomingId)) return false;
+
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage) {
+      if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
-      currentModel = source?.model ?? modelsByMessageId.get(incomingId);
+      currentModel = source?.model;
       fullResponse = text;
       lastCheckedLength = 0;
-      options.onText?.(fullResponse);
+      if (text) options.onText?.(fullResponse);
     } else if (
       text.length > fullResponse.length ||
       (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)
@@ -100,7 +103,8 @@ export function createReviewSettlementCoordinator(options: {
       fullResponse = text;
       options.onText?.(fullResponse);
     }
-    if (source?.model !== undefined && text === fullResponse) currentModel = source.model;
+    if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
+      currentModel = source.model;
 
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
@@ -123,8 +127,9 @@ export function createReviewSettlementCoordinator(options: {
       let result = await options.reconcile();
       // A persisted snapshot may predate a newer message received over the stream.
       if (
-        currentMessageId !== messageAtRequest &&
-        (result.kind !== "text" || result.messageId !== currentMessageId)
+        (result.kind === "text" || result.kind === "review-error") &&
+        (isSuperseded(result.messageId) ||
+          (currentMessageId !== messageAtRequest && result.messageId !== currentMessageId))
       ) {
         result = { kind: "empty" };
       }
@@ -171,19 +176,16 @@ export function createReviewSettlementCoordinator(options: {
 
   return {
     acceptAssistantMessage: ({ text, error, messageId, model }) => {
-      if (messageId !== undefined && model !== undefined) {
-        modelsByMessageId.set(messageId, model);
-        if (messageId === currentMessageId) currentModel = model;
-      }
+      if (settled || isSuperseded(messageId)) return false;
       if (error) {
         settle({ kind: "reject", error });
         return false;
       }
-      if (!text) return false;
+      if (!text && messageId === undefined) return false;
       const source: ReviewTextSource = {};
       if (messageId !== undefined) source.messageId = messageId;
       if (model !== undefined) source.model = model;
-      return acceptText(text, source);
+      return acceptText(text ?? "", source);
     },
     acceptText,
     finish: () => {

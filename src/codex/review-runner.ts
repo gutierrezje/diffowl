@@ -577,8 +577,9 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       () => realpath(reportedDirectory),
       deadline,
       "thread/start.cwd",
+      input.signal,
     ).catch((cause: unknown) => {
-      if (cause instanceof CodexTimeoutError) throw cause;
+      if (cause instanceof CodexTimeoutError || cause instanceof ReviewCancelledError) throw cause;
       return null;
     });
     if (canonicalReportedDirectory !== directory) {
