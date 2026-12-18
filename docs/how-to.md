@@ -24,7 +24,9 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 
 OpenCode model IDs have the form `provider/model`. When a review needs the local OpenCode server and the server is not running, DiffOwl starts it. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
-Both OpenCode 1 and 2 use the same `opencode` backend. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
+Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
+
+OpenCode 2 must listen on `127.0.0.1` and run under your OS account from the installation on `PATH`. DiffOwl checks the listener before sending a password. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell.
 
 For OpenCode 2, DiffOwl uses `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` when configured. Otherwise it creates a random password in `~/.diffowl/opencode/<port>.password` with owner-only permissions on Unix. The password persists across restarts so other checkouts can use the same local server. To rotate it, stop the server, remove that port’s password file and start the server again.
 
@@ -53,6 +55,8 @@ diffowl model sonnet
 The model can be an alias such as `sonnet` or a full model ID. See the [Claude adapter notes](../src/claude/README.md) for its runtime and tool policy.
 
 ### Antigravity
+
+Antigravity reviews require macOS or Linux. On Windows, DiffOwl cannot verify that the CLI stopped all its child processes and refuses to launch a review.
 
 Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
 

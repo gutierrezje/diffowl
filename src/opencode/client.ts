@@ -69,6 +69,9 @@ const TextPartSchema = z.object({
   text: z.string(),
 });
 const SessionTextPartSchema = z.object({ type: z.literal("text"), text: z.string() });
+const StoredAssistantModelSchema = z.object({
+  info: z.object({ providerID: z.string().min(1), modelID: z.string().min(1) }),
+});
 const ErrorDataSchema = z.object({ message: BoundaryValueSchema.optional() });
 const SessionDataSchema = z.object({ id: BoundaryValueSchema.optional() });
 
@@ -368,7 +371,11 @@ export async function runReview(
           characters: fullResponse.length,
         });
       },
-      resolve: resolveCandidate,
+      resolve: (text, source) => {
+        effectiveModel = source?.model;
+        if (source?.messageId !== undefined) attemptMessageIds.add(source.messageId);
+        resolveCandidate(text);
+      },
       reject: rejectCandidate,
     });
     return { promise, settlement };
@@ -426,17 +433,18 @@ export async function runReview(
             if (consumedMessageIds.has(normalized.messageId)) break;
             attemptMessageIds.add(normalized.messageId);
             assistantMessageIds.add(normalized.messageId);
-            if (normalized.model) effectiveModel = normalized.model;
             if (normalized.usage) {
               usageByMessageId.set(normalized.messageId, normalized.usage);
             }
             const parts = textPartsByMessageId.get(normalized.messageId);
             const text = parts ? [...parts.values()].join("") : undefined;
-            attempt.settlement.acceptAssistantMessage({
+            const assistant: Parameters<typeof attempt.settlement.acceptAssistantMessage>[0] = {
               text,
               error: normalized.error,
               messageId: normalized.messageId,
-            });
+            };
+            if (normalized.model !== undefined) assistant.model = normalized.model;
+            attempt.settlement.acceptAssistantMessage(assistant);
             break;
           }
           case "session-status": {
@@ -639,7 +647,13 @@ export function extractSessionMessageResult(
     }
     const text = textParts.join("");
     if (text && options?.ignoreRawTexts?.has(text)) continue;
-    if (text) return { kind: "text", text };
+    if (text) {
+      const result: Extract<ReconciliationResult, { kind: "text" }> = { kind: "text", text };
+      if (messageId.success) result.messageId = messageId.data;
+      const model = StoredAssistantModelSchema.safeParse(data[index]);
+      if (model.success) result.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
+      return result;
+    }
   }
 
   return { kind: "empty" };

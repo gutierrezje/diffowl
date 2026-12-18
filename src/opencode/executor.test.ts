@@ -60,6 +60,7 @@ describe("createOpenCodeReviewExecutor", () => {
       result({ sessionId: options.directory }),
     );
     const onStatus = vi.fn();
+    const onWarning = vi.fn();
     const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
@@ -67,7 +68,7 @@ describe("createOpenCodeReviewExecutor", () => {
       releaseDirectory,
     });
 
-    const execution = await executor.execute({ review: reviewOptions(), onStatus });
+    const execution = await executor.execute({ review: reviewOptions(), onStatus, onWarning });
 
     expect(onStatus).toHaveBeenNthCalledWith(1, "Connecting to OpenCode...");
     expect(onStatus).toHaveBeenNthCalledWith(2, "Reviewing changes...");
@@ -77,6 +78,7 @@ describe("createOpenCodeReviewExecutor", () => {
       { ...reviewOptions(), signal: expect.any(AbortSignal) },
       "provider/model",
       { kind: "backend-default" },
+      onWarning,
     );
     expect(execution.review.report.timings).toEqual([{ phase: "model", label: "Model", ms: 7 }]);
     expect(execution.timings).toEqual([

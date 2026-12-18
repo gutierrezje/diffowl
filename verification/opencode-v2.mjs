@@ -144,6 +144,12 @@ try {
       env: { ...env, TMPDIR: other },
     });
     assert.ok(status.stdout.includes("Server version: " + version), status.stdout);
+    const denied = await execa(process.execPath, [cli, "server", "status"], {
+      ...options,
+      env: { ...env, OPENCODE_PASSWORD: "wrong-fixture-password" },
+    });
+    assert.match(denied.stdout, /verify or authenticate.*OPENCODE_PASSWORD/);
+    assert.doesNotMatch(denied.stdout, /No server|wrong-fixture-password/);
     for (const depth of ["default", "shallow"]) {
       const result = JSON.parse((await review(depth)).stdout).review;
       assert.equal(result.requested_model, "fixture/luna");

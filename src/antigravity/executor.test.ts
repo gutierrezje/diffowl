@@ -17,7 +17,27 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-describe("Antigravity review executor", () => {
+it("refuses Windows before accessing the repository or starting the CLI", async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const executor = createAntigravityReviewExecutor({ model: "gemini-4-neon-high" });
+    await expect(
+      executor.execute({
+        review: {
+          target: { kind: "staged" },
+          directory: "/missing/repository",
+          config: DiffOwlConfigSchema.parse({}),
+          depth: "shallow",
+        },
+      }),
+    ).rejects.toThrow("Windows");
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+});
+
+describe.skipIf(process.platform === "win32")("Antigravity review executor", () => {
   it("reports the configured executable version", async () => {
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await getInstalledAntigravityVersion()).toBe(process.versions.node);
@@ -140,6 +160,41 @@ describe("Antigravity review executor", () => {
       run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
     ).rejects.toThrow("Repository changed during Antigravity review");
   });
+
+  it.each(["cancel", "timeout"] as const)(
+    "reports the changed path as the primary error after %s",
+    async (termination) => {
+      const setup = await repository();
+      const path = join(setup.directory, "sample.ts");
+      const controller = new AbortController();
+      const pending = run(
+        setup,
+        "mutation-hang",
+        { MOCK_AGY_EVIDENCE: path },
+        {
+          signal: controller.signal,
+          timeout: termination === "timeout" ? 3 : 5,
+        },
+      );
+      const outcome = pending.catch((error: Error) => error);
+      try {
+        await vi.waitFor(async () => expect(await readFile(path, "utf8")).toBe("changed\n"), {
+          timeout: 2_500,
+          interval: 20,
+        });
+        if (termination === "cancel") controller.abort();
+        const error = await outcome;
+        expect(error).toBeInstanceOf(Error);
+        expect(error).toMatchObject({
+          message: "Repository changed during Antigravity review: sample.ts.",
+          cause: expect.any(termination === "cancel" ? ReviewCancelledError : ReviewTimeoutError),
+        });
+      } finally {
+        controller.abort();
+        await outcome;
+      }
+    },
+  );
 
   it("honors cancellation before starting and while the CLI is active", async () => {
     const setup = await repository();

@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureServer, getServerHealth, stopServer, type ServerDependencies } from "./server.js";
+import {
+  ensureServer,
+  getServerHealth,
+  isServerRunning,
+  stopServer,
+  type ServerDependencies,
+} from "./server.js";
+import { createV2Client } from "./v2-server.js";
 
 const mocks = {
   execa: vi.fn<ServerDependencies["execa"]>(),
@@ -20,6 +27,7 @@ const dependencies: ServerDependencies = {
   readFile: mocks.readFile,
   unlink: mocks.unlink,
   existsSync: mocks.existsSync,
+  realpath: async (path) => path,
   ensureDiffOwlDir: mocks.ensureDiffOwlDir,
   getDiffOwlDir: mocks.getDiffOwlDir,
   kill: mocks.kill,
@@ -69,6 +77,18 @@ describe("getServerHealth", () => {
     });
   });
 
+  it("requires verified listener evidence even when legacy health advertises v2", async () => {
+    const legacy = { healthy: true, version: "2.5.1" };
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => legacy });
+    await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+      healthy: false,
+      authenticationRequired: true,
+    });
+    await expect(createV2Client(4096, legacy)).rejects.toThrow("Could not verify");
+    await expect(isServerRunning(4096, dependencies)).rejects.toThrow("OPENCODE_PASSWORD");
+    expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+  });
+
   it("never sends a configured password to an unrecognized listener", async () => {
     vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
     try {
@@ -82,7 +102,7 @@ describe("getServerHealth", () => {
             },
       );
       mocks.execa.mockImplementation(async (command) => ({
-        stdout: command === "lsof" ? "12345" : "node unrelated-opencode-server.js",
+        stdout: command === "lsof" ? "12345" : "node script.js /usr/bin/opencode serve --port 4096",
       }));
 
       await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
@@ -99,6 +119,37 @@ describe("getServerHealth", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "requires one matching loopback owner, process image and server PID",
+    async () => {
+      const owner = process.geteuid?.();
+      const current = `p12345\nu${owner}\nf6\nn127.0.0.1:4096`;
+      mocks.fetch.mockImplementation(async (url) => ({
+        ok: true,
+        json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 12345 } : null),
+      }));
+      for (const [listener, image] of [
+        [current.replace("127.0.0.1", "127.0.0.2"), "/bin/opencode"],
+        [current.replace(`u${owner}`, "u999999"), "/bin/opencode"],
+        [current + "\np5678", "/bin/opencode"],
+        [current, "/usr/bin/node"],
+        [current, "/unrelated/opencode"],
+        [current.replace("12345", "12346"), "/bin/opencode"],
+      ] as const) {
+        mocks.execa.mockImplementation(async (command, args) => {
+          if (command === "which") return { stdout: "/bin/opencode" };
+          if (command === "readlink") return { stdout: image };
+          return { stdout: args?.includes("-d") ? "ftxt\nn" + image : listener };
+        });
+        await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+          healthy: false,
+          authenticationRequired: true,
+        });
+      }
+      expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+    },
+  );
+
   it("authenticates only after identifying an OpenCode serve listener", async () => {
     vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
     try {
@@ -113,13 +164,20 @@ describe("getServerHealth", () => {
         }
         return { ok: true, json: async () => ({ version: "2.5.1", pid: 12345 }) };
       });
-      mocks.execa.mockImplementation(async (command) => ({
-        stdout: command === "lsof" ? "12345" : "/usr/local/bin/opencode serve --port 4096",
-      }));
+      mocks.execa.mockImplementation(async (command, args) => {
+        if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+        if (command === "where") return { stdout: "C:\\bin\\opencode.exe" };
+        if (command === "readlink" || command === "which")
+          return { stdout: "/usr/local/bin/opencode" };
+        if (command === "lsof" && args?.includes("-d"))
+          return { stdout: "p12345\nftxt\nn/usr/local/bin/opencode" };
+        return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
+      });
 
       await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
         healthy: true,
         version: "2.5.1",
+        verifiedV2: { port: 4096, pid: 12345, authenticated: true },
       });
       expect(mocks.fetch.mock.calls[1]?.[1]?.headers).toBeUndefined();
       expect(mocks.fetch.mock.calls[1]?.[1]?.signal).not.toBe(

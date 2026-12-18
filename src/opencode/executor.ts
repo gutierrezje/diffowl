@@ -49,6 +49,7 @@ export function createOpenCodeReviewExecutor(
           { ...options.review, signal },
           model,
           assignment.reasoning,
+          options.onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 

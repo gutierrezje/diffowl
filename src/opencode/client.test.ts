@@ -507,6 +507,7 @@ describe("extractSessionMessageResult", () => {
     ).toEqual({
       kind: "text",
       text: 'FINAL_REVIEW_JSON\n{"summary":"attempt 2","findings":[]}',
+      messageId: "msg-2",
     });
 
     expect(
@@ -541,6 +542,41 @@ describe("extractSessionMessageResult", () => {
         { ignoreRawTexts: new Set([rejected]) },
       ),
     ).toEqual({ kind: "empty" });
+  });
+
+  it("preserves the stored message identity and model with the selected text", () => {
+    expect(
+      extractSessionMessageResult(
+        {
+          data: [
+            {
+              info: {
+                role: "assistant",
+                id: "old",
+                providerID: "old-provider",
+                modelID: "old-model",
+              },
+              parts: [{ type: "text", text: "old" }],
+            },
+            {
+              info: {
+                role: "assistant",
+                id: "repair",
+                providerID: "new-provider",
+                modelID: "new-model",
+              },
+              parts: [{ type: "text", text: "repair" }],
+            },
+          ],
+        },
+        { ignoreMessageIds: new Set(["old"]) },
+      ),
+    ).toEqual({
+      kind: "text",
+      text: "repair",
+      messageId: "repair",
+      model: "new-provider/new-model",
+    });
   });
 });
 

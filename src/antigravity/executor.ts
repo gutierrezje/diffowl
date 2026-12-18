@@ -87,6 +87,11 @@ async function execute(
   input: Parameters<ReviewExecutor["execute"]>[0],
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
+  if (process.platform === "win32") {
+    throw new Error(
+      "Antigravity review is unsupported on Windows because process-tree cleanup cannot be guaranteed.",
+    );
+  }
   if (input.review.depth !== "shallow") {
     throw new Error(
       "Antigravity currently supports only `--depth shallow`. Default depth requires verified read-only exploration.",
@@ -110,13 +115,15 @@ async function execute(
     const before = await captureRepositoryState(input.review.directory, {
       disposable: input.review.disposableDirectory,
       signal: controller.signal,
+    }).catch((error: Error) => {
+      controller.signal.throwIfAborted();
+      throw error;
     });
     let outcome: { result: ReviewExecutionResult } | { error: Error };
     try {
       outcome = { result: await executeReview(options, input, controller.signal) };
     } catch (error) {
-      const failure: unknown = controller.signal.aborted ? controller.signal.reason : error;
-      outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
+      outcome = { error: error instanceof Error ? error : new Error(String(error)) };
     }
     const cleanup = new AbortController();
     const cleanupTimer = setTimeout(
@@ -141,7 +148,11 @@ async function execute(
         throw new Error(
           `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`,
           {
-            cause: "error" in outcome ? outcome.error : undefined,
+            cause: controller.signal.aborted
+              ? controller.signal.reason
+              : "error" in outcome
+                ? outcome.error
+                : undefined,
           },
         );
       }
@@ -151,10 +162,6 @@ async function execute(
     if ("error" in outcome) throw outcome.error;
     controller.signal.throwIfAborted();
     return outcome.result;
-  } catch (error) {
-    if (controller.signal.aborted && !(error instanceof AggregateError))
-      throw controller.signal.reason;
-    throw error;
   } finally {
     clearTimeout(timer);
     input.review.signal?.removeEventListener("abort", onAbort);
@@ -333,7 +340,7 @@ async function runAttempt(
 }
 
 async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
-  const home = (process.platform === "win32" ? env["USERPROFILE"] : env["HOME"]) || homedir();
+  const home = env["HOME"] || homedir();
   const paths = [
     ".gemini/config/hooks.json",
     ".gemini/config/mcp_config.json",
@@ -410,7 +417,7 @@ async function runCommand(
     extendEnv: false,
     cancelSignal: signal,
     reject: false,
-    detached: process.platform !== "win32",
+    detached: true,
     maxBuffer: 8_000_000,
     forceKillAfterDelay: 1_000,
   };
@@ -450,7 +457,7 @@ async function runCommand(
       }
     }
     const exit = await Promise.race([completion, aborted]);
-    if (child.pid !== undefined && process.platform !== "win32" && processGroupAlive(child.pid)) {
+    if (child.pid !== undefined && processGroupAlive(child.pid)) {
       await stopGroup();
       throw new Error("Antigravity left running descendants after exit.");
     }
@@ -491,15 +498,6 @@ function processGroupAlive(pid: number): boolean {
 }
 
 async function stopProcessGroup(pid: number): Promise<void> {
-  if (process.platform === "win32") {
-    await execa("taskkill", ["/pid", String(pid), "/t", "/f"], {
-      reject: false,
-      timeout: 5_000,
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    return;
-  }
   try {
     process.kill(-pid, "SIGKILL");
   } catch (error) {

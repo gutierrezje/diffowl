@@ -64,6 +64,7 @@ import {
   ensureServer,
   getInstalledOpencodeVersion,
   getServerHealth,
+  serverAccessMessage,
   readManagedServerPid,
   stopServer,
 } from "./opencode/server.js";
@@ -514,7 +515,7 @@ program
           if (spinner) {
             const status = spinner.text;
             spinner.warn(message);
-            spinner.start(status);
+            if (!cancelController.signal.aborted) spinner.start(status);
           }
         },
       });
@@ -624,13 +625,19 @@ program
     } catch (err) {
       if (interruptForceExit !== undefined) clearTimeout(interruptForceExit);
       spinner?.stop();
-      if (cancelController.signal.aborted || err instanceof ReviewCancelledError) {
+      const failedExecution = getReviewFailureExecution(err);
+      // A provider can detect a repository mutation or failed teardown while
+      // handling Ctrl+C. Only a cancellation error should hide that diagnostic.
+      if (
+        err instanceof ReviewCancelledError ||
+        (cancelController.signal.aborted && err === cancelController.signal.reason)
+      ) {
         const message = appendReviewWarnings(
           interruptMessage ?? "Review cancelled by user.",
           reviewWarnings,
         );
         if (jsonMode) {
-          writeJsonError(message, getReviewFailureExecution(err));
+          writeJsonError(message, failedExecution);
         } else if (!cancelController.signal.aborted) {
           console.log(chalk.yellow(`\n${message}`));
         }
@@ -656,7 +663,7 @@ program
               : `${failureMessage} Next action: ${guidance.join(" ")}`,
             reviewWarnings,
           ),
-          getReviewFailureExecution(err),
+          failedExecution,
         );
       } else {
         console.error(chalk.red(`\n${failureMessage}`));
@@ -1574,6 +1581,10 @@ serverCmd
   .action(async () => {
     const config = await loadConfigOrExit();
     const health = await getServerHealth(config.server.port);
+    if (health?.authenticationRequired) {
+      console.log(chalk.yellow(`✗ ${serverAccessMessage(config.server.port)}`));
+      return;
+    }
     if (!health?.healthy) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
       return;

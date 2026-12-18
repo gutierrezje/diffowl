@@ -32,6 +32,7 @@ export async function runV2Review(
   requestedModel: string,
   reasoning: ReasoningSelection,
   health: ServerHealth,
+  onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, onProgress } = options;
   const timeout = AbortSignal.timeout(config.timeout * 1000);
@@ -170,13 +171,23 @@ export async function runV2Review(
     if (totalUsage) result.usage = totalUsage;
     return result;
   } catch (error) {
-    if (options.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-    if (timeout.aborted) throw new ReviewTimeoutError("OpenCode review timed out.");
+    eventsController.abort();
+    const cleanup =
+      sessionId && promptMayBeRunning ? await stopV2Session(client, sessionId) : undefined;
+    if (cleanup) onWarning?.(cleanup);
+    const suffix = cleanup && !onWarning ? ` ${cleanup}` : "";
+    if (options.signal?.aborted)
+      throw new ReviewCancelledError(`Review cancelled by user.${suffix}`, { cause: error });
+    if (timeout.aborted)
+      throw new ReviewTimeoutError(`OpenCode review timed out.${suffix}`, { cause: error });
+    if (suffix) {
+      const message = error instanceof Error ? error.message : "OpenCode review failed.";
+      throw new Error(`${message}${suffix}`, { cause: error });
+    }
     throw error;
   } finally {
     eventsController.abort();
     if (stream?.return) await stream.return().catch(() => {});
-    if (sessionId && promptMayBeRunning) await stopV2Session(client, sessionId);
   }
 }
 
@@ -314,16 +325,48 @@ export function inspectV2Attempt(messages: readonly SessionMessageInfo[], prompt
   return { kind: "completed" as const, text, model: final.model, usage };
 }
 
-async function stopV2Session(client: OpenCodeClient, sessionID: string): Promise<void> {
-  const signal = AbortSignal.timeout(5000);
-  // Queued prompts can survive an interrupt. Cancel them before interrupting active work.
+type V2CleanupClient = {
+  session: {
+    inbox: Pick<OpenCodeClient["session"]["inbox"], "list" | "cancel">;
+    interrupt: OpenCodeClient["session"]["interrupt"];
+  };
+};
+
+export async function stopV2Session(
+  client: V2CleanupClient,
+  sessionID: string,
+): Promise<string | undefined> {
+  const failures: string[] = [];
+  // Queued prompts can survive an interrupt. Give cleanup and interrupt separate deadlines.
+  const inboxSignal = AbortSignal.timeout(5000);
   try {
-    const inbox = await client.session.inbox.list({ sessionID }, { signal });
-    await Promise.allSettled(
-      inbox.map((item) => client.session.inbox.cancel({ sessionID, inboxID: item.id }, { signal })),
+    const inbox = await client.session.inbox.list({ sessionID }, { signal: inboxSignal });
+    const cancelled = await Promise.allSettled(
+      inbox.map((item) =>
+        client.session.inbox.cancel({ sessionID, inboxID: item.id }, { signal: inboxSignal }),
+      ),
     );
-  } catch {}
-  await client.session.interrupt({ sessionID }, { signal }).catch(() => {});
+    if (cancelled.some((result) => result.status === "rejected")) {
+      failures.push(
+        inboxSignal.aborted ? "queued prompt cleanup timed out" : "queued prompt cleanup failed",
+      );
+    }
+  } catch {
+    failures.push(
+      inboxSignal.aborted ? "queued prompt cleanup timed out" : "queued prompt cleanup failed",
+    );
+  }
+  const interruptSignal = AbortSignal.timeout(5000);
+  try {
+    await client.session.interrupt({ sessionID }, { signal: interruptSignal });
+  } catch {
+    failures.push(
+      interruptSignal.aborted ? "session interruption timed out" : "session interruption failed",
+    );
+  }
+  return failures.length
+    ? `OpenCode may still be running this review. ${failures.join(". ")}.`
+    : undefined;
 }
 
 export async function releaseV2Directory(

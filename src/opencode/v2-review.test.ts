@@ -1,8 +1,8 @@
 import type { SessionMessageInfo } from "@opencode/client";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
-import { inspectV2Attempt } from "./v2-review.js";
+import { inspectV2Attempt, stopV2Session } from "./v2-review.js";
 import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
 
 const messages: SessionMessageInfo[] = [
@@ -98,6 +98,68 @@ describe("OpenCode 2 review evidence", () => {
         "prompt",
       ),
     ).toThrow("without an assistant response");
+  });
+});
+
+describe("OpenCode 2 cancellation cleanup", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("interrupts with a fresh deadline after inbox cleanup times out", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const list = vi.fn(
+      (_input: { sessionID: string }, options?: { signal?: AbortSignal }) =>
+        new Promise<never>((_, reject) => {
+          const signal = options?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const cancel = vi.fn(async () => {});
+    const interrupt = vi.fn(
+      async (_input: { sessionID: string }, _options?: { signal?: AbortSignal }) => ({
+        interrupted: true,
+      }),
+    );
+    const cleanup = stopV2Session({ session: { inbox: { list, cancel }, interrupt } }, "session");
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(cleanup).resolves.toContain("queued prompt cleanup timed out");
+    expect(interrupt).toHaveBeenCalledOnce();
+    expect(list.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(interrupt.mock.calls[0]?.[1]?.signal).not.toBe(list.mock.calls[0]?.[1]?.signal);
+    expect(interrupt.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("reports an interrupt failure after successfully cancelling queued prompts", async () => {
+    const cancel = vi.fn(async () => {});
+    const list = vi.fn(async () => [
+      {
+        id: "queued",
+        sessionID: "session",
+        time: { created: 1 },
+        type: "user" as const,
+        payload: { text: "review" },
+        delivery: "queue" as const,
+      },
+    ]);
+    const interrupt = vi.fn(async () => {
+      throw new Error("sensitive response payload");
+    });
+    await expect(
+      stopV2Session({ session: { inbox: { list, cancel }, interrupt } }, "session"),
+    ).resolves.toBe("OpenCode may still be running this review. session interruption failed.");
+    expect(cancel).toHaveBeenCalledWith(
+      { sessionID: "session", inboxID: "queued" },
+      expect.anything(),
+    );
+    expect(interrupt).toHaveBeenCalledOnce();
   });
 });
 

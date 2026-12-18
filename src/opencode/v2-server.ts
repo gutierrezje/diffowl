@@ -156,10 +156,10 @@ export async function createV2Client(
   port: number,
   health: ServerHealth | null,
 ): Promise<OpenCodeClient> {
-  // Health is returned only after the listener's process has been verified.
-  if (!health?.healthy || !health.version?.startsWith("2.")) {
+  if (!health?.healthy || health.verifiedV2?.port !== port || !health.version?.startsWith("2.")) {
     throw new Error("Could not verify the OpenCode 2 server.");
   }
   const { OpenCode } = await import("@opencode/client");
-  return OpenCode.make({ baseUrl: `http://127.0.0.1:${port}`, headers: await v2Headers(port) });
+  const headers = health.verifiedV2.authenticated ? await v2Headers(port) : {};
+  return OpenCode.make({ baseUrl: `http://127.0.0.1:${port}`, headers });
 }

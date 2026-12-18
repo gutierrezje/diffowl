@@ -42,7 +42,8 @@ if (args.includes("--version")) {
       }),
     );
   }
-  if (mode === "mutation" && evidence) await writeFile(evidence, "changed\n");
+  if ((mode === "mutation" || mode === "mutation-hang") && evidence)
+    await writeFile(evidence, "changed\n");
   if (mode === "descendant") {
     const child = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       cleanup: false,
@@ -70,7 +71,8 @@ if (args.includes("--version")) {
         permission_mode: mode === "unsafe-permissions" ? "auto" : "strict",
       },
     });
-    if (mode === "hang") await new Promise(() => setInterval(() => {}, 1_000));
+    if (mode === "hang" || mode === "mutation-hang")
+      await new Promise(() => setInterval(() => {}, 1_000));
     emit({
       event: "step_update",
       step_update: { conversation_id: conversation, step_type: "user_input" },

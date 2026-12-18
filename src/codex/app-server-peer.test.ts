@@ -240,16 +240,32 @@ describe("startAppServerPeer", () => {
       executable: process.execPath,
       args: [fixture],
       env: { MOCK_APP_SERVER_MODE: "hung" },
-      closeTimeoutMs: 50,
+      closeTimeoutMs: 300,
     });
     const pid = peer.pid;
     if (pid === undefined) throw new Error("peer did not expose a pid");
 
+    await expect(peer.request("ready")).resolves.toEqual({ request: "ready" });
     const closing = peer.close();
     expect(peer.close()).toBe(closing);
     await expect(closing).resolves.toMatchObject({ kind: "sigterm", signal: "SIGTERM" });
     expect(() => process.kill(pid, 0)).toThrow();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "escalates a previously signalled child without sending SIGTERM twice",
+    async () => {
+      const peer = startManagedPeer({
+        executable: process.execPath,
+        args: [fixture],
+        env: { MOCK_APP_SERVER_MODE: "malformed-ignore-term" },
+        closeTimeoutMs: 900,
+      });
+
+      await expect(peer.request("invalid")).rejects.toMatchObject({ kind: "malformed-json" });
+      await expect(peer.close()).resolves.toMatchObject({ kind: "sigkill", signal: "SIGKILL" });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "waits for process exit after escalating teardown to SIGKILL",

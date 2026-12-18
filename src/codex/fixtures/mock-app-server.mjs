@@ -71,9 +71,24 @@ if (
   process.exit(2);
 }
 process.stderr.write(`${process.env.MOCK_APP_SERVER_SECRET ?? ""}${"s".repeat(256)}`);
-if (["hung", "cancel-active-hung", "ignores-sigterm", "stdout-eof-hung"].includes(mode))
+if (
+  [
+    "hung",
+    "cancel-active-hung",
+    "ignores-sigterm",
+    "malformed-ignore-term",
+    "stdout-eof-hung",
+  ].includes(mode)
+)
   setInterval(() => {}, 1_000);
 if (mode === "ignores-sigterm") process.on("SIGTERM", () => {});
+if (mode === "malformed-ignore-term") {
+  let receivedTerm = false;
+  process.on("SIGTERM", () => {
+    if (receivedTerm) process.exit(0);
+    receivedTerm = true;
+  });
+}
 if (mode === "cancel-active-close-rejects") {
   const descendant = execa(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
     detached: true,
@@ -900,8 +915,11 @@ input.on("line", (line) => {
     handleMarker(message);
     return;
   }
-  if (["malformed-json", "malformed-envelope"].includes(mode) && isNumber(message.id)) {
-    if (mode === "malformed-json") process.stdout.write("{not-json}\n");
+  if (
+    ["malformed-json", "malformed-envelope", "malformed-ignore-term"].includes(mode) &&
+    isNumber(message.id)
+  ) {
+    if (mode !== "malformed-envelope") process.stdout.write("{not-json}\n");
     else send({ id: message.id });
     return;
   }
@@ -917,7 +935,11 @@ input.on("line", (line) => {
     send({ id: "server-request-1", method: "server.ask", params: { question: "?" } });
     return;
   }
-  if (["immediate", "ignores-sigterm"].includes(mode) && isNumber(message.id)) {
+  if (
+    (["immediate", "ignores-sigterm"].includes(mode) ||
+      (mode === "hung" && message.method === "ready")) &&
+    isNumber(message.id)
+  ) {
     send({ id: message.id, result: { request: message.method } });
     return;
   }

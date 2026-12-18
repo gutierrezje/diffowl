@@ -1,7 +1,7 @@
 import { execa } from "execa";
 import { existsSync } from "node:fs";
-import { readFile, writeFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, realpath, writeFile, unlink } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
@@ -28,6 +28,7 @@ export interface ServerDependencies {
   ) => Promise<ServerResponse>;
   execa: (command: string, args?: string[], options?: ServerCommandOptions) => ServerCommandResult;
   existsSync: (path: string) => boolean;
+  realpath: (path: string) => Promise<string>;
   readFile: (path: string, encoding: "utf-8") => Promise<string>;
   writeFile: (path: string, data: string, encoding: "utf-8") => Promise<void>;
   unlink: (path: string) => Promise<void>;
@@ -50,7 +51,7 @@ type ServerCommandResult = Promise<{ stdout: string | undefined }> & {
 
 const defaultDependencies: ServerDependencies = {
   fetch: async (input, init) => {
-    const response = await fetch(input, init);
+    const response = await fetch(input, { ...init, redirect: "error" });
     return {
       ok: response.ok,
       status: response.status,
@@ -59,6 +60,7 @@ const defaultDependencies: ServerDependencies = {
   },
   execa: (command, args, options) => execa(command, args, options),
   existsSync: (path) => existsSync(path),
+  realpath,
   readFile: (path, encoding) => readFile(path, encoding),
   writeFile: (path, data, encoding) => writeFile(path, data, encoding),
   unlink: (path) => unlink(path),
@@ -71,16 +73,25 @@ export type ServerHealth = {
   healthy: boolean;
   version?: string;
   authenticationRequired?: boolean;
+  verifiedV2?: { port: number; pid: number; authenticated: boolean };
 };
 
-/**
- * Fetch OpenCode server health, including the running server version when reported.
- */
+const v2Info = z.object({ version: z.string().regex(/^2\./), pid: z.number().int().positive() });
+const v2Challenge = z.object({ _tag: z.literal("UnauthorizedError"), message: z.string() });
+const denied = { healthy: false, authenticationRequired: true };
+
+export function serverAccessMessage(port: number): string {
+  return `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`;
+}
+
+/** The legacy health route can identify v1, but cannot authorize a v2 connection. */
 export async function getServerHealth(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
 ): Promise<ServerHealth | null> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  let detectedV2 = false;
   try {
     const fetchHealth = (path: string, headers?: Record<string, string>) => {
       const timeout = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
@@ -92,83 +103,114 @@ export async function getServerHealth(
     };
     const res = await fetchHealth("/global/health");
     if (res.ok) {
-      const parsedBody = ServerHealthResponseSchema.safeParse(await res.json().catch(() => null));
-      if (parsedBody.success) {
-        const health: ServerHealth = { healthy: parsedBody.data.healthy };
-        if (parsedBody.data.version !== undefined) health.version = parsedBody.data.version;
-        return health;
+      const legacy = ServerHealthResponseSchema.safeParse(await res.json().catch(() => null));
+      if (legacy.success) {
+        const { healthy, version } = legacy.data;
+        if (!version?.startsWith("2."))
+          return version === undefined ? { healthy } : { healthy, version };
+        detectedV2 = true;
       }
     }
 
-    // V2 serves the web app at the old health route. Its authenticated info endpoint
-    // identifies the actual server and avoids mistaking an HTML response for v1.
-    let v2 = await fetchHealth("/api/info");
-    const challenge =
-      !v2.ok && v2.status === 401
-        ? z
-            .object({ _tag: z.literal("UnauthorizedError"), message: z.string() })
-            .safeParse(await v2.json().catch(() => null))
-        : undefined;
-    const publicInfo = v2.ok
-      ? z
-          .object({ version: z.string().regex(/^2\./), pid: z.number().positive() })
-          .safeParse(await v2.json().catch(() => null))
-      : undefined;
-    if (!challenge?.success && !publicInfo?.success) return null;
-    // A JSON challenge is not proof of the listener's identity. Check the local
-    // process before sending any configured or generated password.
-    if (!(await isV2ServeListener(port, dependencies))) {
-      return { healthy: false, authenticationRequired: true };
+    const response = await fetchHealth("/api/info");
+    const body = await response.json().catch(() => null);
+    const challenge = response.status === 401 && v2Challenge.safeParse(body).success;
+    let info = v2Info.safeParse(response.ok ? body : null);
+    if (!challenge && !info.success) return detectedV2 ? denied : null;
+    detectedV2 = true;
+    const pid = await v2ListenerPid(port, dependencies);
+    if (!pid) return denied;
+    if (challenge) {
+      const headers = await v2Headers(port);
+      if (!headers["authorization"]) return denied;
+      const authenticated = await fetchHealth("/api/info", headers);
+      if (!authenticated.ok) return denied;
+      info = v2Info.safeParse(await authenticated.json());
     }
-    if (publicInfo?.success) return { healthy: true, version: publicInfo.data.version };
-    const headers = await v2Headers(port);
-    if (Object.keys(headers).length === 0) return { healthy: false, authenticationRequired: true };
-    v2 = await fetchHealth("/api/info", headers);
-    if (!v2.ok) {
-      // An authenticated v2 endpoint returns a JSON error, while a web fallback is HTML.
-      return v2.status === 401 || v2.status === 403
-        ? { healthy: false, authenticationRequired: true }
-        : null;
-    }
-    const info = z
-      .object({ version: z.string().regex(/^2\./), pid: z.number().positive() })
-      .safeParse(await v2.json().catch(() => null));
-    return info.success ? { healthy: true, version: info.data.version } : null;
+    if (!info.success || info.data.pid !== pid) return denied;
+    return {
+      healthy: true,
+      version: info.data.version,
+      verifiedV2: { port, pid, authenticated: challenge },
+    };
   } catch {
     signal?.throwIfAborted();
-    return null;
+    return detectedV2 ? denied : null;
   }
 }
 
-async function isV2ServeListener(port: number, dependencies: ServerDependencies): Promise<boolean> {
-  const pids = await findListenerPids(port, dependencies);
-  for (const pid of pids) {
-    try {
-      const result =
-        process.platform === "win32"
-          ? await dependencies.execa(
-              "powershell",
-              [
-                "-NoProfile",
-                "-Command",
-                `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
-              ],
-              { timeout: 5000 },
-            )
-          : await dependencies.execa("ps", ["-p", String(pid), "-o", "command="], {
-              timeout: 5000,
-            });
-      // Require the executable and subcommand as adjacent arguments.
-      if (
-        /(?:^|\s|["'])[^\s"']*[/\\]opencode(?:\.exe)?["']?\s+serve(?:\s|$)|(?:^|\s)opencode(?:\.exe)?\s+serve(?:\s|$)/i.test(
-          result.stdout ?? "",
-        )
-      ) {
-        return true;
-      }
-    } catch {}
+// Only the current user's native OpenCode process on this exact loopback endpoint
+// may receive credentials. Argument strings and listeners on other interfaces are irrelevant.
+async function v2ListenerPid(
+  port: number,
+  dependencies: ServerDependencies,
+): Promise<number | null> {
+  const run = async (command: string, args: string[]) =>
+    (await dependencies.execa(command, args, { timeout: 5000 })).stdout?.trim() ?? "";
+  if (process.platform === "win32") {
+    const script = `
+      $listeners = @(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort ${port})
+      if ($listeners.Count -ne 1) { exit 1 }
+      $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $listeners[0].OwningProcess)
+      $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+      if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
+      $proc.ProcessId
+      $proc.ExecutablePath`;
+    const [id, image] = (
+      await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])
+    ).split(/\r?\n/);
+    const pid = Number(id);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !image) return null;
+    return (await matchesOpenCodeImage(image, dependencies)) ? pid : null;
   }
-  return false;
+  const endpoint = `127.0.0.1:${port}`;
+  const fields = (
+    await run("lsof", ["-nP", "-a", "-i4TCP@" + endpoint, "-sTCP:LISTEN", "-Fpun"])
+  ).split("\n");
+  const pids = fields.filter((field) => field.startsWith("p"));
+  const pid = Number(pids[0]?.slice(1));
+  if (
+    pids.length !== 1 ||
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    !process.geteuid ||
+    !fields.includes("u" + process.geteuid()) ||
+    !fields.includes("n" + endpoint)
+  )
+    return null;
+  // Inspect the process image independently of its self-reported argv.
+  const image =
+    process.platform === "darwin"
+      ? (await run("lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"]))
+          .split("\n")
+          .find((field) => field.startsWith("n"))
+          ?.slice(1)
+      : await run("readlink", [`/proc/${pid}/exe`]);
+  return image && (await matchesOpenCodeImage(image, dependencies)) ? pid : null;
+}
+
+// npm installs a symlink on Unix and a command shim beside node_modules on Windows.
+// Matching the canonical image prevents a same-named process from impersonating the CLI.
+async function matchesOpenCodeImage(
+  image: string,
+  dependencies: ServerDependencies,
+): Promise<boolean> {
+  if (!isAbsolute(image)) return false;
+  const windows = process.platform === "win32";
+  const { stdout } = await dependencies.execa(windows ? "where" : "which", ["opencode"], {
+    timeout: 5000,
+  });
+  const command = stdout?.split(/\r?\n/)[0]?.trim();
+  if (!command || !isAbsolute(command)) return false;
+  const executable =
+    windows && basename(command).toLowerCase() !== "opencode.exe"
+      ? join(dirname(command), "node_modules", "@opencode", "cli", "bin", "opencode.exe")
+      : command;
+  const [expected, actual] = await Promise.all([
+    dependencies.realpath(executable),
+    dependencies.realpath(image),
+  ]);
+  return relative(expected, actual) === "";
 }
 
 /**
@@ -200,6 +242,7 @@ export async function isServerRunning(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const health = await getServerHealth(port, dependencies, signal);
+  if (health?.authenticationRequired) throw new Error(serverAccessMessage(port));
   return health?.healthy === true;
 }
 
@@ -218,11 +261,7 @@ export async function ensureServer(
   signal?.throwIfAborted();
   const health = await getServerHealth(port, dependencies, signal);
   signal?.throwIfAborted();
-  if (health?.authenticationRequired) {
-    throw new Error(
-      `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`,
-    );
-  }
+  if (health?.authenticationRequired) throw new Error(serverAccessMessage(port));
   if (health?.healthy) {
     const cliVersion = await getInstalledOpencodeVersion(dependencies);
     if (health.version && cliVersion && health.version !== cliVersion) {

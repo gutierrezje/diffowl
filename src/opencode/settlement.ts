@@ -6,8 +6,9 @@ export interface ReviewSettlementCoordinator {
     text: string | undefined;
     error: Error | undefined;
     messageId?: string;
+    model?: string;
   }): boolean;
-  acceptText(text: string, source?: { messageId?: string; reconciled?: boolean }): boolean;
+  acceptText(text: string, source?: ReviewTextSource): boolean;
   finish(): void;
   isSettled(): boolean;
   hasResponse(): boolean;
@@ -21,26 +22,32 @@ export interface ReviewSettlementCoordinator {
   release(): void;
 }
 
+export type ReviewTextSource = { messageId?: string; model?: string; reconciled?: boolean };
+
 export type ReconciliationResult =
   | { kind: "empty" }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; messageId?: string; model?: string }
   | { kind: "review-error"; error: Error }
   | { kind: "transport-error"; error: Error };
 
-type SettlementOutcome = { kind: "resolve"; text: string } | { kind: "reject"; error: Error };
+type SettlementOutcome =
+  | { kind: "resolve"; text: string; source?: ReviewTextSource }
+  | { kind: "reject"; error: Error };
 
 export function createReviewSettlementCoordinator(options: {
   timeoutMs: number;
   reconcile: () => Promise<ReconciliationResult>;
   onAbort: () => void;
   onText?: (text: string) => void;
-  resolve: (text: string) => void;
+  resolve: (text: string, source?: ReviewTextSource) => void;
   reject: (error: Error) => void;
   reconciliationIntervalMs?: number;
 }): ReviewSettlementCoordinator {
   let settled = false;
   let fullResponse = "";
   let currentMessageId: string | undefined;
+  let currentModel: string | undefined;
+  const modelsByMessageId = new Map<string, string>();
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
@@ -52,20 +59,33 @@ export function createReviewSettlementCoordinator(options: {
     clearTimeout(safetyTimeout);
     clearInterval(reconciliationInterval);
     if (outcome.kind === "resolve") {
-      options.resolve(outcome.text);
+      if (outcome.source) options.resolve(outcome.text, outcome.source);
+      else options.resolve(outcome.text);
       return;
     }
     options.onAbort();
     options.reject(outcome.error);
   };
 
-  const acceptText = (text: string, source?: { messageId?: string; reconciled?: boolean }) => {
+  const resolveCurrent = () => {
+    const source: ReviewTextSource = {};
+    if (currentMessageId !== undefined) source.messageId = currentMessageId;
+    if (currentModel !== undefined) source.model = currentModel;
+    settle(
+      Object.keys(source).length
+        ? { kind: "resolve", text: fullResponse, source }
+        : { kind: "resolve", text: fullResponse },
+    );
+  };
+
+  const acceptText = (text: string, source?: ReviewTextSource) => {
     if (settled) return false;
 
     const incomingId = source?.messageId;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage) {
       currentMessageId = incomingId;
+      currentModel = source?.model ?? modelsByMessageId.get(incomingId);
       fullResponse = text;
       lastCheckedLength = 0;
       options.onText?.(fullResponse);
@@ -73,9 +93,14 @@ export function createReviewSettlementCoordinator(options: {
       text.length > fullResponse.length ||
       (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)
     ) {
+      if (source?.reconciled && incomingId === undefined && text !== fullResponse) {
+        currentMessageId = undefined;
+        currentModel = source.model;
+      }
       fullResponse = text;
       options.onText?.(fullResponse);
     }
+    if (source?.model !== undefined && text === fullResponse) currentModel = source.model;
 
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
@@ -83,7 +108,7 @@ export function createReviewSettlementCoordinator(options: {
     if (lengthDelta > 500 || endsWithBrace) {
       lastCheckedLength = fullResponse.length;
       if (looksLikeCompleteStructuredReview(fullResponse)) {
-        settle({ kind: "resolve", text: fullResponse });
+        resolveCurrent();
         return true;
       }
     }
@@ -104,7 +129,7 @@ export function createReviewSettlementCoordinator(options: {
           break;
         case "text":
           lastReconciliationError = undefined;
-          if (acceptText(result.text, { reconciled: true })) return;
+          if (acceptText(result.text, { ...result, reconciled: true })) return;
           break;
         case "empty":
           lastReconciliationError = undefined;
@@ -137,18 +162,26 @@ export function createReviewSettlementCoordinator(options: {
   );
 
   return {
-    acceptAssistantMessage: ({ text, error, messageId }) => {
+    acceptAssistantMessage: ({ text, error, messageId, model }) => {
+      if (messageId !== undefined && model !== undefined) {
+        modelsByMessageId.set(messageId, model);
+        if (messageId === currentMessageId) currentModel = model;
+      }
       if (error) {
         settle({ kind: "reject", error });
         return false;
       }
-      return text ? acceptText(text, messageId !== undefined ? { messageId } : undefined) : false;
+      if (!text) return false;
+      const source: ReviewTextSource = {};
+      if (messageId !== undefined) source.messageId = messageId;
+      if (model !== undefined) source.model = model;
+      return acceptText(text, source);
     },
     acceptText,
     finish: () => {
       if (settled) return;
       if (fullResponse.length > 0) {
-        settle({ kind: "resolve", text: fullResponse });
+        resolveCurrent();
         return;
       }
       settle({

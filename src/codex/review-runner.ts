@@ -47,6 +47,8 @@ import {
 } from "./types.js";
 import packageJson from "../../package.json" with { type: "json" };
 
+const REPOSITORY_CHECK_TIMEOUT_MS = 5_000;
+
 export type CodexReviewInput = ReviewOptions & {
   executable: string;
   args?: readonly string[];
@@ -383,7 +385,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     if (repositoryBefore === undefined) return;
     try {
       const now = performance.now();
-      const repositoryDeadline = deadline > now ? deadline : now + input.closeTimeoutMs;
+      const repositoryDeadline = deadline > now ? deadline : now + REPOSITORY_CHECK_TIMEOUT_MS;
       repositoryAfter = await withDeadline(
         captureRepositoryState(directory, {
           includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
@@ -734,7 +736,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
             includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
             disposable: input.disposableDirectory,
           }),
-          performance.now() + input.closeTimeoutMs,
+          performance.now() + REPOSITORY_CHECK_TIMEOUT_MS,
           "repository-after-close",
         ),
       );

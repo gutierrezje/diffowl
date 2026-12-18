@@ -6,6 +6,46 @@ afterEach(() => {
 });
 
 describe("createReviewSettlementCoordinator", () => {
+  it.each([{ messageId: "repair", model: "new/model" }, { messageId: "repair" }])(
+    "attributes a reconciled repair only to its accepted message %j",
+    async (source) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const resolve = vi.fn(outcome.resolve);
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"repair","findings":[]}';
+      const coordinator = createCoordinator(outcome, {
+        resolve,
+        reconcile: async () => ({ kind: "text", text, ...source }),
+      });
+      coordinator.acceptAssistantMessage({
+        text: "earlier partial response",
+        error: undefined,
+        messageId: "old",
+        model: "old/model",
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(outcome.promise).resolves.toBe(text);
+      expect(resolve).toHaveBeenCalledWith(text, source);
+    },
+  );
+
+  it("uses the model of the streamed message whose text completes", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const resolve = vi.fn(outcome.resolve);
+    const coordinator = createCoordinator(outcome, { resolve });
+    const text = 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}';
+    coordinator.acceptAssistantMessage({
+      text: undefined,
+      error: undefined,
+      messageId: "msg",
+      model: "provider/model",
+    });
+    coordinator.acceptText(text, { messageId: "msg" });
+    await expect(outcome.promise).resolves.toBe(text);
+    expect(resolve).toHaveBeenCalledWith(text, { messageId: "msg", model: "provider/model" });
+  });
+
   it("rejects immediately when SSE reports an error", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
