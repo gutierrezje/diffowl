@@ -2,12 +2,12 @@ import { looksLikeCompleteStructuredReview } from "../review/document.js";
 import { ReviewTimeoutError } from "../review/errors.js";
 
 export interface ReviewSettlementCoordinator {
-  acceptAssistantMessage(result: {
-    text: string | undefined;
-    error: Error | undefined;
-    messageId?: string;
-    model?: string;
-  }): boolean;
+  acceptAssistantMessage(
+    result: ReviewTextSource & {
+      text: string | undefined;
+      error: Error | undefined;
+    },
+  ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
   finish(): void;
   isSettled(): boolean;
@@ -22,12 +22,17 @@ export interface ReviewSettlementCoordinator {
   release(): void;
 }
 
-export type ReviewTextSource = { messageId?: string; model?: string; reconciled?: boolean };
+export type ReviewTextSource = {
+  messageId?: string;
+  model?: string;
+  createdAt?: number;
+  reconciled?: boolean;
+};
 
 export type ReconciliationResult =
   | { kind: "empty" }
-  | { kind: "text"; text: string; messageId?: string; model?: string }
-  | { kind: "review-error"; error: Error; messageId?: string }
+  | ({ kind: "text"; text: string } & ReviewTextSource)
+  | ({ kind: "review-error"; error: Error } & ReviewTextSource)
   | { kind: "transport-error"; error: Error };
 
 type SettlementOutcome =
@@ -47,13 +52,28 @@ export function createReviewSettlementCoordinator(options: {
   let fullResponse = "";
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
+  let currentCreatedAt: number | undefined;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
-  const isSuperseded = (id?: string) => id !== undefined && superseded.has(id);
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
   let lastReconciliationError: Error | undefined;
+
+  // Match OpenCode's session cursor (creation time, then message ID). Older
+  // payloads can lack timestamps, so keep identities already superseded too.
+  const messageOrder = (source?: ReviewTextSource) => {
+    if (!source?.messageId) return currentCreatedAt === undefined ? "unknown" : "stale";
+    if (source.messageId === currentMessageId) return "current";
+    if (superseded.has(source.messageId)) return "stale";
+    if (currentMessageId === undefined) return "newer";
+    if (currentCreatedAt === undefined) return "unknown";
+    // Once there is timestamped evidence, an unorderable ID cannot displace it.
+    if (source.createdAt === undefined) return "stale";
+    if (source.createdAt === currentCreatedAt)
+      return source.messageId < currentMessageId ? "stale" : "newer";
+    return source.createdAt < currentCreatedAt ? "stale" : "newer";
+  };
 
   const settle = (outcome: SettlementOutcome) => {
     if (settled) return;
@@ -82,12 +102,13 @@ export function createReviewSettlementCoordinator(options: {
 
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
-    if (settled || isSuperseded(incomingId)) return false;
+    if (settled || messageOrder(source) === "stale") return false;
 
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage) {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
+      currentCreatedAt = source?.createdAt;
       currentModel = source?.model;
       fullResponse = text;
       lastCheckedLength = 0;
@@ -98,11 +119,14 @@ export function createReviewSettlementCoordinator(options: {
     ) {
       if (source?.reconciled && incomingId === undefined && text !== fullResponse) {
         currentMessageId = undefined;
+        currentCreatedAt = undefined;
         currentModel = source.model;
       }
       fullResponse = text;
       options.onText?.(fullResponse);
     }
+    if (incomingId !== undefined && source?.createdAt !== undefined)
+      currentCreatedAt = source.createdAt;
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
@@ -126,12 +150,11 @@ export function createReviewSettlementCoordinator(options: {
       const messageAtRequest = currentMessageId;
       let result = await options.reconcile();
       // A persisted snapshot may predate a newer message received over the stream.
-      if (
-        (result.kind === "text" || result.kind === "review-error") &&
-        (isSuperseded(result.messageId) ||
-          (currentMessageId !== messageAtRequest && result.messageId !== currentMessageId))
-      ) {
-        result = { kind: "empty" };
+      if (result.kind === "text" || result.kind === "review-error") {
+        const order = messageOrder(result);
+        if (order === "stale" || (order === "unknown" && currentMessageId !== messageAtRequest)) {
+          result = { kind: "empty" };
+        }
       }
       switch (result.kind) {
         case "review-error":
@@ -175,16 +198,15 @@ export function createReviewSettlementCoordinator(options: {
   );
 
   return {
-    acceptAssistantMessage: ({ text, error, messageId, model }) => {
-      if (settled || isSuperseded(messageId)) return false;
+    acceptAssistantMessage: ({ text, error, ...source }) => {
+      const order = messageOrder(source);
+      if (settled || order === "stale") return false;
       if (error) {
         settle({ kind: "reject", error });
         return false;
       }
-      if (!text && messageId === undefined) return false;
-      const source: ReviewTextSource = {};
-      if (messageId !== undefined) source.messageId = messageId;
-      if (model !== undefined) source.model = model;
+      // Untimed metadata alone cannot displace a response already in progress.
+      if (!text && order === "unknown") return false;
       return acceptText(text ?? "", source);
     },
     acceptText,

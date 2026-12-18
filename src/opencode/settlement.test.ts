@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractSessionMessageResult } from "./client.js";
+import { extractSessionMessageResult, normalizeOpenCodeEvent } from "./client.js";
 import { createReviewSettlementCoordinator, type ReconciliationResult } from "./settlement.js";
 
 afterEach(() => {
@@ -186,6 +186,54 @@ describe("createReviewSettlementCoordinator", () => {
     coordinator.finish();
 
     await expect(outcome.promise).resolves.toBe(sseText);
+  });
+
+  it.each([
+    { id: "late", time: { created: 10 } },
+    { id: "before", time: { created: 20 } },
+    { id: "untimed", time: null },
+  ])("keeps the newer polled response through delayed events from $id", async ({ id, time }) => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
+    const info = {
+      role: "assistant",
+      sessionID: "s",
+      providerID: "provider",
+      id: "current",
+      modelID: "new",
+      time: { created: 20 },
+    };
+    let text = "in progress";
+    const resolve = vi.fn(outcome.resolve);
+    const coordinator = createCoordinator(outcome, {
+      resolve,
+      reconcile: async () =>
+        extractSessionMessageResult({
+          data: [{ info, parts: [{ type: "text", text }] }],
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const event = normalizeOpenCodeEvent({
+      payload: {
+        type: "message.updated",
+        properties: { info: { ...info, id, time, modelID: "old" } },
+      },
+    });
+    if (event?.type !== "assistant-message") throw new Error("Expected assistant metadata.");
+    coordinator.acceptAssistantMessage({ ...event, text: undefined, error: undefined });
+    expect(coordinator.hasResponse()).toBe(true);
+    coordinator.acceptText(latest.replace("new", "old"), event);
+    coordinator.acceptAssistantMessage({
+      ...event,
+      text: undefined,
+      error: new Error("old failure"),
+    });
+    expect(coordinator.isSettled()).toBe(false);
+    text = latest;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(resolve).toHaveBeenCalledWith(latest, { messageId: "current", model: "provider/new" });
+    await expect(outcome.promise).resolves.toBe(latest);
   });
 
   it.each(["text", "error"] as const)(

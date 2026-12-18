@@ -3,7 +3,11 @@ import { z } from "zod";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { resolveReviewDocument, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import { ReviewCancelledError } from "../review/errors.js";
-import { createReviewSettlementCoordinator, type ReconciliationResult } from "./settlement.js";
+import {
+  createReviewSettlementCoordinator,
+  type ReconciliationResult,
+  type ReviewTextSource,
+} from "./settlement.js";
 import {
   buildToolPolicy,
   extractPermissionRequestFromPayload,
@@ -99,6 +103,7 @@ type OpenCodeEvent =
       error?: Error;
       usage?: ReviewUsage;
       model?: string;
+      createdAt?: number;
     }
   | { type: "session-status"; sessionId: string; status: string; message?: string }
   | { type: "session-idle"; sessionId: string };
@@ -244,6 +249,7 @@ function normalizeAssistantMessage(
     event.error = new Error(describeSessionError(value.error) || "Review failed");
   }
   if (usage) event.usage = usage;
+  if (value.time) event.createdAt = value.time.created;
   if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
@@ -334,7 +340,7 @@ export async function runReview(
   );
   recordTiming(timings, onProgress, "event-stream", "OpenCode event stream connection", eventStart);
   const usageByMessageId = new Map<string, ReviewUsage>();
-  const assistantMessageIds = new Set<string>();
+  const assistants = new Map<string, ReviewTextSource>();
   const textPartsByMessageId = new Map<string, Map<string, string>>();
   const consumedMessageIds = new Set<string>();
   const ignoreRawTexts = new Set<string>();
@@ -424,27 +430,25 @@ export async function runReview(
             if (consumedMessageIds.has(normalized.messageId)) break;
             attemptMessageIds.add(normalized.messageId);
             const text = updateTextPart(textPartsByMessageId, normalized);
-            if (assistantMessageIds.has(normalized.messageId)) {
-              attempt.settlement.acceptText(text, { messageId: normalized.messageId });
-            }
+            const source = assistants.get(normalized.messageId);
+            if (source) attempt.settlement.acceptText(text, source);
             break;
           }
           case "assistant-message": {
             if (consumedMessageIds.has(normalized.messageId)) break;
             attemptMessageIds.add(normalized.messageId);
-            assistantMessageIds.add(normalized.messageId);
             if (normalized.usage) {
               usageByMessageId.set(normalized.messageId, normalized.usage);
             }
             const parts = textPartsByMessageId.get(normalized.messageId);
             const text = parts ? [...parts.values()].join("") : undefined;
-            const assistant: Parameters<typeof attempt.settlement.acceptAssistantMessage>[0] = {
-              text,
-              error: normalized.error,
+            const source: ReviewTextSource = assistants.get(normalized.messageId) ?? {
               messageId: normalized.messageId,
             };
-            if (normalized.model !== undefined) assistant.model = normalized.model;
-            attempt.settlement.acceptAssistantMessage(assistant);
+            if (normalized.model !== undefined) source.model = normalized.model;
+            if (normalized.createdAt !== undefined) source.createdAt = normalized.createdAt;
+            assistants.set(normalized.messageId, source);
+            attempt.settlement.acceptAssistantMessage({ ...source, text, error: normalized.error });
             break;
           }
           case "session-status": {
@@ -632,13 +636,15 @@ export function extractSessionMessageResult(
       continue;
     }
 
+    const source: ReviewTextSource = {};
+    if (messageId.success) source.messageId = messageId.data;
+    if (info.time) source.createdAt = info.time.created;
     if (info.error) {
-      const result: ReconciliationResult = {
+      return {
         kind: "review-error",
         error: new Error(`OpenCode session failed: ${describeSessionError(info.error)}`),
+        ...source,
       };
-      if (messageId.success) result.messageId = messageId.data;
-      return result;
     }
 
     if (!Array.isArray(parts)) continue;
@@ -650,11 +656,9 @@ export function extractSessionMessageResult(
     const text = textParts.join("");
     if (text && options?.ignoreRawTexts?.has(text)) continue;
     if (text) {
-      const result: Extract<ReconciliationResult, { kind: "text" }> = { kind: "text", text };
-      if (messageId.success) result.messageId = messageId.data;
       const model = StoredAssistantModelSchema.safeParse(data[index]);
-      if (model.success) result.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
-      return result;
+      if (model.success) source.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
+      return { kind: "text", text, ...source };
     }
   }
 
