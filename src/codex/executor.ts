@@ -77,7 +77,7 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
         model: options.model,
         timeoutMs: reviewTimeoutMs,
         interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
-        closeTimeoutMs: options.closeTimeoutMs ?? 5_000,
+        closeTimeoutMs: options.closeTimeoutMs ?? 30_000,
         includeIgnoredRepositoryPaths: options.includeIgnoredRepositoryPaths ?? false,
       };
       if (options.reasoningVariant !== undefined) {

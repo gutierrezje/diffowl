@@ -26,6 +26,11 @@ The compatibility check and App Server review share the configured review
 timeout. `protocolTimeoutMs` is an additional cap on the compatibility phase,
 not a separate extension to the review budget.
 
+Shutdown has a separate 30-second default budget. Codex can take several
+seconds to drain a loaded thread after stdin closes. DiffOwl allows 26 seconds
+for a clean exit, then reserves two seconds each for SIGTERM and SIGKILL.
+A forced exit invalidates the review even if the report passed validation.
+
 Cancellation interrupts the active turn and requires an acknowledged interrupt,
 terminal `interrupted` state, clean EOF, process exit, and a final unchanged
 repository snapshot.

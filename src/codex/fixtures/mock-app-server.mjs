@@ -944,6 +944,10 @@ input.on("line", (line) => {
 });
 
 input.on("close", () => {
+  if (process.env.MOCK_CLI_MODE === "slow-shutdown") {
+    setTimeout(() => process.exit(0), 2_000);
+    return;
+  }
   if (mode === "timeout-active-mutates-restores") rmSync("codex-mutated.txt", { force: true });
   if (mode === "teardown-mutates")
     writeFileSync("codex-mutated-on-close.txt", "teardown mutation\n");

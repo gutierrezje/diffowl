@@ -25,13 +25,14 @@ const config: DiffOwlConfig = {
 };
 
 describe("createCodexReviewExecutor", () => {
-  it("checks compatibility before running one native-schema review", async () => {
+  it("checks compatibility and waits for clean shutdown after a native-schema review", async () => {
     const statuses: string[] = [];
     const executor = createCodexReviewExecutor({
       command: {
         executable: process.execPath,
         prefixArgs: [cliFixture],
         env: {
+          MOCK_CLI_MODE: "slow-shutdown",
           MOCK_APP_SERVER_MODE: "output-schema-default",
           MOCK_APP_SERVER_MODEL: "gpt-5-codex",
           MOCK_APP_SERVER_REASONING_VARIANT: "thinking",
@@ -43,7 +44,6 @@ describe("createCodexReviewExecutor", () => {
       reasoningVariant: "thinking",
       protocolTimeoutMs: 10_000,
       interruptTimeoutMs: 300,
-      closeTimeoutMs: 500,
     });
 
     const execution = await executor.execute({
