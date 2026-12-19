@@ -62,6 +62,7 @@ export function createReviewSettlementCoordinator(options: {
   let storedFinal = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
+  const intermediateIds = new Set<string>();
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
@@ -116,13 +117,15 @@ export function createReviewSettlementCoordinator(options: {
     const incomingId = source?.messageId;
     if (settled) return false;
     const order = messageOrder(source);
-    if (source?.intermediate && incomingId) {
+    if (incomingId && (source?.intermediate || intermediateIds.has(incomingId))) {
       // Step identity is definitive even if its order is unknown. Only a
       // current or provably newer step can invalidate the buffered reply.
-      superseded.add(incomingId);
+      intermediateIds.add(incomingId);
       if (order !== "newer" && order !== "current") return false;
-      if (order === "newer" && currentMessageId) superseded.add(currentMessageId);
-      if (order === "newer" || source.createdAt !== undefined) currentCreatedAt = source.createdAt;
+      if (order === "newer" && currentMessageId && !intermediateIds.has(currentMessageId))
+        superseded.add(currentMessageId);
+      if (order === "newer" || source?.createdAt !== undefined)
+        currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
       currentModel = undefined;
       storedFinal = false;
@@ -139,7 +142,8 @@ export function createReviewSettlementCoordinator(options: {
     else if (storedFinal && !finalSnapshot) return false;
     if (finalSnapshot) storedFinal = true;
     if (isNewMessage) {
-      if (currentMessageId !== undefined) superseded.add(currentMessageId);
+      if (currentMessageId !== undefined && !intermediateIds.has(currentMessageId))
+        superseded.add(currentMessageId);
       currentMessageId = incomingId;
       currentCreatedAt = source?.createdAt;
       currentModel = source?.model;
@@ -240,7 +244,11 @@ export function createReviewSettlementCoordinator(options: {
     acceptAssistantMessage: ({ text, error, ...source }) => {
       const order = messageOrder(source);
       if (settled) return false;
-      if (source.intermediate && !error) return acceptText("", source);
+      if (
+        !error &&
+        (source.intermediate || (source.messageId && intermediateIds.has(source.messageId)))
+      )
+        return acceptText("", source);
       if (order === "stale") return false;
       if (error) {
         settle({ kind: "reject", error });

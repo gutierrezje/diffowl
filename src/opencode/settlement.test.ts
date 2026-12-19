@@ -143,6 +143,29 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["stream", "poll", "text"])(
+    "uses late %s timing for a known tool step without accepting its text",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const tool = 'FINAL_REVIEW_JSON\n{"summary":"TOOL","findings":[]}';
+      const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({ kind: "intermediate", messageId: "step", createdAt: 3 }),
+      });
+      coordinator.acceptText("partial", { messageId: "first", createdAt: 1 });
+      const step = { messageId: "step", intermediate: true, text: undefined, error: undefined };
+      coordinator.acceptAssistantMessage(step);
+      if (channel === "stream") coordinator.acceptAssistantMessage({ ...step, createdAt: 3 });
+      else if (channel === "poll") await vi.advanceTimersByTimeAsync(1000);
+      else coordinator.acceptText(tool, { messageId: "step", createdAt: 3 });
+      expect(coordinator.acceptText(tool, { messageId: "step", createdAt: 3 })).toBe(false);
+      expect(coordinator.acceptText(tool, { messageId: "old", createdAt: 2 })).toBe(false);
+      expect(coordinator.acceptText(final, { messageId: "last", createdAt: 4 })).toBe(true);
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {
