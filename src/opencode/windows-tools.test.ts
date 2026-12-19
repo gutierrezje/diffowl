@@ -32,6 +32,22 @@ describe("Windows OpenCode executables", () => {
     expect(canAccess).toHaveBeenNthCalledWith(3, v2);
   });
 
+  it.each(["nested", "hoisted"])(
+    "handles a %s Windows platform package in an older v1 install",
+    async (kind) => {
+      const modules = "C:\\node\\node_modules";
+      const launcher = modules + "\\opencode-ai\\bin\\opencode";
+      const prefix = kind === "nested" ? modules + "\\opencode-ai\\node_modules" : modules;
+      const image = prefix + "\\opencode-windows-" + process.arch + "\\bin\\opencode.exe";
+      const access = async (path: string) => {
+        if (path !== image && path !== launcher) throw new Error("not found");
+      };
+      await expect(
+        windowsOpenCodeExecutable("C:\\node\\opencode.cmd", access, undefined, "v1"),
+      ).resolves.toBe(image);
+    },
+  );
+
   it("does not fall back to the other version when the package is missing", async () => {
     const shim = "C:\\node\\opencode.cmd";
     const canAccess = vi
@@ -44,7 +60,11 @@ describe("Windows OpenCode executables", () => {
     await expect(windowsOpenCodeExecutable(shim, canAccess, undefined, "v1")).rejects.toThrow(
       "Reinstall opencode-ai",
     );
-    expect(canAccess).toHaveBeenCalledTimes(2);
+    expect(canAccess).toHaveBeenCalledTimes(3);
+    expect(canAccess).toHaveBeenNthCalledWith(
+      3,
+      "C:\\node\\node_modules\\opencode-ai\\bin\\opencode",
+    );
     expect(canAccess).toHaveBeenNthCalledWith(
       1,
       "C:\\node\\node_modules\\@opencode\\cli\\bin\\opencode.exe",

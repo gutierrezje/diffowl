@@ -519,13 +519,18 @@ async function spawnServer(
 
   const { command, version } = await withExecutableLookupDeadline(signal, async (check) => {
     const installation = await inspectInstallation(dependencies, check);
-    if (process.platform !== "win32" || !installation.version?.startsWith("2.")) {
+    if (
+      process.platform !== "win32" ||
+      !installation.version ||
+      !/^[12]\./.test(installation.version)
+    ) {
       return installation;
     }
     const command = await windowsOpenCodeExecutable(
       installation.command,
       dependencies.access,
       check,
+      installation.version.startsWith("1.") ? "v1" : "v2",
     );
     return { ...installation, command };
   });

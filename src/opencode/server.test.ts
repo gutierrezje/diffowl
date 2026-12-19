@@ -1403,35 +1403,48 @@ describe("OpenCode executable lifecycle", () => {
     expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
   });
 
-  it("keeps the Windows shim for OpenCode 1", async () => {
+  it("owns the native Windows v1 child through a failed health check", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     vi.useFakeTimers();
     const shim = "C:\\node\\opencode.cmd";
+    const executable = "C:\\node\\node_modules\\opencode-ai\\bin\\opencode.exe";
     const child = fakeServeChild(12345);
-    let started = false;
-    mocks.fetch.mockImplementation(async () => {
-      if (!started) throw new Error("not listening");
-      return { ok: true, json: async () => ({ healthy: true, version: "1.17.7" }) };
+    mocks.readFile.mockResolvedValue("12345");
+    mocks.unlink.mockResolvedValue(undefined);
+    mocks.fetch.mockRejectedValueOnce(new Error("not listening")).mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
     });
     mocks.execa.mockImplementation((command, args) => {
       if (command === shim && args?.[0] === "--version")
         return Promise.resolve({ stdout: "1.17.7" });
-      if (command === shim && args?.[0] === "serve") {
-        started = true;
-        return child;
-      }
+      if (args?.[0] === "serve") return child;
       return Promise.resolve({ stdout: "" });
     });
     const result = expect(
-      ensureServer(4096, { ...dependencies, windowsOpenCode: async () => shim }),
-    ).resolves.toEqual({ healthy: true, version: "1.17.7" });
+      ensureServer(4096, {
+        ...dependencies,
+        windowsOpenCode: async () => shim,
+        access: async (path) => {
+          if (path !== executable) throw new Error("not found");
+        },
+      }),
+    ).rejects.toThrow("verify or authenticate");
     await vi.runAllTimersAsync();
     await result;
     expect(mocks.execa).toHaveBeenCalledWith(
-      shim,
+      executable,
       ["serve", "--port", "4096"],
       expect.objectContaining({ detached: true }),
     );
+    expect(mocks.execa).not.toHaveBeenCalledWith(
+      shim,
+      ["serve", "--port", "4096"],
+      expect.anything(),
+    );
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
   });
 
   it("refuses to launch an OpenCode 2 shim when its native executable is missing", async () => {

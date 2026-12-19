@@ -28,8 +28,8 @@ export async function windowsOpenCode(
   throw new Error("opencode not found on PATH.");
 }
 
-// Resolve the native binary behind npm's Windows shim. OpenCode 2 launches it
-// directly so the managed PID is also the listener PID.
+// Launch the native binary behind npm's Windows shim so the child handle
+// and PID belong to the server itself, including on failed startup.
 export async function windowsOpenCodeExecutable(
   command: string,
   canAccess: (file: string) => Promise<void> = access,
@@ -47,16 +47,54 @@ export async function windowsOpenCodeExecutable(
   const packageDir =
     version === "v1" ? win32.join(modules, "opencode-ai") : win32.join(modules, "@opencode", "cli");
   const executable = win32.join(packageDir, "bin", "opencode.exe");
+  const available = async (path: string) => {
+    signal?.throwIfAborted();
+    const found = await canAccess(path).then(
+      () => true,
+      () => false,
+    );
+    signal?.throwIfAborted();
+    return found;
+  };
+  if (await available(executable)) return executable;
+  if (version === "v2") {
+    throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
+  }
+
+  // Older opencode-ai launchers use a platform package. Stay within this
+  // installation and check its nested dependencies before npm's hoisted ones.
+  if (await available(win32.join(packageDir, "bin", "opencode"))) {
+    const name = "opencode-windows-" + process.arch;
+    for (const root of [win32.join(packageDir, "node_modules"), modules]) {
+      const standard = win32.join(root, name, "bin", "opencode.exe");
+      const baseline = win32.join(root, name + "-baseline", "bin", "opencode.exe");
+      const hasStandard = await available(standard);
+      if (process.arch === "x64" && (await available(baseline))) {
+        if (!hasStandard || !(await supportsAvx2(signal))) return baseline;
+      }
+      if (hasStandard) return standard;
+    }
+  }
+  throw new Error("Could not locate the OpenCode 1 executable. Reinstall opencode-ai.");
+}
+
+// Match the legacy launcher's CPU choice when both x64 packages are present.
+async function supportsAvx2(signal?: AbortSignal) {
+  const { execa } = await import("execa");
+  const script = `$cpu = Add-Type -Name CPU -Namespace Win32 -PassThru -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(int feature);'
+    $cpu::IsProcessorFeaturePresent(40)`;
   try {
-    await canAccess(executable);
+    const { stdout } = await execa(
+      windowsSystemTool("powershell"),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { timeout: 3000, ...(signal && { cancelSignal: signal }) },
+    );
+    signal?.throwIfAborted();
+    return stdout.trim().toLowerCase() === "true";
   } catch {
     signal?.throwIfAborted();
-    const packageName = version === "v1" ? "opencode-ai" : "@opencode/cli";
-    const major = version === "v1" ? "1" : "2";
-    throw new Error(`Could not locate the OpenCode ${major} executable. Reinstall ${packageName}.`);
+    return false;
   }
-  signal?.throwIfAborted();
-  return executable;
 }
 
 export function windowsSystemTool(command: string): string {
