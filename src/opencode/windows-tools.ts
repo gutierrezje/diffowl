@@ -1,4 +1,4 @@
-import { access } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import { win32 } from "node:path";
 
 // Windows command lookup implicitly searches the checkout first. Only consider
@@ -35,6 +35,7 @@ export async function windowsOpenCodeExecutable(
   canAccess: (file: string) => Promise<void> = access,
   signal?: AbortSignal,
   version: "v1" | "v2" = "v2",
+  resolvePath: (path: string) => Promise<string> = realpath,
 ): Promise<string> {
   signal?.throwIfAborted();
   if (win32.basename(command).toLowerCase() === "opencode.exe") return command;
@@ -61,11 +62,18 @@ export async function windowsOpenCodeExecutable(
     throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
   }
 
-  // Older opencode-ai launchers use a platform package. Stay within this
-  // installation and check its nested dependencies before npm's hoisted ones.
-  if (await available(win32.join(packageDir, "bin", "opencode"))) {
+  // Older v1 launchers resolve from their real directory, including inside
+  // pnpm's virtual store. They prefer the nearest package before CPU variants.
+  const launcher = win32.join(packageDir, "bin", "opencode");
+  if (await available(launcher)) {
+    const actual = win32.dirname(win32.dirname(await resolvePath(launcher)));
+    signal?.throwIfAborted();
     const name = "opencode-windows-" + process.arch;
-    for (const root of [win32.join(packageDir, "node_modules"), modules]) {
+    const roots = new Set([win32.join(actual, "node_modules")]);
+    const siblings = win32.dirname(actual);
+    if (win32.basename(siblings).toLowerCase() === "node_modules") roots.add(siblings);
+    roots.add(modules);
+    for (const root of roots) {
       const standard = win32.join(root, name, "bin", "opencode.exe");
       const baseline = win32.join(root, name + "-baseline", "bin", "opencode.exe");
       const hasStandard = await available(standard);

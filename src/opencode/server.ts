@@ -345,7 +345,13 @@ async function matchesOpenCodeImage(
         if (!version || !/^[12]\./.test(version)) return false;
         if (version.startsWith("1.")) layout = "v1";
       }
-      executable = await windowsOpenCodeExecutable(command, dependencies.access, check, layout);
+      executable = await windowsOpenCodeExecutable(
+        command,
+        dependencies.access,
+        check,
+        layout,
+        dependencies.realpath,
+      );
     }
     check.throwIfAborted();
     const [expected, actual] = await Promise.all([
@@ -531,6 +537,7 @@ async function spawnServer(
       dependencies.access,
       check,
       installation.version.startsWith("1.") ? "v1" : "v2",
+      dependencies.realpath,
     );
     return { ...installation, command };
   });

@@ -32,18 +32,31 @@ describe("Windows OpenCode executables", () => {
     expect(canAccess).toHaveBeenNthCalledWith(3, v2);
   });
 
-  it.each(["nested", "hoisted"])(
+  it.each(["nested", "hoisted", "linked"])(
     "handles a %s Windows platform package in an older v1 install",
     async (kind) => {
       const modules = "C:\\node\\node_modules";
       const launcher = modules + "\\opencode-ai\\bin\\opencode";
-      const prefix = kind === "nested" ? modules + "\\opencode-ai\\node_modules" : modules;
+      const realModules =
+        kind === "linked" ? modules + "\\.pnpm\\opencode-ai@1.2.1\\node_modules" : modules;
+      const prefix = kind === "nested" ? realModules + "\\opencode-ai\\node_modules" : realModules;
       const image = prefix + "\\opencode-windows-" + process.arch + "\\bin\\opencode.exe";
       const access = async (path: string) => {
-        if (path !== image && path !== launcher) throw new Error("not found");
+        const baseline = modules + "\\opencode-windows-x64-baseline\\bin\\opencode.exe";
+        if (path !== image && path !== launcher && !(kind === "nested" && path === baseline))
+          throw new Error("not found");
       };
       await expect(
-        windowsOpenCodeExecutable("C:\\node\\opencode.cmd", access, undefined, "v1"),
+        windowsOpenCodeExecutable(
+          "C:\\node\\opencode.cmd",
+          access,
+          undefined,
+          "v1",
+          async (path) => {
+            expect(path).toBe(launcher);
+            return realModules + "\\opencode-ai\\bin\\opencode";
+          },
+        ),
       ).resolves.toBe(image);
     },
   );
