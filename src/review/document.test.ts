@@ -331,6 +331,97 @@ describe("parseStructuredReview", () => {
   });
 });
 
+describe("review finding deduplication", () => {
+  it.each(["marker", "native-json"] as const)("preserves distinct findings in %s mode", (mode) => {
+    const identities = [];
+    for (const severity of ["warning", "info"]) {
+      for (const file of ["src/a.ts", "src/a.ts:1", "src/a.ts:2"]) {
+        for (const line of [1, 2]) {
+          for (const title of ["missing", "1:missing", "2:missing"]) {
+            identities.push({ severity, file, line, title });
+          }
+        }
+      }
+    }
+
+    // Ordered pairs cover both input orders, including paths and titles containing colons.
+    for (const first of identities) {
+      for (const second of identities) {
+        const firstFinding = {
+          ...first,
+          body: "First body",
+          confidence: "high",
+          evidence: "First evidence",
+        };
+        const secondFinding = { ...second, body: "Second body", confidence: "low" };
+        const json = JSON.stringify({
+          summary: "Review",
+          findings: [firstFinding, { ...secondFinding, evidence: null }],
+        });
+        const inspection =
+          mode === "marker"
+            ? inspectReviewText(`${REVIEW_JSON_MARKER}\n${json}`)
+            : inspectNativeReviewText(json);
+        if (inspection.kind !== "valid") throw new Error("Expected a valid review");
+        const sameIdentity =
+          first.severity === second.severity &&
+          first.file === second.file &&
+          first.line === second.line &&
+          first.title === second.title;
+        expect(inspection.report.findings).toEqual(
+          sameIdentity ? [firstFinding] : [firstFinding, secondFinding],
+        );
+      }
+    }
+  });
+
+  it.each(["marker", "native-json"] as const)(
+    "deduplicates normalized paths and titles in %s mode",
+    (mode) => {
+      const findings = [
+        {
+          severity: mode === "marker" ? "WARNING" : "warning",
+          file: "./src\\a.ts",
+          line: mode === "marker" ? "01" : 1,
+          title: "  Missing check  ",
+          body: "First body",
+          confidence: "high",
+          evidence: "First evidence",
+        },
+        {
+          severity: "warning",
+          file: "src/a.ts",
+          line: 1,
+          title: "Missing check",
+          body: "Second body",
+          confidence: "low",
+          evidence: null,
+        },
+      ];
+      const json = JSON.stringify({ summary: "Review", findings });
+      const inspection =
+        mode === "marker"
+          ? inspectReviewText(`${REVIEW_JSON_MARKER}\n${json}`)
+          : inspectNativeReviewText(json);
+      expect(inspection).toEqual({
+        kind: "valid",
+        report: {
+          summary: "Review",
+          findings: [
+            {
+              ...findings[0],
+              severity: "warning",
+              file: "src/a.ts",
+              line: 1,
+              title: "Missing check",
+            },
+          ],
+        },
+      });
+    },
+  );
+});
+
 describe("inspectNativeReviewText", () => {
   it("validates a complete marker-free review document", () => {
     expect(inspectNativeReviewText('{"summary":"No issues.","findings":[]}')).toEqual({
