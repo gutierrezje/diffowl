@@ -404,6 +404,9 @@ function extractSymbols(content: string): string[] {
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
+  // A pure copy has no hunks, so the destination is the only source of its code.
+  if (file.status === "copied" && file.additions === 0 && file.deletions === 0) return true;
+
   const totalLines = content.split("\n").length;
   if (content.length <= MAX_INLINE_FILE_CHARS && totalLines <= MAX_INLINE_FILE_LINES) {
     return true;

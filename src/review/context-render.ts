@@ -1,5 +1,6 @@
 import { extname } from "node:path";
 import { parseDiffPatches } from "../git/diff.js";
+import { fence } from "./fence.js";
 import type {
   RenderedReviewContext,
   RenderReviewContextOptions,
@@ -313,15 +314,6 @@ function truncateText(text: string, maxChars: number) {
     text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
     truncated: true,
   };
-}
-
-function fence(content: string, language = ""): string {
-  let longest = 0;
-  for (const match of content.matchAll(/`+/g)) {
-    longest = Math.max(longest, match[0].length);
-  }
-  const delimiter = "`".repeat(Math.max(3, longest + 1));
-  return `${delimiter}${language}\n${content}${content.endsWith("\n") ? "" : "\n"}${delimiter}`;
 }
 
 function languageForPath(path: string): string {

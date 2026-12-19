@@ -149,6 +149,45 @@ describe("Git patches in the default review context", () => {
     expect(renderReviewContext(context)).toContain("copy to new file.ts");
   });
 
+  it.each([false, true])(
+    "includes bounded destination content for a metadata-only copy, edited=%s",
+    async (edited) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "diff.renames", "copies");
+      const original = Array.from({ length: 1_200 }, (_, index) => `original line ${index}\n`).join(
+        "",
+      );
+      await put("old file.txt", original);
+      await git("add", "-A");
+      await git("commit", "--quiet", "-m", "base");
+      await put(
+        "new file.txt",
+        edited ? original.replace("original line 500", "changed line 500") : original,
+      );
+      await put("old file.txt", original + "source change\n");
+      await git("add", "-A");
+
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+      const copy = snapshot.diff.files.find((file) => file.path === "new file.txt");
+      expect(copy?.status).toBe("copied");
+      expect(copy?.additions).toBe(edited ? 1 : 0);
+      const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+      const content = context.changedFiles.find(
+        (file) => file.file.path === "new file.txt",
+      )?.content;
+      expect(content).toMatchObject({ status: "loaded", render: edited ? "diff-only" : "full" });
+      const section = renderReviewContext(context)
+        .split("### File Context: new file.txt")[1]
+        ?.split("### File Context:")[0];
+      if (edited) expect(section).not.toContain("original line 0\n");
+      else {
+        expect(section).toContain("original line 0\n");
+        expect(section).toContain("[truncated ");
+        expect(context.degradations).toContainEqual({ code: "changed-file-truncated", count: 1 });
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")("keeps both patches for a file type change", async () => {
     const { root, git } = await createRepository();
     await writeFile(join(root, "type-change"), "original\n");

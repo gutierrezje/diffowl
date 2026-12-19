@@ -288,6 +288,14 @@ async function computeStagedDiffHashes(
 ): Promise<Set<string> | null> {
   try {
     const staged = await readStagedDiff(cwd, { timeoutMs: STAGED_DIFF_TIMEOUT_MS });
+    if (staged.diagnostics?.length) {
+      await logSummaryDegradation(
+        diffOwlDir,
+        "staged diff truncated",
+        staged.diagnostics.join(" "),
+      );
+      return null;
+    }
     const hashes = new Set([computeDiffHash(staged.raw)]);
     // Older reviews hashed Execa's default output, which removes one final LF or CRLF.
     // Keep the exact hash for new reviews and also recognize that historical representation.

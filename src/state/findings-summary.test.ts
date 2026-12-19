@@ -421,6 +421,29 @@ describe("getFindingSummary includeUnreachable", () => {
 }, 20_000);
 
 describe("getFindingSummary staged-review gate", () => {
+  it("excludes and logs truncated staged diffs even when their captured prefixes match", async () => {
+    const { root, diffOwlDir, commit, stage } = await createRepo();
+    await commit("A");
+    await stage("a-large.ts", `export const value = "${"x".repeat(2 * 1024 * 1024)}";\n`);
+    await stage("z.ts", "A\n");
+    const first = await readRealStagedDiff(root);
+    expect(first.diagnostics?.[0]).toContain("exceeded");
+
+    await withFindingDatabase(diffOwlDir, (db) => {
+      const review = insertReview(db, stagedReviewFor(computeDiffHash(first.raw), "session-large"));
+      reconcileReviewFindings(db, review.id, [candidateAt("a-large.ts")]);
+    });
+    expect((await getFindingSummary(diffOwlDir, { cwd: root })).openCount).toBe(0);
+
+    await stage("z.ts", "B\n");
+    const second = await readRealStagedDiff(root);
+    expect(computeDiffHash(second.raw)).toBe(computeDiffHash(first.raw));
+    expect((await getFindingSummary(diffOwlDir, { cwd: root })).openCount).toBe(0);
+    const log = await readDiffOwlLog(diffOwlDir);
+    expect(log).toContain("staged diff");
+    expect(log).toContain("exceeded");
+  });
+
   it("recognizes legacy and current staged hashes only while the same diff remains staged", async () => {
     const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
     await commit("A");
