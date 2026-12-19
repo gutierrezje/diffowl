@@ -221,13 +221,11 @@ async function listenerTransport(
     const timeout = AbortSignal.timeout(5000);
     const check = probe.signal ? AbortSignal.any([probe.signal, timeout]) : timeout;
     probe.inspecting = true;
-    const pid = probe.pid ?? (await listenerProcessId(port, identity, dependencies, check));
-    if (!pid) return false;
-    const connected = await listenerProcessId(port, identity, dependencies, check, {
-      pid,
+    const pid = await listenerProcessId(port, identity, dependencies, check, {
+      pid: probe.pid,
       clientPort,
     });
-    if (connected !== pid) return false;
+    if (!pid || (probe.pid !== undefined && pid !== probe.pid)) return false;
     probe.pid = pid;
     probe.inspecting = false;
     return true;
@@ -241,17 +239,26 @@ async function listenerProcessId(
   identity: "owner" | "installed" | "restart",
   dependencies: ServerDependencies,
   signal: AbortSignal | undefined,
-  connection?: { pid: number; clientPort: number },
+  connection?: { pid: number | undefined; clientPort: number },
 ): Promise<number | null> {
   const run = async (command: string, args: string[]) =>
     (await inspectCommand(command, args, dependencies, signal)).trim();
   if (process.platform === "win32") {
-    const filter = connection
-      ? `-State Established -RemoteAddress 127.0.0.1 -RemotePort ${connection.clientPort} -OwningProcess ${connection.pid}`
-      : "-State Listen";
+    // Two PowerShell launches can exhaust the connection deadline. Check both
+    // endpoints in a single snapshot of the CIM table behind Get-NetTCPConnection.
     const script = `
-      $listeners = @(Get-NetTCPConnection ${filter} -LocalAddress 127.0.0.1 -LocalPort ${port})
+      $ErrorActionPreference = 'Stop'
+      $sockets = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter "LocalPort = ${port} AND LocalAddress = '127.0.0.1'")
+      $listeners = @($sockets | Where-Object { $_.State -eq [System.Net.NetworkInformation.TcpState]::Listen })
       if ($listeners.Count -ne 1) { exit 1 }
+      $clientPort = ${connection?.clientPort ?? 0}
+      if ($clientPort) {
+        $peers = @($sockets | Where-Object {
+          $_.State -eq [System.Net.NetworkInformation.TcpState]::Established -and
+          $_.RemoteAddress -eq '127.0.0.1' -and $_.RemotePort -eq $clientPort
+        })
+        if ($peers.Count -ne 1 -or $peers[0].OwningProcess -ne $listeners[0].OwningProcess) { exit 1 }
+      }
       $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $listeners[0].OwningProcess)
       $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
       if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
@@ -264,6 +271,11 @@ async function listenerProcessId(
     if (!Number.isSafeInteger(pid) || pid <= 0 || !image) return null;
     if (identity === "owner") return pid;
     return (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;
+  }
+  if (connection && connection.pid === undefined) {
+    const pid = await listenerProcessId(port, identity, dependencies, signal);
+    if (!pid) return null;
+    connection = { pid, clientPort: connection.clientPort };
   }
   const endpoint = `127.0.0.1:${port}`;
   const expected = connection ? `${endpoint}->127.0.0.1:${connection.clientPort}` : endpoint;
@@ -295,6 +307,7 @@ async function listenerProcessId(
   const pid = Number(pids[0]?.slice(1));
   if (
     pids.length !== 1 ||
+    (connection && pid !== connection.pid) ||
     !Number.isSafeInteger(pid) ||
     pid <= 0 ||
     !process.geteuid ||
