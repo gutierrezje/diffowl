@@ -114,16 +114,15 @@ export function createReviewSettlementCoordinator(options: {
 
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
-    if (settled || messageOrder(source) === "stale") return false;
-
+    if (settled) return false;
+    const order = messageOrder(source);
     if (source?.intermediate && incomingId) {
-      // Keep the cursor even though this step cannot provide the review.
-      // A delayed poll may still contain an older step without finish metadata.
+      // Step identity is definitive even if its order is unknown. Only a
+      // current or provably newer step can invalidate the buffered reply.
       superseded.add(incomingId);
-      if (incomingId !== currentMessageId) {
-        if (currentMessageId) superseded.add(currentMessageId);
-        currentCreatedAt = source.createdAt;
-      } else if (source.createdAt !== undefined) currentCreatedAt = source.createdAt;
+      if (order !== "newer" && order !== "current") return false;
+      if (order === "newer" && currentMessageId) superseded.add(currentMessageId);
+      if (order === "newer" || source.createdAt !== undefined) currentCreatedAt = source.createdAt;
       currentMessageId = incomingId;
       currentModel = undefined;
       storedFinal = false;
@@ -131,6 +130,7 @@ export function createReviewSettlementCoordinator(options: {
       lastCheckedLength = 0;
       return false;
     }
+    if (order === "stale") return false;
     // Session idle has no prompt ID. Only a completed stored reply can
     // confirm that an open document is final, even when SSE lost a suffix.
     const finalSnapshot = source?.reconciled && source.completed;
@@ -198,11 +198,7 @@ export function createReviewSettlementCoordinator(options: {
       const snapshot = cause ? poll : latest;
       let result = snapshot.result;
       // A persisted snapshot may predate a newer message received over the stream.
-      if (
-        result.kind === "text" ||
-        result.kind === "review-error" ||
-        result.kind === "intermediate"
-      ) {
+      if (result.kind === "text" || result.kind === "review-error") {
         const order = messageOrder(result);
         if (
           order === "stale" ||
@@ -243,13 +239,15 @@ export function createReviewSettlementCoordinator(options: {
   return {
     acceptAssistantMessage: ({ text, error, ...source }) => {
       const order = messageOrder(source);
-      if (settled || order === "stale") return false;
+      if (settled) return false;
+      if (source.intermediate && !error) return acceptText("", source);
+      if (order === "stale") return false;
       if (error) {
         settle({ kind: "reject", error });
         return false;
       }
       // Untimed metadata alone cannot displace a response already in progress.
-      if (!text && !source.intermediate && order === "unknown") return false;
+      if (!text && order === "unknown") return false;
       return acceptText(text ?? "", source);
     },
     acceptText,

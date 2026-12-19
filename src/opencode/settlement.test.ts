@@ -116,6 +116,33 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["poll", "stream"])(
+    "remembers an unordered %s tool step without displacing the active reply",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const oldText = 'FINAL_REVIEW_JSON\n{"summary":"TOOL","findings":[]}';
+      const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+      await vi.advanceTimersByTimeAsync(1000);
+      coordinator.acceptText("partial", { messageId: "B" });
+      if (channel === "stream") {
+        coordinator.acceptAssistantMessage({
+          messageId: "A",
+          intermediate: true,
+          error: undefined,
+          text: undefined,
+        });
+        snapshot.resolve({ kind: "empty" });
+      } else snapshot.resolve({ kind: "intermediate", messageId: "A" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coordinator.acceptText(oldText, { messageId: "A" })).toBe(false);
+      expect(coordinator.acceptText(final, { messageId: "B" })).toBe(true);
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {
