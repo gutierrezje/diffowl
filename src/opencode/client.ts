@@ -365,6 +365,7 @@ export async function runReview(
   const textPartsByMessageId = new Map<string, Map<string, string>>();
   const promptIds = new Set<string>();
   let promptIdClock = 0n;
+  let streamClosed = false;
   let effectiveModel: string | undefined;
   const sessionTimeoutBudgetMs = config.timeout * 1000;
   const sessionTimeoutStartedAt = performance.now();
@@ -434,6 +435,7 @@ export async function runReview(
         message: `Unattributed session failure: ${error.message}`,
       });
     };
+    if (streamClosed) settlement.setSessionIdle(true);
     return { promptId, promise, settlement, onSessionFailure };
   };
 
@@ -517,7 +519,7 @@ export async function runReview(
             break;
           }
           case "session-status": {
-            attempt.settlement.setSessionIdle(normalized.status === "idle");
+            attempt.settlement.setSessionIdle(normalized.status === "idle", promptIds.size === 1);
             if (normalized.status === "retry") {
               const retryMessage = normalized.message ?? "unknown error";
               onProgress?.({
@@ -541,7 +543,7 @@ export async function runReview(
           }
           case "session-idle":
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
-            attempt.settlement.setSessionIdle(true);
+            attempt.settlement.setSessionIdle(true, promptIds.size === 1);
             break;
           default: {
             const _exhaustive: never = normalized;
@@ -550,7 +552,8 @@ export async function runReview(
         }
       }
 
-      if (!attempt.settlement.isSettled() && !eventSignal.aborted) {
+      if (!eventSignal.aborted) {
+        streamClosed = true;
         attempt.settlement.finish();
       }
     } catch (streamErr) {

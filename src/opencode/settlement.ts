@@ -10,7 +10,7 @@ export interface ReviewSettlementCoordinator {
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
   finish(): void;
-  setSessionIdle(idle: boolean): void;
+  setSessionIdle(idle: boolean, initialPrompt?: boolean): void;
   isSettled(): boolean;
   hasResponse(): boolean;
   reject(error: Error): void;
@@ -59,8 +59,8 @@ export function createReviewSettlementCoordinator(options: {
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
   let sessionIdle = false;
-  let storedFinal = false;
-  let waitingForFinish = false;
+  let completion: "streaming" | "streamed" | "stored" | undefined;
+  let idleAfterFinish = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   const intermediateIds = new Set<string>();
@@ -111,7 +111,7 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const finishStoredReply = () => {
-    if (!sessionIdle || !storedFinal || !fullResponse) return false;
+    if (!sessionIdle || completion !== "stored" || !fullResponse) return false;
     resolveCurrent();
     return true;
   };
@@ -130,22 +130,24 @@ export function createReviewSettlementCoordinator(options: {
         currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
       currentModel = undefined;
-      storedFinal = false;
-      waitingForFinish = true;
+      completion = "streaming";
+      idleAfterFinish = false;
       fullResponse = "";
       lastCheckedLength = 0;
       return false;
     }
     if (order === "stale") return false;
-    // Session idle has no prompt ID. Only a completed stored reply can
-    // confirm that an open document is final, even when SSE lost a suffix.
+    // A read started before a finish event can contain the missing text
+    // without the finish. Keep both observations for this message only.
     const finalSnapshot = source?.reconciled && source.completed;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
-    if (isNewMessage) storedFinal = false;
-    else if (storedFinal && !finalSnapshot) return false;
-    if (finalSnapshot) storedFinal = true;
-    if (isNewMessage || source?.completed !== undefined)
-      waitingForFinish = source?.completed === false;
+    if (isNewMessage) {
+      completion = undefined;
+      idleAfterFinish = false;
+    } else if (completion === "stored" && !finalSnapshot) return false;
+    if (finalSnapshot) completion = "stored";
+    else if (source?.completed) completion = "streamed";
+    else if (source?.completed === false) completion ??= "streaming";
     if (isNewMessage) {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
@@ -173,7 +175,7 @@ export function createReviewSettlementCoordinator(options: {
       currentModel = source.model;
 
     // A closed JSON object can precede a tool-calls finish reason.
-    if (waitingForFinish) return false;
+    if (completion === "streaming") return false;
     if (finishStoredReply()) return true;
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
@@ -224,6 +226,19 @@ export function createReviewSettlementCoordinator(options: {
       }
       if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
         return;
+      // The first prompt cannot receive an idle event from an earlier
+      // attempt. If history is unavailable, its terminal SSE reply can
+      // still be passed to schema validation while there is retry budget.
+      if (
+        idleAfterFinish &&
+        completion === "streamed" &&
+        fullResponse &&
+        snapshot.messageAtRequest === currentMessageId &&
+        (result.kind === "transport-error" || result.kind === "empty")
+      ) {
+        resolveCurrent();
+        return;
+      }
       if (!timeoutRequested) return;
       const suffix = cause ? ` Last session reconciliation error: ${cause.message}` : "";
       settle({
@@ -265,14 +280,19 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text ?? "", source);
     },
     acceptText,
-    setSessionIdle: (idle) => {
+    setSessionIdle: (idle, initialPrompt) => {
       if (settled) return;
       sessionIdle = idle;
-      finishStoredReply();
+      idleAfterFinish = idle && !!initialPrompt && completion === "streamed" && !!fullResponse;
+      if (!finishStoredReply() && idleAfterFinish) void reconcile();
     },
     finish: () => {
       if (settled) return;
-      if (waitingForFinish) {
+      // Stream closure is final for the session. Reconcile any pending
+      // response without waiting for an idle event that can no longer arrive.
+      sessionIdle = true;
+      if (completion === "streaming" || completion === "streamed") {
+        idleAfterFinish = completion === "streamed" && !!fullResponse;
         void reconcile();
         return;
       }

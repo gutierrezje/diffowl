@@ -203,6 +203,7 @@ describe("OpenCode v1 retry transport", () => {
     "tool-document",
     "late-tool-finish",
     "initial-idle",
+    "initial-history-error",
     "late-estimate",
     "stored-tool",
     "retry-error",
@@ -393,12 +394,34 @@ async function startFixture(variant: string, deadline: AbortController) {
         const payload = z.object({ messageID: z.string().optional() }).parse(JSON.parse(body));
         const id = payload.messageID ?? `unidentified-${prompts.length + 1}`;
         prompts.push(id);
+        if (variant === "initial-history-error" && prompts.length === 1) {
+          response.writeHead(204).end();
+          emit("A", id, "missing marker");
+          emitPayload({
+            type: "message.updated",
+            properties: {
+              info: {
+                role: "assistant",
+                id: "A",
+                parentID: id,
+                sessionID: "session",
+                finish: "stop",
+                time: { created: 3, completed: 4 },
+              },
+            },
+          });
+          emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
+          return;
+        }
         if (variant === "initial-idle" && prompts.length === 1) {
           response.writeHead(204).end();
           emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
           return;
         }
-        if (variant === "initial-idle" && prompts.length === 2) {
+        if (
+          (variant === "initial-idle" || variant === "initial-history-error") &&
+          prompts.length === 2
+        ) {
           response.writeHead(204).end();
           emit("B", id, valid("CURRENT_PROMPT"));
           return;
@@ -605,6 +628,10 @@ async function startFixture(variant: string, deadline: AbortController) {
       });
     } else if (path === "/session/session/message") {
       const retryId = prompts[1];
+      if (variant === "initial-history-error") {
+        response.writeHead(503).end();
+        return;
+      }
       if (delayFirstPoll) {
         if (retryId) return json(response, [assistant("B", retryId, valid("CURRENT_PROMPT"))]);
         oldPoll = response;

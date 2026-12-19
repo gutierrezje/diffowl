@@ -285,6 +285,41 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it("combines a streamed finish with the same message's earlier persisted text at deadline", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const text = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text }),
+    });
+    coordinator.acceptAssistantMessage({
+      messageId: "A",
+      completed: true,
+      text: undefined,
+      error: undefined,
+    });
+    coordinator.timeout();
+    await expect(outcome.promise).resolves.toBe(text);
+  });
+
+  it("passes an unmarked completed reply to validation after the event stream closes", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({
+        kind: "text",
+        messageId: "A",
+        completed: true,
+        text: "missing marker",
+      }),
+    });
+    coordinator.acceptText("missing", { messageId: "A", completed: false });
+    coordinator.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.isSettled()).toBe(true);
+    await expect(outcome.promise).resolves.toBe("missing marker");
+  });
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {
