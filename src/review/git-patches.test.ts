@@ -171,10 +171,9 @@ describe("Git patches in the default review context", () => {
 
   it("includes gitlink patches even when submodule display is configured as log", async () => {
     const { root, git } = await createRepository();
-    await git("commit", "--quiet", "--allow-empty", "-m", "first");
-    const first = await git("rev-parse", "HEAD");
-    await git("commit", "--quiet", "--allow-empty", "-m", "second");
-    const second = await git("rev-parse", "HEAD");
+    // Submodule commits normally live in a different object database.
+    const first = "1".repeat(40);
+    const second = "2".repeat(40);
     await git("update-index", "--add", "--cacheinfo", `160000,${first},sub`);
     await git("commit", "--quiet", "-m", "add gitlink");
     await git("update-index", "--cacheinfo", `160000,${second},sub`);
@@ -191,6 +190,11 @@ describe("Git patches in the default review context", () => {
     expect(snapshot.diff.raw).toContain(`-Subproject commit ${first}`);
     expect(snapshot.diff.raw).toContain(`+Subproject commit ${second}`);
     const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+    expect(context.degradations).toEqual([]);
+    expect(context.changedFiles[0]?.content).toEqual({
+      status: "skipped",
+      reason: "Git submodule",
+    });
     expect(renderReviewContext(context)).toContain(`+Subproject commit ${second}`);
   });
 

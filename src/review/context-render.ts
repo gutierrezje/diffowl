@@ -71,9 +71,10 @@ export function renderReviewContextDocument(
   lines.push("");
   lines.push("### Diff");
   const includedPaths = new Set(context.changedFiles.map((fileContext) => fileContext.file.path));
-  const patches = (context.diff.patches ?? parseDiffPatches(context.diff.raw)).filter((patch) =>
-    includedPaths.has(patch.file.path),
-  );
+  const patches = (
+    context.diff.patches ??
+    parseDiffPatches(context.diff.raw, { truncated: !!context.diff.diagnostics?.length })
+  ).filter((patch) => includedPaths.has(patch.file.path));
   const renderedPaths = new Set(patches.map((patch) => patch.file.path));
   const missingPaths = [...includedPaths].filter((path) => !renderedPaths.has(path));
   if (missingPaths.length > 0) {

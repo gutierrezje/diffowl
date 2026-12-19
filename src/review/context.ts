@@ -146,9 +146,13 @@ export async function buildReviewContextFromDiff(
   const source = snapshot.source ?? createFilesystemContextSource(root);
   const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
   const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
-  const patches = diffResult.patches ?? parseDiffPatches(diffResult.raw);
+  const patches =
+    diffResult.patches ??
+    parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
   const changedLines = new Map<string, number[]>();
+  const gitlinks = new Set<string>();
   for (const patch of patches) {
+    if (patch.destinationMode === "160000") gitlinks.add(patch.file.path);
     const previous = changedLines.get(patch.file.path);
     changedLines.set(
       patch.file.path,
@@ -157,7 +161,12 @@ export async function buildReviewContextFromDiff(
   }
   const changedFileResults = await Promise.all(
     reviewableFiles.map((file) =>
-      buildChangedFileContext(source, file, changedLines.get(file.path) ?? []),
+      buildChangedFileContext(
+        source,
+        file,
+        changedLines.get(file.path) ?? [],
+        gitlinks.has(file.path),
+      ),
     ),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
@@ -207,12 +216,13 @@ async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
   changedLines: number[],
+  isGitlink: boolean,
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
-  if (file.status === "deleted") {
+  if (file.status === "deleted" || isGitlink) {
     return {
       fileContext: {
         file,
@@ -220,7 +230,11 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: { status: "skipped", reason: "deleted file" },
+        // Gitlinks name commits in another repository, so there is no file to read here.
+        content: {
+          status: "skipped",
+          reason: file.status === "deleted" ? "deleted file" : "Git submodule",
+        },
       },
       diagnostics: [],
       degradations: [],

@@ -548,6 +548,11 @@ export async function runReviewSkipChecks(
     findings: [],
   };
 
+  // A truncated prefix cannot establish that the diff is empty or documentation-only.
+  if (diff.diagnostics?.length) {
+    return { kind: "continue", snapshot, timings, operation };
+  }
+
   if (
     (snapshot.target.kind === "staged" || snapshot.target.kind === "base") &&
     diff.files.length === 0

@@ -137,6 +137,20 @@ describe("parseDiff", () => {
     expect(result.diagnostics).toEqual(["diff truncated"]);
   });
 
+  it("retains complete patches when Git output ends inside the next header", () => {
+    const complete = "diff --git a/one b/one\n@@ -1 +1 @@\n-old\n+new\n";
+    const raw = complete + "diff --git a/partial";
+    const diagnostics = ["Git diff output exceeded 2 MB"];
+    const result = parseDiff(raw, diagnostics);
+
+    expect(result.raw).toBe(raw);
+    expect(result.diagnostics).toEqual(diagnostics);
+    expect(result.files).toEqual([{ path: "one", status: "modified", additions: 1, deletions: 1 }]);
+    expect(result.patches?.map((patch) => patch.raw)).toEqual([complete]);
+    expect(() => parseDiff(raw)).toThrow("Cannot parse Git diff header");
+    expect(() => parseDiff(raw + "\n", diagnostics)).toThrow("Cannot parse Git diff header");
+  });
+
   it("returns partial staged diff with diagnostics when git output exceeds the buffer", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-large-diff-"));
     tempDirs.push(root);

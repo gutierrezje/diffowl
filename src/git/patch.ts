@@ -21,10 +21,12 @@ export interface DiffPatch {
   file: DiffFile;
   raw: string;
   changedLines: number[];
+  destinationMode?: string;
 }
 
 export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
-  const patches = parseDiffPatches(raw);
+  // Git collection supplies diagnostics when the output buffer was truncated.
+  const patches = parseDiffPatches(raw, { truncated: diagnostics.length > 0 });
   const files = patches.map((patch) => patch.file);
   const summary = files
     .map((file) => {
@@ -41,7 +43,10 @@ export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
 }
 
 /** Git's header can be ambiguous when a path contains spaces. Extended headers identify renames. */
-export function parseDiffPatches(raw: string): DiffPatch[] {
+export function parseDiffPatches(
+  raw: string,
+  { truncated = false }: { truncated?: boolean } = {},
+): DiffPatch[] {
   // Git separates patch lines with LF. Other line separators can occur inside file content.
   const headers = [...raw.matchAll(/(?:^|\n)diff --(?:git |cc |combined )/g)].map(
     (header) => header.index + (header[0].startsWith("\n") ? 1 : 0),
@@ -49,7 +54,10 @@ export function parseDiffPatches(raw: string): DiffPatch[] {
   const patches: DiffPatch[] = [];
   for (const [index, start] of headers.entries()) {
     const end = headers[index + 1] ?? raw.length;
-    const patch = parsePatch(raw.slice(start, end));
+    const section = raw.slice(start, end);
+    // A buffer limit can cut the final header before Git has emitted its first newline.
+    if (truncated && index === headers.length - 1 && !section.includes("\n")) break;
+    const patch = parsePatch(section);
     const previous = patches[patches.length - 1];
     // Git represents a file type change as a deletion followed by an addition for the same path.
     if (
@@ -57,14 +65,14 @@ export function parseDiffPatches(raw: string): DiffPatch[] {
       previous.file.status === "deleted" &&
       patch.file.status === "added"
     ) {
-      previous.raw += patch.raw;
-      previous.file = {
+      patch.raw = previous.raw + patch.raw;
+      patch.file = {
         path: patch.file.path,
         status: "modified",
         additions: previous.file.additions + patch.file.additions,
         deletions: previous.file.deletions + patch.file.deletions,
       };
-      previous.changedLines = patch.changedLines;
+      patches[patches.length - 1] = patch;
     } else {
       patches.push(patch);
     }
@@ -89,6 +97,7 @@ function parsePatch(raw: string): DiffPatch {
   const changedLines: number[] = [];
   let newLine: number | undefined;
   let combinedParents: number | undefined;
+  let destinationMode: string | undefined;
 
   for (const rawLine of lines.slice(1)) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -107,6 +116,10 @@ function parsePatch(raw: string): DiffPatch {
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
+      const mode =
+        line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/)?.[1] ??
+        line.match(/^(?:new file mode|new mode) (\d{6})$/)?.[1];
+      if (mode) destinationMode = mode;
       if (line.startsWith("new file mode ") || line === "--- /dev/null") status = "added";
       else if (line.startsWith("deleted file mode ") || line === "+++ /dev/null")
         status = "deleted";
@@ -155,7 +168,9 @@ function parsePatch(raw: string): DiffPatch {
     status === "renamed" || status === "copied"
       ? { path, oldPath: sourcePath, status, additions, deletions }
       : { path, status, additions, deletions };
-  return { file, raw, changedLines };
+  return destinationMode
+    ? { file, raw, changedLines, destinationMode }
+    : { file, raw, changedLines };
 }
 
 export function parseGitDiffLine(line: string): { pathA: string; pathB: string } | null {
