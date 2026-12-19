@@ -55,8 +55,11 @@ export async function runV2Review(
     const { system, user } = resolveReviewPrompts(options);
     const agentId = reviewAgent(system);
     // A newly opened location may not have loaded its configured agents yet.
-    const agent = await waitForV2Value(async () => {
-      const agents = await client.agent.list({ location: { directory } }, { signal });
+    const agent = await waitForV2Value(async (requestSignal) => {
+      const agents = await client.agent.list(
+        { location: { directory } },
+        { signal: requestSignal },
+      );
       return agents.data.find((entry) => entry.id === agentId);
     }, signal);
     // Check the effective definition before sending any review content.

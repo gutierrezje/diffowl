@@ -344,7 +344,7 @@ async function startServer(
 
   if (expectedPid !== undefined) {
     if (await stopListenerForRestart(port, expectedPid, command, dependencies, signal)) {
-      await waitUntilPortFree(port, dependencies, signal);
+      await waitUntilStopped({ port }, dependencies, signal);
       record.remove(String(expectedPid));
     } else if (health?.healthy) {
       throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
@@ -445,8 +445,7 @@ async function stopLockedServer(
   signal?.throwIfAborted();
   if (result === "unrelated") return false;
   if (result === "stopped") {
-    if (recorded !== null) await waitUntilProcessExits(pid, dependencies, signal);
-    else await waitUntilPortFree(port, dependencies, signal);
+    await waitUntilStopped(recorded === null ? { port } : { pid }, dependencies, signal);
   }
   await removeServerPid(directory, recorded ?? String(pid), signal);
   return result === "stopped";
@@ -581,41 +580,45 @@ function parsePids(stdout: string): number[] {
     .filter((value) => Number.isInteger(value) && value > 0);
 }
 
-async function waitUntilProcessExits(
-  pid: number,
+async function processExited(pid: number, dependencies: ServerDependencies, signal?: AbortSignal) {
+  try {
+    dependencies.kill(pid, 0);
+  } catch (error) {
+    if (isProcessMissingError(error)) return true;
+    throw error;
+  }
+  if (process.platform === "win32") return false;
+  // A Unix child can exit before its parent reaps it. Signal zero still succeeds.
+  const state = await inspectCommand(
+    "ps",
+    ["-p", String(pid), "-o", "stat="],
+    dependencies,
+    signal,
+  ).catch(() => "");
+  signal?.throwIfAborted();
+  return state.trimStart().startsWith("Z");
+}
+
+async function waitUntilStopped(
+  target: { port: number } | { pid: number },
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ) {
   const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
   for (;;) {
     signal?.throwIfAborted();
-    try {
-      dependencies.kill(pid, 0);
-    } catch (error) {
-      if (isProcessMissingError(error)) return;
-      throw error;
+    const stopped =
+      "port" in target
+        ? !(await findListenerPid(target.port, dependencies, signal))
+        : await processExited(target.pid, dependencies, signal);
+    if (stopped) return;
+    if (Date.now() >= deadline) {
+      const subject = "port" in target ? `server on port ${target.port}` : `process ${target.pid}`;
+      throw new Error(
+        `OpenCode ${subject} did not stop within ${PORT_RELEASE_WAIT_MS}ms. Retry: diffowl server stop && diffowl server start`,
+      );
     }
-    if (Date.now() >= deadline)
-      throw new Error(`OpenCode process ${pid} did not stop within ${PORT_RELEASE_WAIT_MS}ms.`);
     await sleep(PORT_RELEASE_POLL_MS, signal);
-  }
-}
-
-async function waitUntilPortFree(
-  port: number,
-  dependencies: ServerDependencies,
-  signal?: AbortSignal,
-): Promise<void> {
-  const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
-  while (Date.now() < deadline) {
-    if (!(await findListenerPid(port, dependencies, signal))) return;
-    await sleep(PORT_RELEASE_POLL_MS, signal);
-  }
-
-  if (await findListenerPid(port, dependencies, signal)) {
-    throw new Error(
-      `OpenCode server on port ${port} did not stop within ${PORT_RELEASE_WAIT_MS}ms. Retry: diffowl server stop && diffowl server start`,
-    );
   }
 }
 
@@ -637,11 +640,7 @@ async function stopOpenCodeProcess(
     signal?.throwIfAborted();
     if (cause instanceof DeletedListenerImageError) throw cause;
     // Inspection can fail because the process has already exited.
-    try {
-      dependencies.kill(pid, 0);
-    } catch (error) {
-      if (isProcessMissingError(error)) return "stale";
-    }
+    if (await processExited(pid, dependencies, signal)) return "stale";
     throw new Error(
       `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
       { cause },

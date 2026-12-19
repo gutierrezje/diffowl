@@ -35,8 +35,8 @@ export async function resolveV2Model(
   const { modelID } = splitOpenCodeModel(requested);
   let catalog: OpenCodeCatalogModel[] = [];
   if (isModelLine(modelID)) {
-    const ready = await waitForV2Value(async () => {
-      const entries = await loadCatalog(signal);
+    const ready = await waitForV2Value(async (requestSignal) => {
+      const entries = await loadCatalog(requestSignal);
       try {
         resolveOpenCodeModel(requested, entries);
         return entries;
@@ -67,8 +67,8 @@ export async function resolveV2Model(
 export async function listReadyV2Models(client: OpenCodeClient): Promise<OpenCodeCatalogModel[]> {
   const signal = AbortSignal.timeout(60000);
   return (
-    (await waitForV2Value(async () => {
-      const models = await loadV2Catalog(client, process.cwd(), signal);
+    (await waitForV2Value(async (requestSignal) => {
+      const models = await loadV2Catalog(client, process.cwd(), requestSignal);
       return models.some((model) => model.enabled && model.status === "active")
         ? models
         : undefined;
