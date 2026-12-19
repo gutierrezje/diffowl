@@ -1,0 +1,291 @@
+export interface DiffResult {
+  files: DiffFile[];
+  raw: string;
+  summary: string;
+  /** Sections parsed from raw, including their exact patch text and result-line numbers. */
+  patches?: DiffPatch[];
+  diagnostics?: string[];
+}
+
+interface DiffFileBase {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export type DiffFile =
+  | (DiffFileBase & { status: "added" | "modified" | "deleted" })
+  | (DiffFileBase & { status: "renamed" | "copied"; oldPath: string });
+
+export interface DiffPatch {
+  file: DiffFile;
+  raw: string;
+  changedLines: number[];
+}
+
+export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
+  const patches = parseDiffPatches(raw);
+  const files = patches.map((patch) => patch.file);
+  const summary = files
+    .map((file) => {
+      const path =
+        file.status === "renamed" || file.status === "copied"
+          ? `${file.oldPath} -> ${file.path}`
+          : file.path;
+      return `${statusSymbol(file.status)} ${path} (+${file.additions}/-${file.deletions})`;
+    })
+    .join("\n");
+  const result: DiffResult = { files, raw, summary, patches };
+  if (diagnostics.length > 0) result.diagnostics = diagnostics;
+  return result;
+}
+
+/** Git's header can be ambiguous when a path contains spaces. Extended headers identify renames. */
+export function parseDiffPatches(raw: string): DiffPatch[] {
+  // Git separates patch lines with LF. Other line separators can occur inside file content.
+  const headers = [...raw.matchAll(/(?:^|\n)diff --(?:git |cc |combined )/g)].map(
+    (header) => header.index + (header[0].startsWith("\n") ? 1 : 0),
+  );
+  const patches: DiffPatch[] = [];
+  for (const [index, start] of headers.entries()) {
+    const end = headers[index + 1] ?? raw.length;
+    const patch = parsePatch(raw.slice(start, end));
+    const previous = patches[patches.length - 1];
+    // Git represents a file type change as a deletion followed by an addition for the same path.
+    if (
+      previous?.file.path === patch.file.path &&
+      previous.file.status === "deleted" &&
+      patch.file.status === "added"
+    ) {
+      previous.raw += patch.raw;
+      previous.file = {
+        path: patch.file.path,
+        status: "modified",
+        additions: previous.file.additions + patch.file.additions,
+        deletions: previous.file.deletions + patch.file.deletions,
+      };
+      previous.changedLines = patch.changedLines;
+    } else {
+      patches.push(patch);
+    }
+  }
+  return patches;
+}
+
+function parsePatch(raw: string): DiffPatch {
+  const lines = raw.split("\n");
+  const header = lines[0] ?? "";
+  const gitPaths = parseGitDiffLine(header);
+  const combinedPath = parseCombinedDiffLine(header);
+  if (!gitPaths && combinedPath === null) {
+    throw new Error(`Cannot parse Git diff header: ${header}`);
+  }
+
+  let sourcePath = gitPaths?.pathA ?? combinedPath!;
+  let path = gitPaths?.pathB ?? combinedPath!;
+  let status: DiffFile["status"] = "modified";
+  let additions = 0;
+  let deletions = 0;
+  const changedLines: number[] = [];
+  let newLine: number | undefined;
+  let combinedParents: number | undefined;
+
+  for (const rawLine of lines.slice(1)) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      newLine = Number(hunk[1]);
+      combinedParents = undefined;
+      continue;
+    }
+    const combinedHunk = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? \1/);
+    if (combinedHunk) {
+      newLine = Number(combinedHunk[2]);
+      combinedParents = combinedHunk[1]!.length - 1;
+      continue;
+    }
+
+    // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
+    if (newLine === undefined) {
+      if (line.startsWith("new file mode ") || line === "--- /dev/null") status = "added";
+      else if (line.startsWith("deleted file mode ") || line === "+++ /dev/null")
+        status = "deleted";
+      else if (line.startsWith("rename from ")) {
+        sourcePath = unescapePath(line.slice("rename from ".length));
+        status = "renamed";
+      } else if (line.startsWith("rename to ")) {
+        path = unescapePath(line.slice("rename to ".length));
+        status = "renamed";
+      } else if (line.startsWith("copy from ")) {
+        sourcePath = unescapePath(line.slice("copy from ".length));
+        status = "copied";
+      } else if (line.startsWith("copy to ")) {
+        path = unescapePath(line.slice("copy to ".length));
+        status = "copied";
+      }
+      continue;
+    }
+
+    if (combinedParents !== undefined) {
+      const prefix = line.slice(0, combinedParents);
+      if (prefix.length !== combinedParents || !/^[ +-]+$/.test(prefix)) continue;
+      if (prefix.includes("+")) {
+        additions++;
+        changedLines.push(newLine++);
+      } else if (prefix.includes("-")) {
+        deletions++;
+      } else {
+        newLine++;
+      }
+      continue;
+    }
+
+    if (line.startsWith("+")) {
+      additions++;
+      changedLines.push(newLine++);
+    } else if (line.startsWith("-")) {
+      deletions++;
+    } else if (line.startsWith(" ") || line === "") {
+      // diff.suppressBlankEmpty can omit the context prefix on empty lines.
+      newLine++;
+    }
+  }
+
+  const file: DiffFile =
+    status === "renamed" || status === "copied"
+      ? { path, oldPath: sourcePath, status, additions, deletions }
+      : { path, status, additions, deletions };
+  return { file, raw, changedLines };
+}
+
+export function parseGitDiffLine(line: string): { pathA: string; pathB: string } | null {
+  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
+  if (!cleanLine.startsWith("diff --git ")) return null;
+  const content = cleanLine.slice("diff --git ".length);
+  let first: string;
+  let second: string;
+
+  if (content.startsWith('"')) {
+    const end = quotedPathEnd(content);
+    if (end === -1 || content[end] !== " ") return null;
+    first = content.slice(0, end);
+    second = content.slice(end + 1);
+  } else {
+    // Git quotes paths containing a literal quote, so a quoted second path has an unambiguous start.
+    const quotedSecond = content.indexOf(' "');
+    if (quotedSecond !== -1) {
+      first = content.slice(0, quotedSecond);
+      second = content.slice(quotedSecond + 1);
+    } else {
+      // Spaces are unquoted in Git headers. Prefer the split that names the same file on both
+      // sides. For a rename or copy, the extended headers supply the authoritative paths.
+      const middle = (content.length - 1) / 2;
+      const middlePaths =
+        content[middle] === " "
+          ? stripGitPrefixes(content.slice(0, middle), content.slice(middle + 1))
+          : null;
+      const prefixedSplit = content.search(/ [abciow]\//);
+      const split =
+        middlePaths && middlePaths.pathA === middlePaths.pathB
+          ? middle
+          : prefixedSplit !== -1
+            ? prefixedSplit
+            : content.indexOf(" ");
+      if (split === -1) return null;
+      first = content.slice(0, split);
+      second = content.slice(split + 1);
+    }
+  }
+  if (
+    first === "" ||
+    second === "" ||
+    (second.startsWith('"') && quotedPathEnd(second) !== second.length)
+  ) {
+    return null;
+  }
+  return stripGitPrefixes(unescapePath(first), unescapePath(second));
+}
+
+function stripGitPrefixes(pathA: string, pathB: string) {
+  const prefixA = pathA.match(/^([abciow])\//)?.[1];
+  const prefixB = pathB.match(/^([abciow])\//)?.[1];
+  if (prefixA && prefixB && prefixA !== prefixB) {
+    return { pathA: pathA.slice(2), pathB: pathB.slice(2) };
+  }
+  return { pathA, pathB };
+}
+
+/** Returns the offset immediately after the closing quote, or -1 for an incomplete path. */
+function quotedPathEnd(content: string): number {
+  for (let index = 1; index < content.length; index++) {
+    if (content[index] === "\\") index++;
+    else if (content[index] === '"') return index + 1;
+  }
+  return -1;
+}
+
+export function parseCombinedDiffLine(line: string): string | null {
+  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
+  if (cleanLine.startsWith("diff --cc ")) return unescapePath(cleanLine.slice("diff --cc ".length));
+  if (cleanLine.startsWith("diff --combined ")) {
+    return unescapePath(cleanLine.slice("diff --combined ".length));
+  }
+  return null;
+}
+
+export function unescapePath(content: string): string {
+  if (content.startsWith('"') && content.endsWith('"')) {
+    return decodeGitQuotedPath(content.slice(1, -1));
+  }
+  return content;
+}
+
+function decodeGitQuotedPath(content: string): string {
+  const escapes = new Map([
+    ['"', '"'],
+    ["\\", "\\"],
+    ["a", "\x07"],
+    ["b", "\b"],
+    ["t", "\t"],
+    ["n", "\n"],
+    ["v", "\v"],
+    ["f", "\f"],
+    ["r", "\r"],
+  ]);
+  let path = "";
+  let index = 0;
+  while (index < content.length) {
+    if (content[index] !== "\\" || index + 1 >= content.length) {
+      path += content[index] ?? "";
+      index++;
+      continue;
+    }
+    const bytes: number[] = [];
+    while (content[index] === "\\" && /^[0-7]{3}/.test(content.slice(index + 1, index + 4))) {
+      bytes.push(Number.parseInt(content.slice(index + 1, index + 4), 8));
+      index += 4;
+    }
+    if (bytes.length > 0) {
+      path += Buffer.from(bytes).toString("utf-8");
+      continue;
+    }
+    path += escapes.get(content[index + 1] ?? "") ?? content[index + 1] ?? "";
+    index += 2;
+  }
+  return path;
+}
+
+function statusSymbol(status: DiffFile["status"]): string {
+  switch (status) {
+    case "added":
+      return "+";
+    case "deleted":
+      return "-";
+    case "renamed":
+      return ">";
+    case "copied":
+      return "=";
+    case "modified":
+      return "~";
+  }
+}

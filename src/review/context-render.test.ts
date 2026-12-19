@@ -15,6 +15,19 @@ afterEach(async () => {
 });
 
 describe("renderReviewContextDocument diff budget", () => {
+  it("marks selected files without a patch as incomplete review input", () => {
+    const context = budgetContext();
+    context.changedFiles[0]!.file.path = "src/missing.ts";
+
+    const rendered = renderReviewContextDocument(context);
+
+    expect(rendered.degradations).toContainEqual({ code: "render-diff-missing", count: 1 });
+    expect(blockingContextDegradations(rendered.degradations)).toContainEqual({
+      code: "render-diff-missing",
+      count: 1,
+    });
+  });
+
   it("keeps complete real Git hunks when the diff is above 40K and below 80K", async () => {
     const { diff, rendered, tailMarker } = await renderCommitDiff(600);
 
