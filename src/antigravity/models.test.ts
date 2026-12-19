@@ -16,6 +16,15 @@ describe("Antigravity model resolution", () => {
     expect(resolveAntigravityModel("gemini-4-neon", catalog, "low")).toBe("gemini-4-neon-low");
   });
 
+  it("prefers native names without silently changing their advertised effort", () => {
+    const native = catalog + "\ngemini-neon-high\tNeon (High)\ncustom-id\tCustom";
+    expect(resolveAntigravityModel("gemini-neon-high", native, "high")).toBe("gemini-neon-high");
+    expect(resolveAntigravityModel("custom-id", native)).toBe("custom-id");
+    expect(() => resolveAntigravityModel("gemini-neon-high", native, "low")).toThrow(
+      "does not match",
+    );
+  });
+
   it("refuses ambiguity, unavailable pins, and conflicting effort", () => {
     expect(() => resolveAntigravityModel("gemini-neon", catalog)).toThrow("ambiguous");
     expect(() => resolveAntigravityModel("gemini-5-neon-high", catalog)).toThrow("unavailable");

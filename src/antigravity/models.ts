@@ -1,4 +1,4 @@
-import { compareModelVersions, selectLatestStable } from "../review/model-lines.js";
+import { compareModelVersions, selectModelLine } from "../review/model-lines.js";
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -19,26 +19,13 @@ export function resolveAntigravityModel(
       "Unsupported Antigravity reasoning effort. Use none, low, medium, high, xhigh, or max.",
     );
   }
-  const ids = parseCatalog(catalog);
-  if (ids.includes(requested)) {
-    const effort = parseModelLine(requested)?.effort;
-    if (reasoning !== undefined && effort !== reasoning) {
-      throw new Error(
-        `Antigravity model ${requested} does not match reasoning effort ${reasoning}. Pin a matching model from \`agy models\`.`,
-      );
-    }
-    return requested;
-  }
-
+  const models = parseCatalog(catalog);
   const line = parseModelLine(requested);
-  if (!line) throw unavailable(requested);
   // A version and effort identify a pin. Never substitute a different catalog ID.
-  if (line.version !== undefined && line.effort !== undefined) throw unavailable(requested);
-  if (reasoning !== undefined && line.effort !== undefined && line.effort !== reasoning) {
-    throw new Error(`Antigravity model ${requested} conflicts with reasoning effort ${reasoning}.`);
-  }
-  const effort = reasoning ?? line.effort;
-  const candidates = ids.flatMap((id) => {
+  const pinned = line?.version !== undefined && line.effort !== undefined;
+  const effort = reasoning ?? line?.effort;
+  const selected = selectModelLine(requested, models, (id) => {
+    if (!line || pinned) return null;
     const candidate = parseModelLine(id);
     if (
       !candidate?.version ||
@@ -48,21 +35,31 @@ export function resolveAntigravityModel(
       (line.version !== undefined && compareModelVersions(candidate.version, line.version) !== 0) ||
       (effort !== undefined && candidate.effort !== effort)
     )
-      return [];
-    return [{ id, version: candidate.version }];
+      return null;
+    return candidate.version;
   });
-  if (candidates.length === 0) throw unavailable(requested);
-  const selected = selectLatestStable(candidates);
+  if (reasoning !== undefined && line?.effort !== reasoning) {
+    if (selected.kind === "selected" && selected.model === requested) {
+      throw new Error(
+        `Antigravity model ${requested} does not match reasoning effort ${reasoning}. Pin a matching model from \`agy models\`.`,
+      );
+    }
+    if (line?.effort && !pinned) {
+      throw new Error(
+        `Antigravity model ${requested} conflicts with reasoning effort ${reasoning}.`,
+      );
+    }
+  }
   if (selected.kind === "ambiguous") {
     throw new Error(
       `Antigravity model ${requested} is ambiguous. Pin an ID from \`agy models\` or specify a matching reasoning effort.`,
     );
   }
   if (selected.kind !== "selected") throw unavailable(requested);
-  return selected.candidate.id;
+  return selected.model;
 }
 
-function parseCatalog(catalog: string): string[] {
+function parseCatalog(catalog: string) {
   const lines = catalog.split(/\r?\n/).filter((line) => line.trim() !== "");
   if (lines.length === 0)
     throw new Error(
@@ -78,7 +75,7 @@ function parseCatalog(catalog: string): string[] {
   });
   if (new Set(ids).size !== ids.length)
     throw new Error("Antigravity returned duplicate model IDs in its catalog.");
-  return ids;
+  return ids.map((id) => ({ id }));
 }
 
 function parseModelLine(id: string): ModelLine | undefined {

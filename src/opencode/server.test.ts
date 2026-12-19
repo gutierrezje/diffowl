@@ -160,6 +160,24 @@ describe("getServerHealth", () => {
     expect(mocks.kill).not.toHaveBeenCalled();
   });
 
+  it("cancels v2 listener verification before authentication", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => null }).mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+    });
+    mocks.execa.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return { stdout: "" };
+    });
+
+    await expect(getServerHealth(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(mocks.execa.mock.calls[0]?.[2]?.cancelSignal).toBe(controller.signal);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("requires verified listener evidence even when legacy health advertises v2", async () => {
     const legacy = { healthy: true, version: "2.5.1" };
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => legacy });
@@ -944,5 +962,106 @@ describe("Windows listener discovery", () => {
     await expect(stopServer(4096, dependencies)).resolves.toBe(true);
     expect(mocks.kill).toHaveBeenCalledTimes(1);
     expect(mocks.kill).toHaveBeenCalledWith(7002, "SIGTERM");
+  });
+});
+
+describe("process inspection cancellation", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+  beforeEach(() => {
+    mocks.execa.mockReset();
+    mocks.fetch.mockReset();
+    mocks.existsSync.mockReset();
+    mocks.readFile.mockReset();
+    mocks.unlink.mockReset();
+    mocks.kill.mockReset();
+    mocks.fetch.mockRejectedValue(new Error("not running"));
+    mocks.existsSync.mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["win32", "netstat"],
+    ["win32", "powershell"],
+    ["win32", "wmic"],
+    ["win32", "tasklist"],
+    ["darwin", "lsof"],
+    ["darwin", "ps"],
+  ])("cancels a pending %s %s inspection without falling back", async (platform, command) => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const cancelled = vi.fn();
+    mocks.execa.mockImplementation((actual, _args, options) => {
+      if (actual === command) {
+        return new Promise((resolve, reject) => {
+          options?.cancelSignal?.addEventListener(
+            "abort",
+            () => {
+              cancelled();
+              reject(new Error("inspection aborted"));
+            },
+            { once: true },
+          );
+          controller.abort(reason);
+          // Finish even if the command never received a cancellation signal.
+          resolve({ stdout: "" });
+        });
+      }
+      if (actual === "netstat") return Promise.resolve({ stdout: netstatLine(4096, 11111) });
+      if (actual === "lsof") return Promise.resolve({ stdout: "11111\n" });
+      return Promise.resolve({ stdout: "" });
+    });
+
+    await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(mocks.execa.mock.calls.at(-1)?.[0]).toBe(command);
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty output", "command failure"])(
+    "does not try another Windows inspector after cancellation with %s",
+    async (outcome) => {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      mocks.execa.mockImplementation((command) => {
+        if (command === "netstat") return Promise.resolve({ stdout: netstatLine(4096, 11111) });
+        if (command === "powershell") {
+          controller.abort(reason);
+          return outcome === "command failure"
+            ? Promise.reject(new Error("inspection failed"))
+            : Promise.resolve({ stdout: "" });
+        }
+        return Promise.resolve({ stdout: "opencode" });
+      });
+
+      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      expect(mocks.execa.mock.calls.map(([command]) => command)).toEqual(["netstat", "powershell"]);
+      expect(mocks.kill).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains the managed PID file when inspection is cancelled", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readFile.mockResolvedValue("11111");
+    mocks.kill.mockReturnValue(true);
+    mocks.execa.mockImplementation(async () => {
+      controller.abort(reason);
+      throw new Error("inspection failed");
+    });
+
+    await expect(stopServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
+    expect(mocks.unlink).not.toHaveBeenCalled();
+    expect(mocks.execa).toHaveBeenCalledTimes(1);
   });
 });

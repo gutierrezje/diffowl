@@ -1,4 +1,4 @@
-import { isModelLine, modelLineVersion, selectLatestStable } from "../review/model-lines.js";
+import { isModelLine, modelLineVersion, selectModelLine } from "../review/model-lines.js";
 
 export interface OpenCodeCatalogModel {
   provider: string;
@@ -34,29 +34,16 @@ export function resolveOpenCodeModel(
       entry.enabled !== false &&
       (entry.status === undefined || entry.status === "active"),
   );
-  if (available.some((entry) => entry.id === model)) return requested;
-
-  const matches = available.flatMap((entry) => {
-    const version = modelLineVersion(entry.id.split("/").at(-1)!, model);
-    return version ? [{ id: entry.id, entry, version }] : [];
-  });
-  if (matches.length === 0) {
+  const selected = selectModelLine(model, available, (id) =>
+    modelLineVersion(id.split("/").at(-1)!, model),
+  );
+  if (selected.kind === "selected") return `${provider}/${selected.model}`;
+  if (selected.kind === "unavailable") {
     throw new OpenCodeModelLineUnavailableError(
       `OpenCode cannot resolve model line "${requested}" for this provider. Pin an explicit model ID.`,
     );
   }
-  const useRelease = matches.every(
-    ({ entry }) => entry.released !== undefined && entry.released > 0,
-  );
-  const latest = selectLatestStable(
-    useRelease
-      ? matches.map((match) => ({ ...match, version: [BigInt(match.entry.released!)] }))
-      : matches,
-  );
-  if (latest.kind !== "selected") {
-    throw new Error(`OpenCode model line "${requested}" is ambiguous. Pin an explicit model ID.`);
-  }
-  return `${provider}/${latest.candidate.entry.id}`;
+  throw new Error(`OpenCode model line "${requested}" is ambiguous. Pin an explicit model ID.`);
 }
 
 export function splitOpenCodeModel(model: string) {
