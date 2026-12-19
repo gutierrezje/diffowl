@@ -198,7 +198,6 @@ describe("Windows executable lifecycle", () => {
         version: "2.5.1",
         port: 4096,
         listenerPid: 12345,
-        stopStarted: expect.any(Function),
         authenticated: false,
         transport: expect.objectContaining({ fetch: expect.any(Function) }),
       });

@@ -63,10 +63,13 @@ export function createOpenCodeReviewExecutor(
         return result;
       } catch (error) {
         const warning = unreportedWarnings.length ? ` ${unreportedWarnings.join(" ")}` : "";
-        if (options.review.signal?.aborted)
-          throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
-        if (timeout.aborted)
-          throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
+        // V2 classifies failures before its asynchronous session cleanup.
+        if (reviewServer?.protocol !== "v2") {
+          if (options.review.signal?.aborted)
+            throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
+          if (timeout.aborted)
+            throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
+        }
         if (warning) {
           if (error instanceof Error) error.message += warning;
           else throw new Error(`OpenCode review failed.${warning}`, { cause: error });

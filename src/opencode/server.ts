@@ -265,6 +265,8 @@ export async function getRunningServer(
   return health?.healthy ? health : null;
 }
 
+export class OpenCodeAccessError extends Error {}
+
 async function checkServerAccess(
   port: number,
   dependencies: ServerDependencies,
@@ -273,7 +275,7 @@ async function checkServerAccess(
   const health = await getServerHealth(port, dependencies, signal);
   signal?.throwIfAborted();
   if (health && !health.healthy && health.authenticationRequired) {
-    throw new Error(
+    throw new OpenCodeAccessError(
       `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`,
     );
   }
@@ -299,7 +301,7 @@ export async function ensureServer(
   port: number,
   dependencies: ServerDependencies = defaultServerDependencies,
   signal?: AbortSignal,
-): Promise<RunningServer & { stopStarted?: () => Promise<void> }> {
+): Promise<RunningServer> {
   return withServerLock(
     port,
     dependencies,
@@ -371,15 +373,7 @@ async function startServer(
         throw new Error(
           `A different process started listening on port ${port}. Retry the operation.`,
         );
-      return {
-        ...running,
-        stopStarted: async () => {
-          await withServerLock(port, dependencies, async () => {
-            await stopChild(child);
-            if (child.pid) await removeServerPid(dependencies.getDiffOwlDir(), String(child.pid));
-          });
-        },
-      };
+      return running;
     }
     throw new Error(
       `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
@@ -450,8 +444,11 @@ async function stopLockedServer(
       : "stale";
   signal?.throwIfAborted();
   if (result === "unrelated") return false;
-  if (result === "stopped") await waitUntilPortFree(port, dependencies, signal);
-  await removeServerPid(directory, recorded ?? String(pid));
+  if (result === "stopped") {
+    if (recorded !== null) await waitUntilProcessExits(pid, dependencies, signal);
+    else await waitUntilPortFree(port, dependencies, signal);
+  }
+  await removeServerPid(directory, recorded ?? String(pid), signal);
   return result === "stopped";
 }
 
@@ -582,6 +579,26 @@ function parsePids(stdout: string): number[] {
     .split(/\s+/)
     .map((value) => parseInt(value, 10))
     .filter((value) => Number.isInteger(value) && value > 0);
+}
+
+async function waitUntilProcessExits(
+  pid: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+) {
+  const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      dependencies.kill(pid, 0);
+    } catch (error) {
+      if (isProcessMissingError(error)) return;
+      throw error;
+    }
+    if (Date.now() >= deadline)
+      throw new Error(`OpenCode process ${pid} did not stop within ${PORT_RELEASE_WAIT_MS}ms.`);
+    await sleep(PORT_RELEASE_POLL_MS, signal);
+  }
 }
 
 async function waitUntilPortFree(

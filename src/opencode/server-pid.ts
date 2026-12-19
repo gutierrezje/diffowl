@@ -18,9 +18,10 @@ export type PidRecord = {
   remove(expected: string): void;
 };
 
-export async function removeServerPid(directory: string, recorded: string) {
+export async function removeServerPid(directory: string, recorded: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (readServerPid(directory) !== recorded) return;
-  await withPidLock(directory, (record) => record.remove(recorded));
+  await withPidLock(directory, (record) => record.remove(recorded), signal);
 }
 
 // The checkout has a single PID record even if its configured port changes.

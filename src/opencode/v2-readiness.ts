@@ -9,7 +9,9 @@ export async function waitForV2Value<T>(
   let interval = 100;
   while (true) {
     signal.throwIfAborted();
+    if (deadline !== undefined && performance.now() >= deadline) return undefined;
     const value = await read();
+    signal.throwIfAborted();
     if (value !== undefined) return value;
     // Opening the location itself can take time, especially in large checkouts.
     deadline ??= performance.now() + 8000;

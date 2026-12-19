@@ -64,6 +64,7 @@ import {
   ensureServer,
   getInstalledOpencodeVersion,
   getRunningServer,
+  OpenCodeAccessError,
   stopServer,
 } from "./opencode/server.js";
 import {
@@ -1250,10 +1251,7 @@ async function selectModelInteractively(
   let models: string[] = [];
   try {
     const { getAvailableModels } = await import("./opencode/client.js");
-    models = await getAvailableModels(port, {
-      autoStart: config.server.auto_start,
-      onWarning: (message) => console.error(chalk.yellow(message)),
-    });
+    models = await getAvailableModels(port, { autoStart: config.server.auto_start });
     spinner.stop();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -1578,8 +1576,12 @@ serverCmd
     try {
       health = await getRunningServer(config.server.port);
     } catch (error) {
-      console.log(chalk.yellow(`✗ ${error instanceof Error ? error.message : String(error)}`));
-      return;
+      if (error instanceof OpenCodeAccessError) {
+        console.log(chalk.yellow(`✗ ${error.message}`));
+        return;
+      }
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+      process.exit(1);
     }
     if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));

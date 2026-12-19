@@ -22,7 +22,7 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
    diffowl init
    ```
 
-OpenCode model IDs have the form `provider/model`. When a review needs the local OpenCode server and the server is not running, DiffOwl starts it. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
+OpenCode model IDs have the form `provider/model`. Reviews and the model picker start the local OpenCode server as needed. Once running, the server stays available to other reviews even if model discovery fails. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
 Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 

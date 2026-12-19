@@ -538,6 +538,13 @@ describe("ensureServer", () => {
 });
 
 describe("stopServer", () => {
+  beforeEach(() => {
+    mocks.kill.mockImplementation((_pid, signal) => {
+      if (signal === 0) throw Object.assign(new Error("process gone"), { code: "ESRCH" });
+      return true;
+    });
+  });
+
   it.each([
     ["/bin/other", "serve", "ignore"],
     ["/bin/opencode serve", "--port", "ignore"],
@@ -571,8 +578,12 @@ describe("stopServer", () => {
       await expect(stopping).resolves.toBe(outcome === "stop");
       expect(pidFile.read()).toBe(outcome === "retry" ? "11111" : null);
     }
-    if (outcome === "stop") expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
-    else expect(mocks.kill).not.toHaveBeenCalled();
+    if (outcome === "stop") {
+      expect(mocks.kill.mock.calls).toEqual([
+        [11111, "SIGTERM"],
+        [11111, 0],
+      ]);
+    } else expect(mocks.kill).not.toHaveBeenCalled();
   });
 
   it("stops the actual listener when a recorded PID belongs to a deleted image", async () => {
@@ -615,16 +626,24 @@ describe("stopServer", () => {
     expect(pidFile.read()).toBe(pid === "11111" ? null : pid);
   });
 
-  it.each(["11111", "22222"])(
-    "waits for a concurrent publisher of PID %s before cleanup",
+  it.each(["11111", "22222", "cancel"])(
+    "rechecks the PID and cancellation after a concurrent publication: %s",
     async (pid) => {
       pidFile.write("11111");
       await pidFile.lock();
       stubLifecycleCommands("1.19.6");
-      const stopping = stopServer(4096, dependencies);
+      const controller = new AbortController();
+      const stopping = stopServer(4096, dependencies, controller.signal);
       await new Promise((resolve) => setImmediate(resolve));
       expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
       expect(pidFile.read()).toBe("11111");
+      if (pid === "cancel") {
+        controller.abort();
+        pidFile.unlock();
+        await expect(stopping).rejects.toBe(controller.signal.reason);
+        expect(pidFile.read()).toBe("11111");
+        return;
+      }
       pidFile.write(pid);
       pidFile.unlock();
       await expect(stopping).resolves.toBe(true);
@@ -658,6 +677,41 @@ describe("stopServer", () => {
     await expect(stopServer(4096, dependencies)).rejects.toThrow(/netstat|lsof/);
     expect(mocks.kill).not.toHaveBeenCalled();
   });
+
+  it.each(["exited", "timeout", "cancelled", "denied"])(
+    "keeps the recorded PID until process exit is confirmed: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      pidFile.write("11111");
+      stubLifecycleCommands("1.19.6");
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      let checks = 0;
+      mocks.kill.mockImplementation((_pid, signal) => {
+        if (signal !== 0) return true;
+        checks++;
+        if (outcome === "denied")
+          throw Object.assign(new Error("access denied"), { code: "EPERM" });
+        if (outcome === "cancelled") queueMicrotask(() => controller.abort(reason));
+        if (outcome === "exited" && checks > 2)
+          throw Object.assign(new Error("process gone"), { code: "ESRCH" });
+        return true;
+      });
+      const stopping = stopServer(4096, dependencies, controller.signal);
+      const result =
+        outcome === "exited"
+          ? expect(stopping).resolves.toBe(true)
+          : outcome === "cancelled"
+            ? expect(stopping).rejects.toBe(reason)
+            : expect(stopping).rejects.toThrow(
+                outcome === "denied" ? "access denied" : /did not stop within/,
+              );
+      await vi.runAllTimersAsync();
+      await result;
+      expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
+      expect(pidFile.read()).toBe(outcome === "exited" ? null : "11111");
+    },
+  );
 
   it("reports a stuck PID lock after the server stops", async () => {
     vi.useFakeTimers();

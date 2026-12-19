@@ -45,14 +45,13 @@ export async function runV2Review(
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, onProgress } = options;
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const client = await createV2Client(config.server.port, server);
-  let sessionId: string | undefined;
-  let promptMayBeRunning = false;
+  let stopPrompt: (() => Promise<string | undefined>) | undefined;
   let stream: AsyncIterator<unknown> | undefined;
   const eventsController = new AbortController();
   const usage: ReviewUsage[] = [];
   try {
     signal.throwIfAborted();
+    const client = await createV2Client(config.server.port, server);
     const { system, user } = resolveReviewPrompts(options);
     const agentId = reviewAgent(system);
     // A newly opened location may not have loaded its configured agents yet.
@@ -103,7 +102,7 @@ export async function runV2Review(
       },
       { signal },
     );
-    sessionId = session.id;
+    const sessionId = session.id;
     validateV2Session(session, agentId, permissions, sessionModel);
     onProgress?.({ type: "session", message: "Created review session.", sessionId });
     const eventSignal = AbortSignal.any([signal, eventsController.signal]);
@@ -119,7 +118,7 @@ export async function runV2Review(
     let promptId = "";
     const send = async (message: string) => {
       signal.throwIfAborted();
-      promptMayBeRunning = true;
+      stopPrompt = () => stopV2Session(client, sessionId);
       const prompt = await client.session.prompt(
         { sessionID: session.id, text: message },
         { signal },
@@ -138,7 +137,7 @@ export async function runV2Review(
           waitForV2Attempt(client, session.id, promptId, eventSignal),
           monitor,
         ]);
-        promptMayBeRunning = false;
+        stopPrompt = undefined;
         if (attempt.kind === "failed")
           throw new Error(
             `OpenCode session ${attempt.outcome}${attempt.error ? `: ${attempt.error}` : "."}`,
@@ -165,14 +164,16 @@ export async function runV2Review(
     if (totalUsage) result.usage = totalUsage;
     return result;
   } catch (error) {
+    // Interrupting the session can outlast the review deadline.
+    const cancelled = options.signal?.aborted;
+    const timedOut = timeout.aborted;
     eventsController.abort();
-    const cleanup =
-      sessionId && promptMayBeRunning ? await stopV2Session(client, sessionId) : undefined;
+    const cleanup = await stopPrompt?.();
     if (cleanup) onWarning?.(cleanup);
     const suffix = cleanup && !onWarning ? ` ${cleanup}` : "";
-    if (options.signal?.aborted)
+    if (cancelled)
       throw new ReviewCancelledError(`Review cancelled by user.${suffix}`, { cause: error });
-    if (timeout.aborted)
+    if (timedOut)
       throw new ReviewTimeoutError(`OpenCode review timed out.${suffix}`, { cause: error });
     if (suffix) {
       const message = error instanceof Error ? error.message : "OpenCode review failed.";

@@ -12,7 +12,7 @@ export function createVerifiedTransport(
       if (
         options.protocol !== "http:" ||
         options.hostname !== "127.0.0.1" ||
-        Number(options.port) !== port
+        Number(options.port || 80) !== port
       ) {
         done(new Error("Unexpected OpenCode endpoint."), null);
         return;
