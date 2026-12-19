@@ -1,4 +1,7 @@
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { createOpencodeClient } from "@opencode-ai/sdk";
@@ -11,6 +14,7 @@ import { createV2Client } from "./v2-server.js";
 it.each(["missing tool", "same process", "replacement", "unrelated image"])(
   "only restarts a verified listener when health resets (%s)",
   async (scenario) => {
+    const dir = await mkdtemp(join(tmpdir(), "diffowl-listener-"));
     const requests: string[] = [];
     const server = createServer((req) => {
       requests.push(req.url ?? "");
@@ -31,6 +35,8 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
       });
       const result = ensureServer(port, {
         ...defaultServerDependencies,
+        ensureDiffOwlDir: async () => dir,
+        getDiffOwlDir: () => dir,
         windowsOpenCode: async () => "C:\\bin\\opencode.exe",
         realpath: async (path) => path,
         kill,
@@ -69,6 +75,7 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
       if (scenario === "same process") expect(kill).toHaveBeenCalledWith(11111, "SIGTERM");
       else expect(kill).not.toHaveBeenCalled();
     } finally {
+      await rm(dir, { recursive: true, force: true });
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

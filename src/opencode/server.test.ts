@@ -1,4 +1,3 @@
-import { mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureServer,
@@ -296,7 +295,7 @@ function stubLifecycleCommands(version: string, child = fakeServeChild(22222), l
 
 describe("ensureServer", () => {
   it("does not launch a child while another process holds the PID lock", async () => {
-    mkdirSync(pidFile.lock());
+    await pidFile.lock();
     const child = stubLifecycleCommands("1.19.6");
     mocks.fetch.mockRejectedValue(new Error("not listening"));
     const controller = new AbortController();
@@ -324,6 +323,23 @@ describe("ensureServer", () => {
     expect(child.unref).toHaveBeenCalled();
   });
 
+  it("retains the PID if a failed child ignores shutdown", async () => {
+    vi.useFakeTimers();
+    const child = stubLifecycleCommands("1.19.6", fakeServeChild(22222, new Promise(() => {})));
+    mocks.fetch.mockRejectedValueOnce(new Error("not listening")).mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
+    });
+    const result = expect(ensureServer(4096, withListener())).rejects.toThrow(
+      "verify or authenticate",
+    );
+    await vi.runAllTimersAsync();
+    await result;
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(pidFile.read()).toBe("22222");
+  });
+
   it.each(["cancelled", "verification failed"])(
     "handles a shared startup when %s",
     async (failure) => {
@@ -342,9 +358,14 @@ describe("ensureServer", () => {
       if (failure === "cancelled") {
         await vi.advanceTimersByTimeAsync(0);
         expect(child.unref).toHaveBeenCalledOnce();
-        await expect(ensureServer(4096, withListener())).resolves.toMatchObject({ healthy: true });
+        await expect(getRunningServer(4096, withListener())).resolves.toMatchObject({
+          healthy: true,
+        });
+        const sharing = ensureServer(4096, withListener());
         controller.abort(cancelled);
         await expect(starting).rejects.toBe(cancelled);
+        await vi.runAllTimersAsync();
+        await expect(sharing).resolves.toMatchObject({ healthy: true, listenerPid: 22222 });
         expect(child.kill).not.toHaveBeenCalled();
         expect(pidFile.read()).toBe("22222");
       } else {
@@ -528,14 +549,14 @@ describe("stopServer", () => {
     "waits for a concurrent publisher of PID %s before cleanup",
     async (pid) => {
       pidFile.write("11111");
-      mkdirSync(pidFile.lock());
+      await pidFile.lock();
       stubLifecycleCommands("1.19.6");
       const stopping = stopServer(4096, dependencies);
       await new Promise((resolve) => setImmediate(resolve));
       expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
       expect(pidFile.read()).toBe("11111");
       pidFile.write(pid);
-      rmdirSync(pidFile.lock());
+      pidFile.unlock();
       await expect(stopping).resolves.toBe(true);
       expect(pidFile.read()).toBe(pid === "11111" ? null : pid);
     },
@@ -568,10 +589,10 @@ describe("stopServer", () => {
   it("reports a stuck PID lock after the server stops", async () => {
     vi.useFakeTimers();
     pidFile.write("44444");
-    writeFileSync(pidFile.lock(), "unavailable");
+    await pidFile.lock();
     stubLifecycleCommands("1.19.6");
     const result = expect(stopServer(4096, dependencies)).rejects.toThrow(
-      /remove .*server.pid.lock and retry/,
+      /Another OpenCode command.*server.pid/,
     );
     await vi.runAllTimersAsync();
     await result;

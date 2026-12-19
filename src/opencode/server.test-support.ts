@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openSqliteDatabase, type SqliteDatabase } from "../state/sqlite.js";
 import { readServerPid } from "./server-pid.js";
 import { afterEach, beforeEach, vi } from "vitest";
 import * as connection from "./connection.js";
@@ -33,10 +34,17 @@ export function useServerFixture() {
   };
 
   let directory: string;
+  let holder: SqliteDatabase | undefined;
   const pidFile = {
     read: () => readServerPid(directory),
     write: (pid: string) => writeFileSync(join(directory, "server.pid"), pid),
-    lock: () => join(directory, "server.pid.lock"),
+    async lock() {
+      holder = await openSqliteDatabase(join(directory, "server.lock"));
+      holder.exec("BEGIN IMMEDIATE");
+    },
+    unlock() {
+      if (holder?.open) holder.close();
+    },
   };
   const dependencies: ServerDependencies = {
     ensureDiffOwlDir: async () => directory,
@@ -91,6 +99,7 @@ export function useServerFixture() {
 
   afterEach(() => {
     if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+    pidFile.unlock();
     rmSync(directory, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.useRealTimers();
