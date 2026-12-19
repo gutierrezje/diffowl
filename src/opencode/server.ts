@@ -612,6 +612,7 @@ async function stopOpenCodeProcess(
       return "unrelated";
   } catch (cause) {
     signal?.throwIfAborted();
+    if (cause instanceof DeletedListenerImageError) throw cause;
     // Inspection can fail because the process has already exited.
     try {
       dependencies.kill(pid, 0);

@@ -13,9 +13,9 @@ export function listenerTimeoutMs(pid: number | undefined) {
 }
 
 export class DeletedListenerImageError extends Error {
-  constructor(port: number) {
+  constructor(subject: string) {
     super(
-      `The listener on port ${port} has a deleted executable. If it is an OpenCode server, stop it and restart it with the installed version. Otherwise choose a different DiffOwl port.`,
+      `${subject} has a deleted executable. If it is an OpenCode server, stop it and restart it with the installed version. Otherwise choose a different DiffOwl port.`,
     );
   }
 }
@@ -125,7 +125,7 @@ export async function listenerProcessId(
   // Linux appends this suffix when the running executable was replaced. Its
   // image can no longer be verified, so never send credentials or stop it here.
   if (process.platform === "linux" && image?.endsWith(" (deleted)")) {
-    throw new DeletedListenerImageError(port);
+    throw new DeletedListenerImageError(`The listener on port ${port}`);
   }
   return image && (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;
 }
@@ -182,7 +182,12 @@ export async function inspectServerArguments(
   if (process.platform === "linux") {
     const proc = "/proc/" + pid;
     const image = await run("readlink", proc + "/exe");
-    if (!name.test(posix.basename(image))) return [];
+    if (image.endsWith(" (deleted)")) throw new DeletedListenerImageError("Process " + pid);
+    if (
+      !name.test(posix.basename(image)) &&
+      !(await matchesOpenCodeImage(image, dependencies, signal, "restart"))
+    )
+      return [];
     // argv[0] is chosen by the caller. Only the kernel image identifies the process.
     const argv = await run("cat", proc + "/cmdline");
     return argv.split("\0").slice(1, -1);

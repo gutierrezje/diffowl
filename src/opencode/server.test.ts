@@ -539,19 +539,35 @@ describe("ensureServer", () => {
 
 describe("stopServer", () => {
   it.each([
-    ["/bin/other", "serve"],
-    ["/bin/opencode serve", "--port"],
-    ["/bin/opencode", "web"],
-  ])("ignores a Linux listener running %s with first argument %s", async (image, first) => {
+    ["/bin/other", "serve", "ignore"],
+    ["/bin/opencode serve", "--port", "ignore"],
+    ["/bin/opencode", "web", "ignore"],
+    ["/opt/opencode-2.5.1", "serve", "stop"],
+    ["/opt/opencode-2.5.1 (deleted)", "serve", "report"],
+  ])("checks the Linux executable %s and subcommand %s", async (image, first, outcome) => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    if (outcome !== "ignore") pidFile.write("11111");
+    const args = outcome === "ignore" ? ["/work/opencode serve"] : ["--port", "4096"];
     const outputs = new Map([
-      ["lsof", "11111"],
+      ["which", "/usr/bin/opencode"],
+      ["lsof", outcome === "ignore" ? "11111" : ""],
       ["readlink", image],
-      ["cat", ["opencode", first, "/work/opencode serve", ""].join("\0")],
+      ["cat", ["opencode", first, ...args, ""].join("\0")],
     ]);
-    mocks.execa.mockImplementation(async (tool) => ({ stdout: outputs.get(tool) }));
-    await expect(stopServer(4096, dependencies)).resolves.toBe(false);
-    expect(mocks.kill).not.toHaveBeenCalled();
+    mocks.execa.mockImplementation(async (tool) => ({ stdout: outputs.get(tool) ?? "" }));
+    const stopping = stopServer(4096, {
+      ...dependencies,
+      realpath: async (file) => (file === "/usr/bin/opencode" ? "/opt/opencode-2.5.1" : file),
+    });
+    if (outcome === "report") {
+      await expect(stopping).rejects.toThrow(/11111.*deleted executable/);
+      expect(pidFile.read()).toBe("11111");
+    } else {
+      await expect(stopping).resolves.toBe(outcome === "stop");
+      expect(pidFile.read()).toBeNull();
+    }
+    if (outcome === "stop") expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
+    else expect(mocks.kill).not.toHaveBeenCalled();
   });
 
   it("leaves a managed server on the previous port running", async () => {
