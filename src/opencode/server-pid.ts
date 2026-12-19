@@ -1,12 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openSqliteDatabase } from "../state/sqlite.js";
 
@@ -26,7 +19,8 @@ export type PidRecord = {
 };
 
 export async function removeServerPid(directory: string, recorded: string) {
-  if (existsSync(directory)) await withPidLock(directory, (record) => record.remove(recorded));
+  if (readServerPid(directory) !== recorded) return;
+  await withPidLock(directory, (record) => record.remove(recorded));
 }
 
 // The checkout has a single PID record even if its configured port changes.

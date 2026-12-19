@@ -534,6 +534,14 @@ describe("ensureServer", () => {
 });
 
 describe("stopServer", () => {
+  it("leaves a managed server on the previous port running", async () => {
+    pidFile.write("11111");
+    stubLifecycleCommands("1.19.6");
+    await expect(stopServer(40960, dependencies)).resolves.toBe(false);
+    expect(mocks.kill).not.toHaveBeenCalled();
+    expect(pidFile.read()).toBe("11111");
+  });
+
   it.each(["11111", "22222"])("rechecks PID %s published during a port-based stop", async (pid) => {
     stubLifecycleCommands("1.19.6", undefined, 1);
     mocks.kill.mockImplementation(() => {

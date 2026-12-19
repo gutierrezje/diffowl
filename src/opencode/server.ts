@@ -439,19 +439,16 @@ async function stopLockedServer(
   let stopped: string | undefined;
   if (recorded !== null) {
     const pid = Number(recorded);
-    if (
-      Number.isSafeInteger(pid) &&
-      pid > 0 &&
-      (await stopOpenCodeProcess(pid, dependencies, signal))
-    ) {
-      stopped = recorded;
-    } else {
-      await removeServerPid(dependencies.getDiffOwlDir(), recorded);
-    }
+    const result =
+      Number.isSafeInteger(pid) && pid > 0
+        ? await stopOpenCodeProcess(pid, dependencies, signal, port)
+        : "stale";
+    if (result === "stopped") stopped = recorded;
+    if (result === "stale") await removeServerPid(dependencies.getDiffOwlDir(), recorded);
   }
   if (stopped === undefined) {
     for (const pid of await findListenerPids(port, dependencies, signal)) {
-      if (await stopOpenCodeProcess(pid, dependencies, signal)) {
+      if ((await stopOpenCodeProcess(pid, dependencies, signal)) === "stopped") {
         stopped = String(pid);
         break;
       }
@@ -602,7 +599,8 @@ async function stopOpenCodeProcess(
   pid: number,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
-): Promise<boolean> {
+  managedPort?: number,
+): Promise<"stopped" | "stale" | "unrelated"> {
   try {
     const command =
       process.platform === "win32"
@@ -619,14 +617,20 @@ async function stopOpenCodeProcess(
           )
         : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
     if (!command.trim()) throw new Error("No command line returned.");
-    if (!command.toLowerCase().includes("opencode")) return false;
+    // The checkout PID may belong to a previous server.port. Only the exact
+    // command we launch is sufficient evidence before a child starts listening.
+    const serve =
+      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+serve(?:\s|$)/i;
+    if (!serve.test(command.trim())) return "stale";
+    if (managedPort !== undefined && !command.trim().endsWith(` serve --port ${managedPort}`))
+      return "unrelated";
   } catch (cause) {
     signal?.throwIfAborted();
     // Inspection can fail because the process has already exited.
     try {
       dependencies.kill(pid, 0);
     } catch (error) {
-      if (isProcessMissingError(error)) return false;
+      if (isProcessMissingError(error)) return "stale";
     }
     throw new Error(
       `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
@@ -636,9 +640,9 @@ async function stopOpenCodeProcess(
   signal?.throwIfAborted();
   try {
     dependencies.kill(pid, "SIGTERM");
-    return true;
+    return "stopped";
   } catch (error) {
-    if (isProcessMissingError(error)) return false;
+    if (isProcessMissingError(error)) return "stale";
     throw error;
   }
 }
