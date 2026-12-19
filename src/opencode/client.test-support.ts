@@ -27,7 +27,9 @@ export async function startServer(options: {
     eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === "/global/event") {
+    if (path === "/global/health") {
+      json(response, { healthy: true, version: "1.19.6" });
+    } else if (path === "/global/event") {
       eventStream = response;
       response.on("close", resolveEventClosed);
       response.writeHead(200, { "Content-Type": "text/event-stream" });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
 import { SchemaValidationError, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import type { ReviewProgressEvent } from "../review/types.js";
-import { extractSessionMessageResult, runReview } from "./client.js";
+import { extractSessionMessageResult } from "./client.js";
 import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
 import type { BoundaryValue } from "./wire.js";
@@ -397,15 +397,10 @@ async function review(
   });
   try {
     const config = DiffOwlConfigSchema.parse({
-      server: { port: fixture.port },
+      server: { port: fixture.port, auto_start: false },
       timeout: options.timeout ?? 6,
     });
-    const executor = createOpenCodeReviewExecutor(assignment, {
-      runReview,
-      ensureServer: async () => "http://127.0.0.1:" + fixture.port,
-      isServerRunning: async () => true,
-      releaseDirectory: async () => {},
-    });
+    const executor = createOpenCodeReviewExecutor(assignment);
     return await executor.execute({
       review: {
         target: { kind: "staged" },

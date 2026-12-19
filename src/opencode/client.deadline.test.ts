@@ -38,12 +38,7 @@ describe("OpenCode review deadline", () => {
         server: { port: fixture.port, auto_start: false },
         timeout: 30,
       });
-      const executor = createOpenCodeReviewExecutor(assignment, {
-        ensureServer: async () => `http://127.0.0.1:${fixture.port}`,
-        isServerRunning: async () => true,
-        runReview,
-        releaseDirectory: async () => {},
-      });
+      const executor = createOpenCodeReviewExecutor(assignment);
       const execution = executor.execute({
         review: {
           target: { kind: "staged" },
