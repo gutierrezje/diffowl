@@ -221,6 +221,49 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
   });
 
+  it.each(["cancel", "dispose"] as const)(
+    "cancels only once when IPC closes at %s during policy cleanup",
+    async (disconnectAt) => {
+      const run = await runScenario({ turns: [hang({ type: "request" })], disconnectAt });
+
+      // The closed channel cannot deliver the policy error to the parent.
+      expect(run.error).toMatchObject({ category: "protocol" });
+      expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    },
+  );
+
+  it("cancels the returned run when IPC closes while send is pending", async () => {
+    const run = await runScenario({ turns: [hang()], disconnectAt: "send" });
+
+    expect(run.error).toMatchObject({ category: "protocol" });
+    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+  });
+
+  it("keeps the policy error when both cancellation and disposal fail", async () => {
+    const run = await runScenario({
+      turns: [hang({ type: "request" })],
+      cancelError: "cancel broke",
+      disposeError: "dispose broke",
+    });
+
+    expect(run.error).toMatchObject({
+      category: "policy",
+      message: "Cursor attempted unsupported request interaction.",
+    });
+    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+  });
+
+  it("waits for cancellation even when the turn ends first", async () => {
+    const controller = new AbortController();
+    const run = await runScenario(
+      { turns: [hang({ type: "tool_call", name: "read", status: "running" })], deferCancel: true },
+      { signal: controller.signal, onTool: () => controller.abort() },
+    );
+
+    expect(run.error).toBeInstanceOf(ReviewCancelledError);
+    expect(ops(run.log)).toEqual(["create", "send", "cancel", "cancelled", "dispose"]);
+  });
+
   it("cancels an in-flight turn and disposes the agent", async () => {
     const controller = new AbortController();
     const run = await runScenario(
