@@ -32,25 +32,45 @@ export function compareModelVersions(left: readonly bigint[], right: readonly bi
   return 0;
 }
 
-export function selectLatestStable<T extends { id: string; version: readonly bigint[] }>(
-  candidates: readonly T[],
-): { kind: "selected"; candidate: T } | { kind: "ambiguous" | "unavailable" } {
-  // A multi-family catalog can reuse a name. Its unrelated release numbers cannot be ranked.
-  const families = new Set(candidates.map(({ id }) => id.split("/").at(-1)?.split("-")[0]));
+/** A provider's native alias wins. Only rank stable versions of the same family. */
+export function selectModelLine<
+  T extends { id: string; alias?: string | undefined; released?: number },
+>(
+  line: string,
+  catalog: readonly T[],
+  versionOf: (id: string, line: string) => bigint[] | null = modelLineVersion,
+): { kind: "selected"; model: string; candidate: T } | { kind: "ambiguous" | "unavailable" } {
+  const exact = catalog.filter(({ id, alias }) => id === line || alias === line);
+  const native = exact.at(-1);
+  if (native) {
+    if (exact.some(({ id }) => id !== native.id)) return { kind: "ambiguous" };
+    return { kind: "selected", model: line, candidate: native };
+  }
+
+  const matches = catalog.flatMap((candidate) => {
+    const version = versionOf(candidate.id, line);
+    return version ? [{ candidate, version }] : [];
+  });
+  let latest = matches[0];
+  if (!latest) return { kind: "unavailable" };
+  const families = new Set(
+    matches.map(({ candidate }) => candidate.id.split("/").at(-1)?.split("-")[0]),
+  );
   if (families.size > 1) return { kind: "ambiguous" };
-  let latest: T | undefined;
+  // Release dates are comparable only when every matching model has one.
+  const dated = matches.every(({ candidate }) => (candidate.released ?? 0) > 0);
   let tied = false;
-  for (const candidate of candidates) {
-    const comparison =
-      latest === undefined ? 1 : compareModelVersions(candidate.version, latest.version);
+  for (const match of matches) {
+    const comparison = dated
+      ? match.candidate.released! - latest.candidate.released!
+      : compareModelVersions(match.version, latest.version);
     if (comparison > 0) {
-      latest = candidate;
+      latest = match;
       tied = false;
-    } else if (comparison === 0 && candidate.id !== latest?.id) {
+    } else if (comparison === 0 && match.candidate.id !== latest.candidate.id) {
       tied = true;
     }
   }
   if (tied) return { kind: "ambiguous" };
-  if (latest === undefined) return { kind: "unavailable" };
-  return { kind: "selected", candidate: latest };
+  return { kind: "selected", model: latest.candidate.id, candidate: latest.candidate };
 }

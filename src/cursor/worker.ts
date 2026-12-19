@@ -2,7 +2,7 @@ import { Agent, Cursor, JsonlLocalAgentStore, type Run, type SDKAgent } from "@c
 import { getEachMessage, sendMessage } from "execa";
 import { decideReviewAttempt, inspectReviewText } from "../review/document.js";
 import { aggregateReviewUsage, type ReviewUsage } from "../review/usage.js";
-import { isModelLine, modelLineVersion, selectLatestStable } from "../review/model-lines.js";
+import { isModelLine, selectModelLine } from "../review/model-lines.js";
 import { CursorReviewError, cursorFailure } from "./errors.js";
 import {
   CURSOR_READ_ONLY_TOOLS,
@@ -13,21 +13,11 @@ import {
 
 async function resolveModel(requested: string): Promise<string> {
   if (!isModelLine(requested)) return requested;
-  const catalog = await Cursor.models.list();
-  if (catalog.some(({ id }) => id === requested)) return requested;
-  const matches = catalog.flatMap(({ id }) => {
-    const version = modelLineVersion(id, requested);
-    return version ? [{ id, version }] : [];
-  });
-  const latest = selectLatestStable(matches);
-  if (latest.kind === "selected") return latest.candidate.id;
+  const selected = selectModelLine(requested, await Cursor.models.list());
+  if (selected.kind === "selected") return selected.model;
   throw new CursorReviewError(
     "provider",
-    'Cursor model "' +
-      requested +
-      '" is ' +
-      (matches.length ? "ambiguous" : "unavailable") +
-      ". Choose an explicit ID from diffowl cursor models.",
+    `Cursor model "${requested}" is ${selected.kind}. Choose an explicit ID from diffowl cursor models.`,
   );
 }
 

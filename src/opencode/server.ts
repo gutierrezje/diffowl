@@ -37,6 +37,7 @@ export interface ServerDependencies {
 type ServerResponse = { ok: boolean; status?: number; json: () => Promise<BoundaryValue> };
 type ServerCommandOptions = Partial<ChildEnvironment> & {
   timeout?: number;
+  cancelSignal?: AbortSignal;
   detached?: boolean;
   stdio?: "ignore";
   cleanup?: boolean;
@@ -126,19 +127,43 @@ export async function getServerHealth(
  */
 export async function getInstalledOpencodeVersion(
   dependencies: ServerDependencies = defaultDependencies,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   try {
-    return (await inspectInstallation(dependencies)).version;
+    return (await inspectInstallation(dependencies, signal)).version;
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
 
-async function inspectInstallation(dependencies: ServerDependencies) {
+async function inspectInstallation(dependencies: ServerDependencies, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const command = process.platform === "win32" ? dependencies.windowsOpenCode() : "opencode";
-  const { stdout } = await dependencies.execa(command, ["--version"], { timeout: 5000 });
-  const version = stdout?.match(versionPattern)?.[0] ?? null;
+  const stdout = await inspectCommand(command, ["--version"], dependencies, signal);
+  const version = stdout.match(versionPattern)?.[0] ?? null;
   return { command, version };
+}
+
+async function inspectCommand(
+  command: string,
+  args: string[],
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+  try {
+    const { stdout } = await dependencies.execa(command, args, {
+      timeout: 5000,
+      ...(signal && { cancelSignal: signal }),
+    });
+    signal?.throwIfAborted();
+    return stdout ?? "";
+  } catch (error) {
+    // A cancelled inspection must not be mistaken for a missing tool or process.
+    signal?.throwIfAborted();
+    throw error;
+  }
 }
 
 /**
@@ -171,7 +196,7 @@ export async function ensureServer(
   signal?.throwIfAborted();
   if (health?.authenticationRequired) throw new Error(serverAccessMessage(port));
   if (health?.healthy) {
-    const cliVersion = await getInstalledOpencodeVersion(dependencies);
+    const cliVersion = await getInstalledOpencodeVersion(dependencies, signal);
     signal?.throwIfAborted();
     if (cliVersion && !cliVersion.startsWith("1.")) {
       throw new Error(`Unsupported OpenCode version ${cliVersion}. Use OpenCode 1.`);
@@ -189,7 +214,7 @@ export async function ensureServer(
   const stoppedUnhealthyListener = await stopUnhealthyServerListener(port, dependencies, signal);
   if (stoppedUnhealthyListener) {
     await waitUntilPortFree(port, dependencies, signal);
-  } else if (await isPortListening(port, dependencies)) {
+  } else if (await isPortListening(port, dependencies, signal)) {
     throw new Error(
       `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
     );
@@ -224,7 +249,7 @@ async function spawnServer(
   const dir = await dependencies.ensureDiffOwlDir();
   const pidFile = join(dir, "server.pid");
 
-  const { command, version } = await inspectInstallation(dependencies);
+  const { command, version } = await inspectInstallation(dependencies, signal);
   if (!version)
     throw new Error("Could not determine the installed OpenCode version. Use OpenCode 1.");
   if (!version.startsWith("1.")) {
@@ -269,16 +294,16 @@ export async function stopServer(
     return true;
   }
 
-  const listenerPid = await findOpencodeListenerPid(port, dependencies);
+  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal);
+  signal?.throwIfAborted();
   if (listenerPid === null) {
     return false;
   }
 
-  if (!(await isOpencodeProcess(listenerPid, dependencies))) {
-    return false;
-  }
-
+  const isOpencode = await isOpencodeProcess(listenerPid, dependencies, signal);
   signal?.throwIfAborted();
+  if (!isOpencode) return false;
+
   try {
     dependencies.kill(listenerPid, "SIGTERM");
   } catch {
@@ -294,6 +319,7 @@ async function stopManagedServer(
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
+  signal?.throwIfAborted();
   const dir = dependencies.getDiffOwlDir();
   const pidFile = join(dir, "server.pid");
 
@@ -305,12 +331,14 @@ async function stopManagedServer(
   try {
     pid = parseInt(await dependencies.readFile(pidFile, "utf-8"), 10);
   } catch {
+    signal?.throwIfAborted();
     try {
       await dependencies.unlink(pidFile);
     } catch {}
     return false;
   }
 
+  signal?.throwIfAborted();
   try {
     dependencies.kill(pid, 0);
   } catch {
@@ -320,14 +348,15 @@ async function stopManagedServer(
     return false;
   }
 
-  if (!(await isOpencodeProcess(pid, dependencies))) {
+  const isOpencode = await isOpencodeProcess(pid, dependencies, signal);
+  signal?.throwIfAborted();
+  if (!isOpencode) {
     try {
       await dependencies.unlink(pidFile);
     } catch {}
     return false;
   }
 
-  signal?.throwIfAborted();
   try {
     dependencies.kill(pid, "SIGTERM");
   } catch {
@@ -346,12 +375,12 @@ async function stopUnhealthyServerListener(
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const listenerPid = await findOpencodeListenerPid(port, dependencies);
+  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal);
+  signal?.throwIfAborted();
   if (listenerPid === null) {
     return false;
   }
 
-  signal?.throwIfAborted();
   try {
     dependencies.kill(listenerPid, "SIGTERM");
   } catch (error) {
@@ -381,36 +410,44 @@ async function cleanupPidFile(dependencies: ServerDependencies): Promise<void> {
 async function findOpencodeListenerPid(
   port: number,
   dependencies: ServerDependencies,
+  signal?: AbortSignal,
 ): Promise<number | null> {
-  const pids = await findListenerPids(port, dependencies);
-
+  const pids = await findListenerPids(port, dependencies, signal);
   for (const pid of pids) {
-    if (await isOpencodeProcess(pid, dependencies)) {
-      return pid;
-    }
+    if (await isOpencodeProcess(pid, dependencies, signal)) return pid;
   }
   return null;
 }
 
-async function isPortListening(port: number, dependencies: ServerDependencies): Promise<boolean> {
-  return (await findListenerPids(port, dependencies)).length > 0;
+async function isPortListening(
+  port: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const pids = await findListenerPids(port, dependencies, signal);
+  signal?.throwIfAborted();
+  return pids.length > 0;
 }
 
-async function findListenerPids(port: number, dependencies: ServerDependencies): Promise<number[]> {
+async function findListenerPids(
+  port: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<number[]> {
   if (process.platform === "win32") {
-    return findListenerPidsWindows(port, dependencies);
+    return findListenerPidsWindows(port, dependencies, signal);
   }
 
   try {
-    const { stdout } = await dependencies.execa(
+    const stdout = await inspectCommand(
       "lsof",
       ["-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"],
-      {
-        timeout: 5000,
-      },
+      dependencies,
+      signal,
     );
-    return parsePids(stdout ?? "");
+    return parsePids(stdout);
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }
@@ -418,10 +455,11 @@ async function findListenerPids(port: number, dependencies: ServerDependencies):
 async function findListenerPidsWindows(
   port: number,
   dependencies: ServerDependencies,
+  signal?: AbortSignal,
 ): Promise<number[]> {
   try {
-    const { stdout } = await dependencies.execa("netstat", ["-ano"], { timeout: 5000 });
-    const lines = (stdout ?? "").split(/\r?\n/);
+    const stdout = await inspectCommand("netstat", ["-ano"], dependencies, signal);
+    const lines = stdout.split(/\r?\n/);
     const pids = new Set<number>();
 
     for (const line of lines) {
@@ -446,7 +484,9 @@ async function findListenerPidsWindows(
       pids.add(pid);
     }
     return [...pids];
-  } catch {}
+  } catch {
+    signal?.throwIfAborted();
+  }
 
   return [];
 }
@@ -466,59 +506,47 @@ async function waitUntilPortFree(
 ): Promise<void> {
   const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
   while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    if (!(await isPortListening(port, dependencies))) {
-      return;
-    }
+    if (!(await isPortListening(port, dependencies, signal))) return;
     await sleep(PORT_RELEASE_POLL_MS, signal);
   }
 
-  if (await isPortListening(port, dependencies)) {
+  if (await isPortListening(port, dependencies, signal)) {
     throw new Error(
       `OpenCode server on port ${port} did not stop within ${PORT_RELEASE_WAIT_MS}ms. Retry: diffowl server stop && diffowl server start`,
     );
   }
 }
 
-async function isOpencodeProcess(pid: number, dependencies: ServerDependencies): Promise<boolean> {
-  const inspect = (command: string, args: string[]) =>
-    dependencies.execa(command, args, { timeout: 5000 });
+async function isOpencodeProcess(
+  pid: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const inspections: [string, string[]][] =
+    process.platform === "win32"
+      ? [
+          [
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
+            ],
+          ],
+          ["wmic", ["process", "where", `ProcessId=${pid}`, "get", "CommandLine"]],
+          ["tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]],
+        ]
+      : [["ps", ["-p", String(pid), "-o", "command="]]];
 
-  try {
-    if (process.platform === "win32") {
-      try {
-        const { stdout } = await inspect("powershell", [
-          "-NoProfile",
-          "-Command",
-          `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
-        ]);
-        if ((stdout ?? "").toLowerCase().includes("opencode")) {
-          return true;
-        }
-      } catch {}
-
-      try {
-        const { stdout } = await inspect("wmic", [
-          "process",
-          "where",
-          `ProcessId=${pid}`,
-          "get",
-          "CommandLine",
-        ]);
-        if ((stdout ?? "").toLowerCase().includes("opencode")) {
-          return true;
-        }
-      } catch {}
-
-      const { stdout } = await inspect("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
-      return (stdout ?? "").toLowerCase().includes("opencode");
+  for (const [command, args] of inspections) {
+    try {
+      const stdout = await inspectCommand(command, args, dependencies, signal);
+      if (stdout.toLowerCase().includes("opencode")) return true;
+    } catch {
+      signal?.throwIfAborted();
     }
-
-    const { stdout } = await inspect("ps", ["-p", String(pid), "-o", "command="]);
-    return (stdout ?? "").toLowerCase().includes("opencode");
-  } catch {
-    return false;
   }
+  return false;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

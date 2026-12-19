@@ -352,6 +352,31 @@ describe("createReviewSettlementCoordinator", () => {
     await assertion;
   });
 
+  it.each([
+    { kind: "empty" },
+    persistedFailure("old"),
+    { kind: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}' },
+  ] satisfies ReconciliationResult[])(
+    "refreshes a late pre-deadline $kind snapshot",
+    async (stale) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const poll = deferred<ReconciliationResult>();
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"saved","findings":[]}';
+      const reconcile = vi
+        .fn<() => Promise<ReconciliationResult>>()
+        .mockReturnValueOnce(poll.promise)
+        .mockResolvedValue({ kind: "text", text });
+      createCoordinator(outcome, { timeoutMs: 1500, reconcile });
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      poll.resolve(stale);
+      await expect(outcome.promise).resolves.toBe(text);
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("preserves a timeout that fires during in-flight reconciliation", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
