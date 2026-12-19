@@ -3,21 +3,21 @@ import { parseBackendModel } from "../review/backend-selection.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewAssignment } from "../review/provenance.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import { releaseDirectory, runReview } from "./client.js";
+import { releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
 import { ensureServer, isServerRunning } from "./server.js";
 
 interface OpenCodeExecutorDependencies {
   ensureServer: typeof ensureServer;
   isServerRunning: typeof isServerRunning;
-  runReview: typeof runReview;
-  releaseDirectory: typeof releaseDirectory;
+  runReview: typeof runOpenCodeReview;
+  releaseDirectory: typeof releaseOpenCodeDirectory;
 }
 
 const defaultDependencies: OpenCodeExecutorDependencies = {
   ensureServer,
   isServerRunning,
-  runReview,
-  releaseDirectory,
+  runReview: runOpenCodeReview,
+  releaseDirectory: releaseOpenCodeDirectory,
 };
 
 export function createOpenCodeReviewExecutor(
@@ -36,6 +36,9 @@ export function createOpenCodeReviewExecutor(
         : timeout;
       const serverStart = performance.now();
       let reviewStarted = false;
+      const unreportedWarnings: string[] = [];
+      const onWarning =
+        options.onWarning ?? ((message: string) => unreportedWarnings.push(message));
       options.onStatus?.("Connecting to OpenCode...");
       try {
         signal.throwIfAborted();
@@ -50,6 +53,7 @@ export function createOpenCodeReviewExecutor(
           model,
           assignment.reasoning,
           timeout,
+          onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 
@@ -60,10 +64,15 @@ export function createOpenCodeReviewExecutor(
         if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
         return result;
       } catch (error) {
+        const warning = unreportedWarnings.length ? ` ${unreportedWarnings.join(" ")}` : "";
         if (options.review.signal?.aborted)
-          throw new ReviewCancelledError("Review cancelled by user.", { cause: error });
+          throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
         if (timeout.aborted)
-          throw new ReviewTimeoutError("OpenCode review timed out.", { cause: error });
+          throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
+        if (warning) {
+          if (error instanceof Error) error.message += warning;
+          else throw new Error(`OpenCode review failed.${warning}`, { cause: error });
+        }
         throw error;
       } finally {
         if (reviewStarted && options.review.disposableDirectory) {

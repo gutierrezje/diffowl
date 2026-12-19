@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DiffOwlConfig } from "../config.js";
+import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
 import type { ReviewOptions, ReviewResult } from "../review/types.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
@@ -53,6 +54,37 @@ const assignment = createSingleReviewAssignment(
 const releaseDirectory = async () => {};
 
 describe("createOpenCodeReviewExecutor", () => {
+  it.each(["cancel", "timeout"] as const)(
+    "preserves cleanup warnings without a callback on %s",
+    async (termination) => {
+      const user = new AbortController();
+      const timeout = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+      const executor = createOpenCodeReviewExecutor(assignment, {
+        ensureServer: async () => "http://127.0.0.1:4096",
+        isServerRunning: async () => true,
+        runReview: async (_options, _model, _reasoning, _timeout, onWarning) => {
+          if (termination === "cancel") user.abort();
+          else timeout.abort();
+          onWarning?.("OpenCode may still be running this review. session interruption failed.");
+          throw new ReviewCancelledError("Review cancelled by user.");
+        },
+        releaseDirectory,
+      });
+      try {
+        const execution = executor.execute({ review: reviewOptions({ signal: user.signal }) });
+        await expect(execution).rejects.toBeInstanceOf(
+          termination === "cancel" ? ReviewCancelledError : ReviewTimeoutError,
+        );
+        await expect(execution).rejects.toThrow(
+          "OpenCode may still be running this review. session interruption failed.",
+        );
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    },
+  );
+
   it("preserves OpenCode preparation, status, and execution timing behavior", async () => {
     const ensureServer = vi.fn(async () => "http://127.0.0.1:4096");
     const isServerRunning = vi.fn(async () => true);
@@ -60,6 +92,7 @@ describe("createOpenCodeReviewExecutor", () => {
       result({ sessionId: options.directory }),
     );
     const onStatus = vi.fn();
+    const onWarning = vi.fn();
     const executor = createOpenCodeReviewExecutor(assignment, {
       ensureServer,
       isServerRunning,
@@ -67,7 +100,7 @@ describe("createOpenCodeReviewExecutor", () => {
       releaseDirectory,
     });
 
-    const execution = await executor.execute({ review: reviewOptions(), onStatus });
+    const execution = await executor.execute({ review: reviewOptions(), onStatus, onWarning });
 
     expect(onStatus).toHaveBeenNthCalledWith(1, "Connecting to OpenCode...");
     expect(onStatus).toHaveBeenNthCalledWith(2, "Reviewing changes...");
@@ -76,10 +109,9 @@ describe("createOpenCodeReviewExecutor", () => {
     expect(runReview).toHaveBeenCalledWith(
       reviewOptions(),
       "provider/model",
-      {
-        kind: "backend-default",
-      },
+      { kind: "backend-default" },
       expect.any(AbortSignal),
+      onWarning,
     );
     expect(execution.review.report.timings).toEqual([{ phase: "model", label: "Model", ms: 7 }]);
     expect(execution.timings).toEqual([

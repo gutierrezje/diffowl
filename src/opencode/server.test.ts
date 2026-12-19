@@ -7,6 +7,7 @@ import {
   type ServerDependencies,
 } from "./server.js";
 import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
+import { createV2Client } from "./v2-server.js";
 
 const mocks = {
   execa: vi.fn<ServerDependencies["execa"]>(),
@@ -28,6 +29,7 @@ const dependencies: ServerDependencies = {
   readFile: mocks.readFile,
   unlink: mocks.unlink,
   existsSync: mocks.existsSync,
+  realpath: async (path) => path,
   windowsOpenCode: () => installed,
   ensureDiffOwlDir: mocks.ensureDiffOwlDir,
   getDiffOwlDir: mocks.getDiffOwlDir,
@@ -62,7 +64,6 @@ describe("getServerHealth", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.useRealTimers();
     Reflect.deleteProperty(globalThis, "fetch");
   });
 
@@ -83,35 +84,41 @@ describe("getServerHealth", () => {
     "does not replace a listener that returns HTTP %s",
     async (status) => {
       mocks.fetch.mockResolvedValue({ ok: false, status, json: async () => ({}) });
-      await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+        "Could not verify or authenticate",
+      );
       expect(mocks.kill).not.toHaveBeenCalled();
       expect(mocks.execa).not.toHaveBeenCalled();
     },
   );
 
-  it.each(["2.5.1", "3.0.0", "unknown"])(
+  it.each(["3.0.0", "unknown"])(
     "does not replace a listener reporting unsupported version %s",
     async (version) => {
       mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ healthy: true, version }) });
       await expect(isServerRunning(4096, dependencies)).rejects.toThrow(
-        "Could not verify or access",
+        "Could not verify or authenticate",
       );
-      await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+        "Could not verify or authenticate",
+      );
       expect(mocks.kill).not.toHaveBeenCalled();
     },
   );
 
   it("times out while reading the health response body", async () => {
-    vi.useFakeTimers();
-    mocks.fetch.mockImplementation(async (_url, init) => ({
-      ok: true,
-      json: () =>
-        new Promise<never>((_resolve, reject) => {
-          init?.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
-        }),
-    }));
+    mocks.fetch
+      .mockResolvedValue({ ok: false, status: 404, json: async () => null })
+      .mockImplementationOnce(async (_url, init) => ({
+        ok: true,
+        json: () =>
+          new Promise<never>((_resolve, reject) => {
+            init?.signal.addEventListener("abort", () => reject(init.signal.reason), {
+              once: true,
+            });
+          }),
+      }));
     const health = getServerHealth(4096, dependencies);
-    await vi.advanceTimersByTimeAsync(2000);
     await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
   });
 
@@ -137,6 +144,95 @@ describe("getServerHealth", () => {
     expect(mocks.execa).not.toHaveBeenCalled();
   });
 
+  it("does not replace a stale server when cancelled during the version check", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ healthy: true, version: "1.17.7" }),
+    });
+    mocks.execa.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return { stdout: "2.5.1" };
+    });
+    await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(mocks.execa).toHaveBeenCalledTimes(1);
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
+  it("requires verified listener evidence even when legacy health advertises v2", async () => {
+    const legacy = { healthy: true, version: "2.5.1" };
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => legacy });
+    await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+      healthy: false,
+      authenticationRequired: true,
+    });
+    await expect(createV2Client(4096, legacy)).rejects.toThrow("Could not verify");
+    await expect(isServerRunning(4096, dependencies)).rejects.toThrow("OPENCODE_PASSWORD");
+    expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+  });
+
+  it("never sends a configured password to an unrecognized listener", async () => {
+    vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+    try {
+      mocks.fetch.mockImplementation(async (url) =>
+        url.endsWith("/global/health")
+          ? { ok: true, json: async () => null }
+          : {
+              ok: false,
+              status: 401,
+              json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+            },
+      );
+      mocks.execa.mockImplementation(async (command) => ({
+        stdout: command === "lsof" ? "12345" : "node script.js /usr/bin/opencode serve --port 4096",
+      }));
+
+      await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+        healthy: false,
+        authenticationRequired: true,
+      });
+      expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+        "Could not verify or authenticate",
+      );
+      expect(mocks.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "requires one matching loopback owner, process image and server PID",
+    async () => {
+      const owner = process.geteuid?.();
+      const current = `p12345\nu${owner}\nf6\nn127.0.0.1:4096`;
+      mocks.fetch.mockImplementation(async (url) => ({
+        ok: true,
+        json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 12345 } : null),
+      }));
+      for (const [listener, image] of [
+        [current.replace("127.0.0.1", "127.0.0.2"), "/bin/opencode"],
+        [current.replace(`u${owner}`, "u999999"), "/bin/opencode"],
+        [current + "\np5678", "/bin/opencode"],
+        [current, "/usr/bin/node"],
+        [current, "/unrelated/opencode"],
+        [current.replace("12345", "12346"), "/bin/opencode"],
+      ] as const) {
+        mocks.execa.mockImplementation(async (command, args) => {
+          if (command === "which") return { stdout: "/bin/opencode" };
+          if (command === "readlink") return { stdout: image };
+          return { stdout: args?.includes("-d") ? "ftxt\nn" + image : listener };
+        });
+        await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+          healthy: false,
+          authenticationRequired: true,
+        });
+      }
+      expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+    },
+  );
+
   it("excludes implicit and relative Windows checkout paths from command lookup", () => {
     const files = new Set(["opencode.exe", "repo\\opencode.exe", "C:\\bin\\opencode.cmd"]);
     const exists = (path: string) => files.has(path);
@@ -148,6 +244,51 @@ describe("getServerHealth", () => {
         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       );
       expect(() => windowsSystemTool("opencode")).toThrow("absolute");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("authenticates only after identifying an OpenCode serve listener", async () => {
+    vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+    try {
+      mocks.fetch.mockImplementation(async (url, init) => {
+        if (url.endsWith("/global/health")) return { ok: true, json: async () => null };
+        if (!init?.headers) {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+          };
+        }
+        return { ok: true, json: async () => ({ version: "2.5.1", pid: 12345 }) };
+      });
+      mocks.execa.mockImplementation(async (command, args) => {
+        if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+        if (command === "readlink" || command === "which")
+          return { stdout: "/usr/local/bin/opencode" };
+        if (command === "lsof" && args?.includes("-d"))
+          return { stdout: "p12345\nftxt\nn/usr/local/bin/opencode" };
+        return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
+      });
+
+      await expect(getServerHealth(4096, dependencies)).resolves.toEqual({
+        healthy: true,
+        version: "2.5.1",
+        verifiedV2: {
+          port: 4096,
+          pid: 12345,
+          authenticated: true,
+          transport: expect.any(Function),
+        },
+      });
+      expect(mocks.fetch.mock.calls[1]?.[1]?.headers).toBeUndefined();
+      expect(mocks.fetch.mock.calls[1]?.[1]?.signal).not.toBe(
+        mocks.fetch.mock.calls[2]?.[1]?.signal,
+      );
+      expect(mocks.fetch.mock.calls[2]?.[1]?.headers).toEqual({
+        authorization: `Basic ${Buffer.from("opencode:test-only-password").toString("base64")}`,
+      });
     } finally {
       vi.unstubAllEnvs();
     }

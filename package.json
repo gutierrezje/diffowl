@@ -57,12 +57,14 @@
   "dependencies": {
     "@cursor/sdk": "1.0.31",
     "@opencode-ai/sdk": "^1.15.11",
+    "@opencode/client": "2.5.1",
     "chalk": "^5.6.2",
     "commander": "^14.0.3",
     "execa": "^9.6.1",
     "ora": "^9.4.0",
     "picomatch": "^4.0.4",
     "typescript": "^6.0.3",
+    "undici": "7.30.5",
     "yaml": "^2.9.0",
     "zod": "^4.4.3"
   },
