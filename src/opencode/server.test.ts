@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureServer,
@@ -15,7 +15,7 @@ import {
   v1Health,
 } from "./server.test-support.js";
 
-const { mocks, dependencies, withListener } = useServerFixture();
+const { mocks, dependencies, withListener, pidFile } = useServerFixture();
 
 describe("getServerHealth", () => {
   it("returns health and version from the server endpoint", async () => {
@@ -301,7 +301,6 @@ describe("ensureServer", () => {
     rejection.catch(() => {});
     const child = fakeServeChild(12345, rejection);
     stubLifecycleCommands("1.17.7", child);
-    mocks.readFile.mockResolvedValue("12345");
     mocks.fetch.mockRejectedValue(new Error("not running"));
     const result = expect(ensureServer(4096, dependencies)).rejects.toThrow(
       "Failed to start OpenCode server on port 4096",
@@ -318,7 +317,6 @@ describe("ensureServer", () => {
       const controller = new AbortController();
       const cancelled = new Error("cancelled");
       const child = stubLifecycleCommands("1.19.6");
-      mocks.readFile.mockResolvedValue("22222");
       mocks.fetch
         .mockRejectedValueOnce(new Error("not listening"))
         .mockResolvedValue(
@@ -334,14 +332,14 @@ describe("ensureServer", () => {
         controller.abort(cancelled);
         await expect(starting).rejects.toBe(cancelled);
         expect(child.kill).not.toHaveBeenCalled();
-        expect(mocks.unlink).not.toHaveBeenCalled();
+        expect(pidFile.read()).toBe("22222");
       } else {
         const result = expect(starting).rejects.toThrow("verify or authenticate");
         await vi.runAllTimersAsync();
         await result;
         expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
         expect(mocks.kill).not.toHaveBeenCalled();
-        expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
+        expect(pidFile.read()).toBeNull();
       }
     },
   );
@@ -366,8 +364,7 @@ describe("ensureServer", () => {
     }
     mocks.fetch.mockResolvedValue(v1Health("1.17.7"));
     if (scenario === "slow release") {
-      mocks.existsSync.mockReturnValue(true);
-      mocks.readFile.mockResolvedValue("11111");
+      pidFile.write("11111");
       for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"])
         vi.stubEnv(key, "/author/.git");
     }
@@ -386,7 +383,7 @@ describe("ensureServer", () => {
       expect.objectContaining({ detached: true, extendEnv: false }),
     );
     if (scenario === "slow release") {
-      expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
+      expect(pidFile.read()).toBe("22222");
       const spawn = mocks.execa.mock.calls.find(
         ([command, args]) => command === installed && args?.[0] === "serve",
       );
@@ -457,8 +454,7 @@ describe("ensureServer", () => {
         ok: true,
         json: async () => ({ healthy: kind !== "unhealthy", version: "1.15.13" }),
       });
-      mocks.existsSync.mockReturnValue(kind === "managed");
-      mocks.readFile.mockResolvedValue("11111");
+      if (kind === "managed") pidFile.write("11111");
       stubLifecycleCommands("1.17.7", undefined, Infinity);
       const listener = withListener();
       const deps: ServerDependencies = {
@@ -483,11 +479,13 @@ describe("ensureServer", () => {
     vi.useFakeTimers();
     mocks.fetch.mockResolvedValue(v1Health("1.15.13"));
     stubLifecycleCommands("1.17.7", undefined, Infinity);
+    pidFile.write("11111");
     const result = expect(ensureServer(4096, withListener())).rejects.toThrow(
       "OpenCode server on port 4096 did not stop within",
     );
     await vi.runAllTimersAsync();
     await result;
+    expect(pidFile.read()).toBe("11111");
   });
 
   it("fails when a stale server cannot be located", async () => {
@@ -501,18 +499,39 @@ describe("ensureServer", () => {
 });
 
 describe("stopServer", () => {
-  it("falls back to the port listener when no managed pid file exists", async () => {
+  it.each(["11111", "22222"])("rechecks PID %s published during a port-based stop", async (pid) => {
     stubLifecycleCommands("1.19.6", undefined, 1);
+    mocks.kill.mockImplementation(() => {
+      pidFile.write(pid);
+      return true;
+    });
     await expect(stopServer(4096, dependencies)).resolves.toBe(true);
     expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
+    expect(pidFile.read()).toBe(pid === "11111" ? null : pid);
   });
+
+  it.each(["11111", "22222"])(
+    "waits for a concurrent publisher of PID %s before cleanup",
+    async (pid) => {
+      pidFile.write("11111");
+      mkdirSync(pidFile.lock());
+      stubLifecycleCommands("1.19.6");
+      const stopping = stopServer(4096, dependencies);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
+      expect(pidFile.read()).toBe("11111");
+      pidFile.write(pid);
+      rmdirSync(pidFile.lock());
+      await expect(stopping).resolves.toBe(true);
+      expect(pidFile.read()).toBe(pid === "11111" ? null : pid);
+    },
+  );
 
   it.each(["inspection", "termination", "port fallback"])(
     "tolerates a process exiting during %s",
     async (phase) => {
       const managed = phase !== "port fallback";
-      mocks.existsSync.mockReturnValue(managed);
-      mocks.readFile.mockResolvedValue("11111");
+      if (managed) pidFile.write("11111");
       stubLifecycleCommands("1.19.6", undefined, managed ? 0 : 1);
       if (phase === "inspection") mocks.execa.mockRejectedValueOnce(new Error("process gone"));
       mocks.kill.mockImplementation((_pid, signal) => {
@@ -521,7 +540,7 @@ describe("stopServer", () => {
         return true;
       });
       await expect(stopServer(4096, dependencies)).resolves.toBe(false);
-      if (managed) expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
+      expect(pidFile.read()).toBeNull();
     },
   );
 
@@ -533,13 +552,12 @@ describe("stopServer", () => {
   });
 
   it("returns true when managed server kill succeeds but pid file cleanup fails", async () => {
-    mocks.existsSync.mockReturnValue(true);
-    mocks.readFile.mockResolvedValue("44444");
-    mocks.unlink.mockRejectedValue(new Error("permission denied"));
+    pidFile.write("44444");
+    writeFileSync(pidFile.lock(), "unavailable");
     stubLifecycleCommands("1.19.6");
     await expect(stopServer(4096, dependencies)).resolves.toBe(true);
     expect(mocks.kill).toHaveBeenCalledWith(44444, "SIGTERM");
-    expect(mocks.unlink).toHaveBeenCalled();
+    expect(pidFile.read()).toBe("44444");
   });
 });
 
@@ -702,8 +720,7 @@ describe("process inspection", () => {
       Object.defineProperty(process, "platform", { value: "win32", configurable: true });
       const controller = new AbortController();
       const reason = new Error("cancelled");
-      mocks.existsSync.mockReturnValue(true);
-      mocks.readFile.mockResolvedValue("11111");
+      pidFile.write("11111");
       mocks.execa.mockImplementation(async () => {
         if (outcome === "empty") return { stdout: "" };
         if (outcome === "cancelled") controller.abort(reason);
@@ -715,7 +732,7 @@ describe("process inspection", () => {
       else await expect(result).rejects.toThrow(/could not inspect.*11111/i);
       if (outcome === "cancelled") expect(mocks.kill).not.toHaveBeenCalled();
       else expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
-      expect(mocks.unlink).not.toHaveBeenCalled();
+      expect(pidFile.read()).toBe("11111");
       expect(mocks.execa).toHaveBeenCalledTimes(1);
     },
   );

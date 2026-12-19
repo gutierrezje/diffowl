@@ -1,10 +1,9 @@
-import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureServer, getServerHealth, getRunningServer } from "./server.js";
 import { fakeServeChild, netstatLine, useServerFixture, v1Health } from "./server.test-support.js";
 import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 
-const { mocks, dependencies, withListener } = useServerFixture();
+const { mocks, dependencies, withListener, pidFile } = useServerFixture();
 
 describe("OpenCode executable lifecycle", () => {
   it.skipIf(process.platform === "win32")(
@@ -214,11 +213,7 @@ describe("Windows executable lifecycle", () => {
         ["serve", "--port", "4096"],
         expect.anything(),
       );
-      expect(mocks.writeFile).toHaveBeenCalledWith(
-        join("/tmp/diffowl", "server.pid"),
-        "12345",
-        "utf-8",
-      );
+      expect(pidFile.read()).toBe("12345");
     },
   );
 
@@ -253,8 +248,6 @@ describe("Windows executable lifecycle", () => {
     const shim = "C:\\node\\opencode.cmd";
     const executable = "C:\\node\\node_modules\\opencode-ai\\bin\\opencode.exe";
     const child = fakeServeChild(12345);
-    mocks.readFile.mockResolvedValue("12345");
-    mocks.unlink.mockResolvedValue(undefined);
     mocks.fetch.mockRejectedValueOnce(new Error("not listening")).mockResolvedValue({
       ok: false,
       status: 403,
@@ -288,7 +281,7 @@ describe("Windows executable lifecycle", () => {
       expect.anything(),
     );
     expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
-    expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
+    expect(pidFile.read()).toBeNull();
   });
 
   it.each([
@@ -310,6 +303,6 @@ describe("Windows executable lifecycle", () => {
       "C:\\node\\node_modules\\" + pkg + "\\bin\\opencode.exe",
     );
     expect(mocks.execa.mock.calls.some(([, args]) => args?.[0] === "serve")).toBe(false);
-    expect(mocks.writeFile).not.toHaveBeenCalled();
+    expect(pidFile.read()).toBeNull();
   });
 });

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readServerPid } from "./server-pid.js";
 import { afterEach, beforeEach, vi } from "vitest";
 import * as connection from "./connection.js";
 import type { ServerDependencies } from "./server.js";
@@ -25,16 +29,18 @@ export function useServerFixture() {
   const mocks = {
     execa: vi.fn<ServerDependencies["execa"]>(),
     fetch: vi.fn<ServerDependencies["fetch"]>(),
-    writeFile: vi.fn<ServerDependencies["writeFile"]>(),
-    readFile: vi.fn<ServerDependencies["readFile"]>(),
-    unlink: vi.fn<ServerDependencies["unlink"]>(),
-    existsSync: vi.fn<ServerDependencies["existsSync"]>(),
-    ensureDiffOwlDir: vi.fn<ServerDependencies["ensureDiffOwlDir"]>(),
-    getDiffOwlDir: vi.fn<ServerDependencies["getDiffOwlDir"]>(),
     kill: vi.fn<ServerDependencies["kill"]>(),
   };
 
+  let directory: string;
+  const pidFile = {
+    read: () => readServerPid(directory),
+    write: (pid: string) => writeFileSync(join(directory, "server.pid"), pid),
+    lock: () => join(directory, "server.pid.lock"),
+  };
   const dependencies: ServerDependencies = {
+    ensureDiffOwlDir: async () => directory,
+    getDiffOwlDir: () => directory,
     ...mocks,
     realpath: async (path) => path,
     access: async () => {
@@ -61,7 +67,7 @@ export function useServerFixture() {
       },
       execa: (command, args, options) => {
         const reply = (stdout: string) => Promise.resolve({ stdout });
-        const pid = mocks.writeFile.mock.calls.at(-1)?.[1] ?? "11111";
+        const pid = pidFile.read() ?? "11111";
         if (command === "powershell" && args?.includes("-NonInteractive"))
           return reply(pid + "\r\n" + windowsImage);
         if (command === "which" || command === "readlink") return reply("/bin/opencode");
@@ -79,21 +85,17 @@ export function useServerFixture() {
 
   beforeEach(() => {
     for (const mock of Object.values(mocks)) mock.mockReset();
-    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
-    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
-    mocks.writeFile.mockResolvedValue(undefined);
-    mocks.readFile.mockResolvedValue("");
-    mocks.unlink.mockResolvedValue(undefined);
-    mocks.existsSync.mockReturnValue(false);
+    directory = mkdtempSync(join(tmpdir(), "diffowl-server-"));
     mocks.kill.mockReturnValue(true);
   });
 
   afterEach(() => {
     if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+    rmSync(directory, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
   });
 
-  return { mocks, dependencies, withListener };
+  return { mocks, dependencies, withListener, pidFile };
 }

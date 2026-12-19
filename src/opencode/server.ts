@@ -1,7 +1,5 @@
 import { execa } from "execa";
-import { existsSync } from "node:fs";
-import { access, readFile, realpath, writeFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { access, realpath } from "node:fs/promises";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
@@ -17,6 +15,7 @@ import {
   supportedMajor,
   versionPattern,
 } from "./inspection.js";
+import { readServerPid, updateServerPid } from "./server-pid.js";
 import type { VerifiedTransport } from "./connection.js";
 import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
@@ -38,13 +37,9 @@ export interface ServerDependencies {
     init: { signal: AbortSignal; headers?: Record<string, string>; transport: typeof fetch },
   ) => Promise<ServerResponse>;
   execa: (command: string, args?: string[], options?: ServerCommandOptions) => ServerCommandResult;
-  existsSync: (path: string) => boolean;
   windowsOpenCode: (signal?: AbortSignal) => Promise<string>;
   access: (path: string) => Promise<void>;
   realpath: (path: string) => Promise<string>;
-  readFile: (path: string, encoding: "utf-8") => Promise<string>;
-  writeFile: (path: string, data: string, encoding: "utf-8") => Promise<void>;
-  unlink: (path: string) => Promise<void>;
   ensureDiffOwlDir: () => Promise<string>;
   getDiffOwlDir: () => string;
   kill: (pid: number, signal: NodeJS.Signals | 0) => boolean;
@@ -77,11 +72,7 @@ export const defaultServerDependencies: ServerDependencies = {
     execa(process.platform === "win32" ? windowsSystemTool(command) : command, args, options),
   windowsOpenCode: (signal) => windowsOpenCode(undefined, access, signal),
   access,
-  existsSync: (path) => existsSync(path),
   realpath,
-  readFile: (path, encoding) => readFile(path, encoding),
-  writeFile: (path, data, encoding) => writeFile(path, data, encoding),
-  unlink: (path) => unlink(path),
   ensureDiffOwlDir: () => ensureDiffOwlDir(),
   getDiffOwlDir: () => getDiffOwlDir(),
   kill: (pid, signal) => process.kill(pid, signal),
@@ -301,6 +292,7 @@ export async function ensureServer(
     (await stopListenerForRestart(port, expectedPid, dependencies, signal))
   ) {
     await waitUntilPortFree(port, dependencies, signal);
+    await cleanupPidFile(String(expectedPid), dependencies);
   } else if (health?.healthy) {
     throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
   } else if (await isPortListening(port, dependencies, signal)) {
@@ -340,7 +332,6 @@ async function spawnServer(
   signal?: AbortSignal,
 ): Promise<{ child: ServerCommandResult }> {
   const dir = await dependencies.ensureDiffOwlDir();
-  const pidFile = join(dir, "server.pid");
 
   const { command, major } = await resolveServerCommand(dependencies, signal);
   signal?.throwIfAborted();
@@ -357,7 +348,7 @@ async function spawnServer(
     });
     // Detached startup failures are reported by ensureServer's health check.
     void subprocess.catch(() => {});
-    if (subprocess.pid) await dependencies.writeFile(pidFile, String(subprocess.pid), "utf-8");
+    if (subprocess.pid) await updateServerPid(dir, "publish", String(subprocess.pid));
     subprocess.unref?.();
     return { child: subprocess };
   } catch (error) {
@@ -372,26 +363,15 @@ async function cleanupFailedStart(child: ServerCommandResult, dependencies: Serv
   try {
     child.kill?.("SIGTERM");
   } catch {}
-  const pid = child.pid;
-  const pidFile = join(dependencies.getDiffOwlDir(), "server.pid");
-  if (
-    pid !== undefined &&
-    (await dependencies.readFile(pidFile, "utf-8").catch(() => "")) === String(pid)
-  ) {
-    await dependencies.unlink(pidFile).catch(() => {});
-  }
+  if (child.pid) await cleanupPidFile(String(child.pid), dependencies);
 }
 
 /**
  * PID that `spawnServer` last recorded for this checkout, or null when none is recorded.
  * Comparing it before and after an operation shows whether that operation spawned a server.
  */
-export async function readManagedServerPid(
-  dependencies: ServerDependencies = defaultServerDependencies,
-): Promise<string | null> {
-  const pidFile = join(dependencies.getDiffOwlDir(), "server.pid");
-  if (!dependencies.existsSync(pidFile)) return null;
-  return dependencies.readFile(pidFile, "utf-8").catch(() => null);
+export function readManagedServerPid(dependencies: ServerDependencies = defaultServerDependencies) {
+  return readServerPid(dependencies.getDiffOwlDir());
 }
 
 /**
@@ -404,26 +384,33 @@ export async function stopServer(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  const recorded = await readManagedServerPid(dependencies);
-  signal?.throwIfAborted();
-  let stopped = false;
+  const recorded = readManagedServerPid(dependencies);
+  let stopped: string | undefined;
   if (recorded !== null) {
     const pid = Number(recorded);
-    if (Number.isSafeInteger(pid) && pid > 0)
-      stopped = await stopOpenCodeProcess(pid, dependencies, signal);
-    await cleanupPidFile(recorded, dependencies);
+    if (
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      (await stopOpenCodeProcess(pid, dependencies, signal))
+    ) {
+      stopped = recorded;
+    } else {
+      await cleanupPidFile(recorded, dependencies);
+    }
   }
-  if (!stopped) {
+  if (stopped === undefined) {
     for (const pid of await findListenerPids(port, dependencies, signal)) {
       if (await stopOpenCodeProcess(pid, dependencies, signal)) {
-        stopped = true;
+        stopped = String(pid);
         break;
       }
     }
   }
   signal?.throwIfAborted();
-  if (stopped) await waitUntilPortFree(port, dependencies, signal);
-  return stopped;
+  if (stopped === undefined) return false;
+  await waitUntilPortFree(port, dependencies, signal);
+  await cleanupPidFile(stopped, dependencies);
+  return true;
 }
 
 async function stopListenerForRestart(
@@ -464,13 +451,11 @@ async function stopListenerForRestart(
     );
   }
 
-  await cleanupPidFile(String(expectedPid), dependencies);
   return true;
 }
 
 async function cleanupPidFile(recorded: string, dependencies: ServerDependencies): Promise<void> {
-  if ((await readManagedServerPid(dependencies)) !== recorded) return;
-  await dependencies.unlink(join(dependencies.getDiffOwlDir(), "server.pid")).catch(() => {});
+  await updateServerPid(dependencies.getDiffOwlDir(), "remove", recorded).catch(() => {});
 }
 
 async function isPortListening(

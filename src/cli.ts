@@ -1247,11 +1247,11 @@ async function selectModelInteractively(
   }
 
   const port = config.server.port;
-  const serverPidBefore = await readManagedServerPid();
+  const serverPidBefore = readManagedServerPid();
   // A failed selection must not leave behind a server this query started. Only a spawn by this
   // invocation rewrites the PID file, so a server that already ran (or came up meanwhile) is spared.
   const failSelection = async (): Promise<never> => {
-    if ((await readManagedServerPid()) !== serverPidBefore) {
+    if (readManagedServerPid() !== serverPidBefore) {
       await stopServer(port).catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
         console.error(chalk.yellow(`Could not stop the OpenCode server setup started: ${message}`));
