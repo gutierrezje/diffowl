@@ -566,12 +566,15 @@ describe("stopServer", () => {
   });
 
   it("reports a stuck PID lock after the server stops", async () => {
+    vi.useFakeTimers();
     pidFile.write("44444");
     writeFileSync(pidFile.lock(), "unavailable");
     stubLifecycleCommands("1.19.6");
-    await expect(stopServer(4096, dependencies)).rejects.toThrow(
+    const result = expect(stopServer(4096, dependencies)).rejects.toThrow(
       /remove .*server.pid.lock and retry/,
     );
+    await vi.runAllTimersAsync();
+    await result;
     expect(mocks.kill).toHaveBeenCalledWith(44444, "SIGTERM");
     expect(pidFile.read()).toBe("44444");
   });

@@ -15,7 +15,7 @@ import {
   supportedMajor,
   versionPattern,
 } from "./inspection.js";
-import { launchWithPid, readServerPid, removeServerPid } from "./server-pid.js";
+import { readServerPid, removeServerPid, withPidLock } from "./server-pid.js";
 import type { VerifiedTransport } from "./connection.js";
 import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
@@ -278,7 +278,7 @@ export async function ensureServer(
   port: number,
   dependencies: ServerDependencies = defaultServerDependencies,
   signal?: AbortSignal,
-): Promise<RunningServer> {
+): Promise<RunningServer & { stopStarted?: () => Promise<void> }> {
   const health = await checkServerAccess(port, dependencies, signal);
   if (health?.healthy) {
     const cliVersion = await getInstalledOpencodeVersion(dependencies, signal);
@@ -295,88 +295,65 @@ export async function ensureServer(
     await removeServerPid(dependencies.getDiffOwlDir(), String(expectedPid));
   } else if (health?.healthy) {
     throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
-  } else if (await isPortListening(port, dependencies, signal)) {
-    throw new Error(
-      `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
-    );
   }
 
   signal?.throwIfAborted();
-  const { child } = await spawnServer(port, dependencies, signal);
-
-  try {
-    for (let i = 0; i <= MAX_RETRIES; i++) {
-      await sleep(i === MAX_RETRIES ? STARTUP_WAIT_MS : STARTUP_WAIT_MS / MAX_RETRIES, signal);
-      const running = await getRunningServer(port, dependencies, signal);
-      if (running) return running;
-    }
-
-    throw new Error(
-      `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
-    );
-  } catch (error) {
-    // The detached server can already be serving another checkout between
-    // probes. Cancelling this caller only ends its wait for readiness.
-    signal?.throwIfAborted();
-    await cleanupFailedStart(child, dependencies);
-    throw error;
-  }
-}
-
-/**
- * Spawn opencode serve as a detached background process
- */
-async function spawnServer(
-  port: number,
-  dependencies: ServerDependencies,
-  signal?: AbortSignal,
-): Promise<{ child: ServerCommandResult }> {
   const dir = await dependencies.ensureDiffOwlDir();
+  return withPidLock(
+    dir,
+    async (record) => {
+      if (await isPortListening(port, dependencies, signal)) {
+        // Another start may have completed while we waited for this checkout.
+        const running = await getRunningServer(port, dependencies, signal);
+        if (running) return running;
+        throw new Error(
+          `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
+        );
+      }
 
-  const { command, major } = await resolveServerCommand(dependencies, signal);
-  signal?.throwIfAborted();
-  const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
-  let subprocess: ServerCommandResult | undefined;
-  try {
-    return await launchWithPid(
-      dir,
-      () => {
-        subprocess = dependencies.execa(command, ["serve", "--port", String(port)], {
-          detached: true,
-          stdio: "ignore",
-          cleanup: false,
-          // The server outlives this review and serves later ones in other directories.
-          ...childEnvironment("none", environment),
-        });
-        // Detached startup failures are reported by ensureServer's health check.
-        void subprocess.catch(() => {});
-        subprocess.unref?.();
-        return subprocess;
-      },
-      signal,
-    );
-  } catch (error) {
-    if (subprocess) await cleanupFailedStart(subprocess, dependencies);
-    throw error;
-  }
-}
-
-async function cleanupFailedStart(child: ServerCommandResult, dependencies: ServerDependencies) {
-  // Signal only the child we launched. A failed inspection cannot establish
-  // the identity of a replacement process on the same port.
-  try {
-    child.kill?.("SIGTERM");
-  } catch {}
-  if (child.pid)
-    await removeServerPid(dependencies.getDiffOwlDir(), String(child.pid)).catch(() => {});
-}
-
-/**
- * PID that `spawnServer` last recorded for this checkout, or null when none is recorded.
- * Comparing it before and after an operation shows whether that operation spawned a server.
- */
-export function readManagedServerPid(dependencies: ServerDependencies = defaultServerDependencies) {
-  return readServerPid(dependencies.getDiffOwlDir());
+      const { command, major } = await resolveServerCommand(dependencies, signal);
+      signal?.throwIfAborted();
+      const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
+      signal?.throwIfAborted();
+      const child = dependencies.execa(command, ["serve", "--port", String(port)], {
+        detached: true,
+        stdio: "ignore",
+        cleanup: false,
+        // The server outlives this review and serves later ones in other directories.
+        ...childEnvironment("none", environment),
+      });
+      void child.catch(() => {});
+      try {
+        if (child.pid) record.publish(child.pid);
+        child.unref?.();
+        for (let i = 0; i <= MAX_RETRIES; i++) {
+          await sleep(i === MAX_RETRIES ? STARTUP_WAIT_MS : STARTUP_WAIT_MS / MAX_RETRIES, signal);
+          const running = await getRunningServer(port, dependencies, signal);
+          if (!running) continue;
+          // A failed picker may stop only the child this call launched.
+          return {
+            ...running,
+            stopStarted: async () => {
+              if (child.kill?.("SIGTERM")) await waitUntilPortFree(port, dependencies);
+              if (child.pid) await removeServerPid(dir, String(child.pid));
+            },
+          };
+        }
+        throw new Error(
+          `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
+        );
+      } catch (error) {
+        // A cancelled caller can already be sharing the listener with another checkout.
+        signal?.throwIfAborted();
+        try {
+          child.kill?.("SIGTERM");
+          if (child.pid) record.remove(String(child.pid));
+        } catch {}
+        throw error;
+      }
+    },
+    signal,
+  );
 }
 
 /**
@@ -389,7 +366,7 @@ export async function stopServer(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  const recorded = readManagedServerPid(dependencies);
+  const recorded = readServerPid(dependencies.getDiffOwlDir());
   let stopped: string | undefined;
   if (recorded !== null) {
     const pid = Number(recorded);
