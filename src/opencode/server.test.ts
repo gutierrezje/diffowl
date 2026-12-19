@@ -361,11 +361,12 @@ describe("ensureServer", () => {
         await expect(getRunningServer(4096, withListener())).resolves.toMatchObject({
           healthy: true,
         });
-        const sharing = ensureServer(4096, withListener());
+        await expect(ensureServer(4096, withListener())).resolves.toMatchObject({
+          healthy: true,
+          listenerPid: 22222,
+        });
         controller.abort(cancelled);
         await expect(starting).rejects.toBe(cancelled);
-        await vi.runAllTimersAsync();
-        await expect(sharing).resolves.toMatchObject({ healthy: true, listenerPid: 22222 });
         expect(child.kill).not.toHaveBeenCalled();
         expect(pidFile.read()).toBe("22222");
       } else {

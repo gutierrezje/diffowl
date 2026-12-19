@@ -1,5 +1,4 @@
 import { execa } from "execa";
-import { accessSync, constants, statSync } from "node:fs";
 import { access, realpath } from "node:fs/promises";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
@@ -287,6 +286,13 @@ export async function ensureServer(
     dependencies,
     (record) => ensureLockedServer(port, dependencies, record, signal),
     signal,
+    async () => {
+      // An unrelated port may be starting. Reuse needs no PID mutation.
+      const health = await getServerHealth(port, dependencies, signal);
+      if (health?.healthy && (await matchesInstallation(health, dependencies, signal)))
+        return health;
+      return undefined;
+    },
   );
 }
 
@@ -299,17 +305,11 @@ async function ensureLockedServer(
   signal?: AbortSignal,
 ) {
   const health = await checkServerAccess(port, dependencies, signal);
-  if (health?.healthy) {
-    const cliVersion = await getInstalledOpencodeVersion(dependencies, signal);
-    signal?.throwIfAborted();
-    if (cliVersion) supportedMajor(cliVersion);
-    if (!health.version || !cliVersion || health.version === cliVersion) return health;
-  }
-  // A restart takes down a shared listener. Check the replacement can record
-  // its PID before signalling the existing server.
-  const directory = await dependencies.ensureDiffOwlDir();
-  if (!statSync(directory).isDirectory()) throw new Error(`Expected a directory at ${directory}.`);
-  accessSync(directory, constants.W_OK);
+  if (health?.healthy && (await matchesInstallation(health, dependencies, signal))) return health;
+
+  // Check the actual PID destination before taking down a shared listener.
+  await dependencies.ensureDiffOwlDir();
+  record.checkWritable();
   signal?.throwIfAborted();
   const expectedPid = health?.listenerPid;
   if (
@@ -371,6 +371,17 @@ async function ensureLockedServer(
     }
     throw error;
   }
+}
+
+async function matchesInstallation(
+  health: RunningServer,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+) {
+  const installed = await getInstalledOpencodeVersion(dependencies, signal);
+  signal?.throwIfAborted();
+  if (installed) supportedMajor(installed);
+  return !health.version || !installed || health.version === installed;
 }
 
 // Execa settles on exit, including rejection when terminated by a signal.

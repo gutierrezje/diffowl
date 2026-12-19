@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { openSqliteDatabase } from "../state/sqlite.js";
 import type { ServerDependencies } from "./server.js";
@@ -20,6 +27,7 @@ export async function removeServerPid(dependencies: ServerDependencies, recorded
 }
 
 export type PidRecord = {
+  checkWritable(): void;
   publish(pid: number): void;
   remove(expected: string): void;
 };
@@ -31,6 +39,7 @@ export async function withPidLock<T>(
   dependencies: ServerDependencies,
   update: (record: PidRecord) => T | Promise<T>,
   signal?: AbortSignal,
+  reuseWhileBusy?: () => Promise<T | undefined>,
 ) {
   const directory = dependencies.getDiffOwlDir();
   const file = join(directory, "server.pid");
@@ -46,6 +55,11 @@ export async function withPidLock<T>(
       } catch (error) {
         // SQLITE_BUSY. Yield between attempts so a same-process owner can finish.
         if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
+        if (reuseWhileBusy) {
+          const running = await reuseWhileBusy();
+          if (running) return running;
+          reuseWhileBusy = undefined;
+        }
         if (Date.now() >= deadline)
           throw new Error(
             "Another OpenCode server command is still running. Retry when it finishes.",
@@ -53,9 +67,17 @@ export async function withPidLock<T>(
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
+    const temporary = file + "." + randomUUID();
     return await update({
+      checkWritable() {
+        const current = lstatSync(file, { throwIfNoEntry: false });
+        if (current && !current.isFile())
+          throw new Error(`Expected a regular PID file at ${file}.`);
+        if (current) readServerPid(directory);
+        writeFileSync(temporary, "", { mode: 0o600, flag: "wx" });
+        unlinkSync(temporary);
+      },
       publish(pid) {
-        const temporary = file + "." + randomUUID();
         writeFileSync(temporary, String(pid), { mode: 0o600, flag: "wx" });
         try {
           renameSync(temporary, file);
