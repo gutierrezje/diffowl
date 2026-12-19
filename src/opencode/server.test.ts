@@ -543,8 +543,9 @@ describe("stopServer", () => {
     ["/bin/opencode serve", "--port", "ignore"],
     ["/bin/opencode", "web", "ignore"],
     ["/opt/opencode-2.5.1", "serve", "stop"],
+    ["/opt/opencode-2.5.1", "serve", "retry"],
     ["/opt/opencode-2.5.1 (deleted)", "serve", "report"],
-  ])("checks the Linux executable %s and subcommand %s", async (image, first, outcome) => {
+  ])("checks the Linux executable %s and subcommand %s for %s", async (image, first, outcome) => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     if (outcome !== "ignore") pidFile.write("11111");
     const args = outcome === "ignore" ? ["/work/opencode serve"] : ["--port", "4096"];
@@ -555,7 +556,7 @@ describe("stopServer", () => {
       ["cat", ["opencode", first, ...args, ""].join("\0")],
     ]);
     mocks.execa.mockImplementation(async (tool) => {
-      if (tool === "which" && image === "/bin/other")
+      if (tool === "which" && (image === "/bin/other" || outcome === "retry"))
         throw Object.assign(new Error("not installed"), { exitCode: 1 });
       return { stdout: outputs.get(tool) ?? "" };
     });
@@ -568,7 +569,7 @@ describe("stopServer", () => {
       expect(pidFile.read()).toBe("11111");
     } else {
       await expect(stopping).resolves.toBe(outcome === "stop");
-      expect(pidFile.read()).toBeNull();
+      expect(pidFile.read()).toBe(outcome === "retry" ? "11111" : null);
     }
     if (outcome === "stop") expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
     else expect(mocks.kill).not.toHaveBeenCalled();

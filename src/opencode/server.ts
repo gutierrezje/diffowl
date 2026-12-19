@@ -437,23 +437,26 @@ async function stopLockedServer(
   signal?: AbortSignal,
 ) {
   const directory = dependencies.getDiffOwlDir();
-  const listeners = await findListenerPids(port, dependencies, signal);
-  // A PID record is only needed for a child that has not started listening.
-  const recorded = listeners.length ? null : readServerPid(directory);
-  const candidates = recorded === null ? listeners : [Number(recorded)];
-  for (const pid of candidates) {
-    const result =
-      Number.isSafeInteger(pid) && pid > 0
-        ? await stopOpenCodeProcess(pid, dependencies, signal, recorded === null ? undefined : port)
-        : "stale";
-    signal?.throwIfAborted();
-    if (result === "stale" && recorded !== null) await removeServerPid(directory, recorded);
-    if (result !== "stopped") continue;
-    await waitUntilPortFree(port, dependencies, signal);
-    await removeServerPid(directory, recorded ?? String(pid));
-    return true;
-  }
-  return false;
+  const [listener, other] = new Set(await findListenerPids(port, dependencies, signal));
+  signal?.throwIfAborted();
+  if (other !== undefined)
+    throw new Error(
+      `Multiple processes are listening on port ${port}. Stop the intended server manually.`,
+    );
+
+  // Only consult the PID file for a child that has not started listening.
+  const recorded = listener === undefined ? readServerPid(directory) : null;
+  if (listener === undefined && recorded === null) return false;
+  const pid = listener ?? Number(recorded);
+  const result =
+    Number.isSafeInteger(pid) && pid > 0
+      ? await stopOpenCodeProcess(pid, dependencies, signal, recorded === null ? undefined : port)
+      : "stale";
+  signal?.throwIfAborted();
+  if (result === "unrelated") return false;
+  if (result === "stopped") await waitUntilPortFree(port, dependencies, signal);
+  await removeServerPid(directory, recorded ?? String(pid));
+  return result === "stopped";
 }
 
 async function stopListenerForRestart(
@@ -598,7 +601,7 @@ async function stopOpenCodeProcess(
 ): Promise<"stopped" | "stale" | "unrelated"> {
   try {
     const args = await inspectServerArguments(pid, dependencies, signal);
-    if (args[0] !== "serve") return "stale";
+    if (args[0] !== "serve") return "unrelated";
     if (
       managedPort !== undefined &&
       (args.length !== 3 || args[1] !== "--port" || args[2] !== String(managedPort))
