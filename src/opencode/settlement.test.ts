@@ -30,6 +30,45 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["stream", "poll"])(
+    "remembers a tool step identified by the %s across channels",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const toolText = 'FINAL_REVIEW_JSON\n{"summary":"TOOL","findings":[]}';
+      const finalText = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+      await vi.advanceTimersByTimeAsync(1000);
+      if (channel === "stream") {
+        coordinator.acceptAssistantMessage({
+          messageId: "step",
+          intermediate: true,
+          text: undefined,
+          error: undefined,
+        });
+      }
+      const info = { role: "assistant", id: "step", parentID: "prompt" };
+      snapshot.resolve(
+        extractSessionMessageResult(
+          {
+            data: [
+              {
+                info: channel === "poll" ? { ...info, finish: "tool-calls" } : info,
+                parts: [{ type: "text", text: toolText }],
+              },
+            ],
+          },
+          { promptId: "prompt" },
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      coordinator.acceptText(toolText, { messageId: "step" });
+      coordinator.acceptText(finalText, { messageId: "final" });
+      await expect(outcome.promise).resolves.toBe(finalText);
+    },
+  );
+
   it("uses the model of the streamed message whose text completes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();

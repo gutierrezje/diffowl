@@ -106,7 +106,7 @@ type OpenCodeEvent =
       usage?: ReviewUsage;
       model?: string;
       createdAt?: number;
-      completed?: boolean;
+      intermediate?: boolean;
     }
   | { type: "session-status"; sessionId: string; status: string; message?: string }
   | { type: "session-idle"; sessionId: string };
@@ -232,11 +232,11 @@ function normalizeMessagePart(
 }
 
 // OpenCode completes individual tool steps before the final assistant reply.
-function isCompletedReply(info: Pick<z.output<typeof AssistantInfoSchema>, "time" | "finish">) {
-  return (
-    info.time?.completed !== undefined && info.finish !== "tool-calls" && info.finish !== "unknown"
-  );
+function isIntermediateStep(finish: string | undefined) {
+  return finish === "tool-calls" || finish === "unknown";
 }
+
+type UsageObservation = { usage: ReviewUsage; attempt: number };
 
 function normalizeAssistantMessage(
   info: BoundaryValue | undefined,
@@ -262,7 +262,7 @@ function normalizeAssistantMessage(
   }
   if (usage) event.usage = usage;
   if (value.time) event.createdAt = value.time.created;
-  if (isCompletedReply(value)) event.completed = true;
+  if (value.finish !== undefined) event.intermediate = isIntermediateStep(value.finish);
   if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
@@ -358,7 +358,7 @@ export async function runReview(
     }),
   );
   recordTiming(timings, onProgress, "event-stream", "OpenCode event stream connection", eventStart);
-  const usageByMessageId = new Map<string, ReviewUsage>();
+  const usageByMessageId = new Map<string, UsageObservation>();
   const assistants = new Map<string, ReviewTextSource>();
   const textPartsByMessageId = new Map<string, Map<string, string>>();
   const promptIds = new Set<string>();
@@ -490,7 +490,10 @@ export async function runReview(
           case "assistant-message": {
             if (!normalized.promptId || !promptIds.has(normalized.promptId)) break;
             if (normalized.usage) {
-              usageByMessageId.set(normalized.messageId, normalized.usage);
+              usageByMessageId.set(normalized.messageId, {
+                usage: normalized.usage,
+                attempt: promptIds.size,
+              });
             }
             if (normalized.promptId !== attempt.promptId) break;
             const parts = textPartsByMessageId.get(normalized.messageId);
@@ -500,7 +503,8 @@ export async function runReview(
             };
             if (normalized.model !== undefined) source.model = normalized.model;
             if (normalized.createdAt !== undefined) source.createdAt = normalized.createdAt;
-            if (normalized.completed !== undefined) source.completed = normalized.completed;
+            if (normalized.intermediate !== undefined)
+              source.intermediate = normalized.intermediate;
             assistants.set(normalized.messageId, source);
             attempt.settlement.acceptAssistantMessage({ ...source, text, error: normalized.error });
             break;
@@ -625,7 +629,7 @@ export async function runReview(
     if (resolved.attempt > 1) {
       diagnostics.push(`Schema validation succeeded on attempt ${resolved.attempt}.`);
     }
-    const usage = aggregateReviewUsage([...usageByMessageId.values()]);
+    const usage = aggregateReviewUsage([...usageByMessageId.values()].map((entry) => entry.usage));
     const report = { ...resolved.report, timings };
     if (diagnostics.length > 0) report.diagnostics = diagnostics;
     const result: OpenCodeReviewResult = { report, sessionId };
@@ -693,7 +697,7 @@ export function extractSessionMessageResult(
 
     const source: ReviewTextSource = { messageId };
     if (info.time) source.createdAt = info.time.created;
-    if (isCompletedReply(info)) source.completed = true;
+    if (info.time?.completed !== undefined) source.completed = true;
     if (info.error) {
       return {
         kind: "review-error",
@@ -702,6 +706,7 @@ export function extractSessionMessageResult(
       };
     }
 
+    if (isIntermediateStep(info.finish)) return { kind: "intermediate", messageId };
     if (!Array.isArray(parts)) continue;
     const textParts: string[] = [];
     for (const part of parts) {
@@ -725,11 +730,11 @@ async function reconcileSessionMessages(
   sessionId: string,
   promptId: string,
   promptIds: ReadonlySet<string>,
-  usageByMessageId: Map<string, ReviewUsage>,
+  usageByMessageId: Map<string, UsageObservation>,
 ): Promise<ReconciliationResult> {
   try {
     // A stream update received during this request is fresher than the poll.
-    const attemptNumber = promptIds.size;
+    const knownPrompts = new Set(promptIds);
     const usageAtRequest = new Map(usageByMessageId);
     const response = await client.session.messages({
       path: { id: sessionId },
@@ -738,8 +743,7 @@ async function reconcileSessionMessages(
       signal: AbortSignal.timeout(2000),
       throwOnError: true,
     });
-    // The next attempt may already be polling. A superseded request owns no further writes.
-    if (promptIds.size !== attemptNumber) return { kind: "empty" };
+    const superseded = promptIds.size !== knownPrompts.size;
     const messages = SessionMessagesResponseSchema.safeParse(response);
     if (messages.success) {
       // A missed stream event must not lose usage. Each message replaces its
@@ -749,15 +753,23 @@ async function reconcileSessionMessages(
         const info = parsed.success ? parsed.data.info : undefined;
         if (info?.role !== "assistant") continue;
         const parentId = nonEmptyString(info.parentID);
-        if (!parentId || !promptIds.has(parentId)) continue;
+        if (!parentId || !knownPrompts.has(parentId)) continue;
         const id = nonEmptyString(info.id);
         const usage = parseAssistantUsage(info);
-        if (id && usage && usageAtRequest.get(id) === usageByMessageId.get(id)) {
-          usageByMessageId.set(id, usage);
-        }
+        if (!id || !usage) continue;
+        // A superseded poll can only fill a gap. A newer read still wins if
+        // that gap was filled while it was in flight.
+        const current = usageByMessageId.get(id);
+        if (
+          current &&
+          (superseded ||
+            (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)))
+        )
+          continue;
+        usageByMessageId.set(id, { usage, attempt: knownPrompts.size });
       }
     }
-    return extractSessionMessageResult(response, { promptId });
+    return superseded ? { kind: "empty" } : extractSessionMessageResult(response, { promptId });
   } catch (error) {
     return {
       kind: "transport-error",

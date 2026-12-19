@@ -196,6 +196,10 @@ describe("OpenCode v1 retry transport", () => {
     "status-idle",
     "tool-step",
     "old-poll",
+    "missing-usage",
+    "partial-idle",
+    "tool-document",
+    "stored-tool",
     "retry-error",
     "retry-quota",
   ] as const)(
@@ -253,7 +257,7 @@ describe("OpenCode v1 retry transport", () => {
           const { review, effectiveModel } = await result;
           expect(review.report.summary).toBe(repaired ? "REPAIRED" : "CURRENT_PROMPT");
           expect(effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
-          if (variant === "stale-usage" || variant === "old-poll")
+          if (variant === "stale-usage" || variant === "old-poll" || variant === "missing-usage")
             expect(review.usage?.tokens.input).toBe(3);
         }
         expect(fixture.prompts).toHaveLength(repaired ? 3 : 2);
@@ -308,7 +312,7 @@ async function startFixture(variant: string, deadline: AbortController) {
   const emitPayload = (payload: OpenCodePayloadInput) =>
     stream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
   const emit = (id: string, parentID: string, text: string) => {
-    const info = {
+    const base = {
       id,
       role: "assistant",
       sessionID: "session",
@@ -316,9 +320,9 @@ async function startFixture(variant: string, deadline: AbortController) {
       providerID: "fixture",
       modelID: id,
       time: { created: 3 },
-      tokens: tokens(id),
-      cost: 0,
     };
+    const info =
+      variant === "missing-usage" && id === "A" ? base : { ...base, tokens: tokens(id), cost: 0 };
     for (const payload of [
       { type: "message.updated", properties: { info } },
       {
@@ -406,6 +410,40 @@ async function startFixture(variant: string, deadline: AbortController) {
           });
           return;
         }
+        if (prompts.length === 2 && (variant === "tool-document" || variant === "partial-idle")) {
+          const tool = variant === "tool-document";
+          const messageId = tool ? "tool" : "B";
+          emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
+          emitPayload({
+            type: "message.updated",
+            properties: {
+              info: {
+                role: "assistant",
+                sessionID: "session",
+                id: messageId,
+                parentID: id,
+                providerID: "fixture",
+                modelID: messageId,
+                finish: tool ? "tool-calls" : "stop",
+                time: { created: 1, completed: 2 },
+              },
+            },
+          });
+          emitPayload({
+            type: "message.part.updated",
+            properties: {
+              part: {
+                type: "text",
+                sessionID: "session",
+                messageID: messageId,
+                id: "text",
+                text: tool ? valid("TOOL") : valid("CURRENT_PROMPT").slice(0, 24),
+              },
+            },
+          });
+          response.writeHead(204).end();
+          return;
+        }
         if ((variant === "late-idle" || variant === "tool-step") && prompts.length === 2) {
           if (variant === "tool-step") {
             emit("tool", id, "I will inspect the diff.");
@@ -435,10 +473,19 @@ async function startFixture(variant: string, deadline: AbortController) {
           return;
         }
         response.writeHead(204).end();
-        if (variant === "old-poll" && prompts.length === 1) return emit("A", id, "partial");
-        if (variant === "old-poll" && prompts.length === 2 && oldPoll) {
+        if ((variant === "old-poll" || variant === "missing-usage") && prompts.length === 1)
+          return emit("A", id, "partial");
+        if (
+          (variant === "old-poll" || variant === "missing-usage") &&
+          prompts.length === 2 &&
+          oldPoll
+        ) {
           const old = assistant("A", prompts[0]!, invalid);
-          json(oldPoll, [{ ...old, info: { ...old.info, tokens: tokens("C") } }]);
+          json(oldPoll, [
+            variant === "missing-usage"
+              ? old
+              : { ...old, info: { ...old.info, tokens: tokens("C") } },
+          ]);
         }
         if (prompts.length === 1 && variant.startsWith("first-")) {
           setImmediate(() => emitFailure(variant === "first-quota" ? "quota" : "session-error"));
@@ -513,7 +560,7 @@ async function startFixture(variant: string, deadline: AbortController) {
       });
     } else if (path === "/session/session/message") {
       const retryId = prompts[1];
-      if (variant === "old-poll") {
+      if (variant === "old-poll" || variant === "missing-usage") {
         if (retryId) return json(response, [assistant("B", retryId, valid("CURRENT_PROMPT"))]);
         oldPoll = response;
         emitPayload({
@@ -535,11 +582,30 @@ async function startFixture(variant: string, deadline: AbortController) {
         return;
       }
       retryReads += 1;
+      if (variant === "stored-tool" && retryReads === 1) {
+        const tool = assistant("tool", retryId, valid("TOOL"));
+        return json(response, [
+          {
+            ...tool,
+            info: { ...tool.info, finish: "tool-calls", time: { created: 1, completed: 2 } },
+          },
+        ]);
+      }
+      if (["partial-idle", "tool-document", "stored-tool"].includes(variant)) {
+        const reply = assistant("B", retryId, valid("CURRENT_PROMPT"));
+        return json(response, [
+          { ...reply, info: { ...reply.info, time: { created: 3, completed: 4 } } },
+        ]);
+      }
       if (variant === "retry-error" || variant === "retry-quota") return json(response, []);
       if (
-        ["polled-completion", "idle-before-text", "idle-before-metadata", "status-idle"].includes(
-          variant,
-        )
+        [
+          "polled-completion",
+          "idle-before-text",
+          "idle-before-metadata",
+          "status-idle",
+          "completed-invalid",
+        ].includes(variant)
       ) {
         const reply = assistant("B", retryId, "unstructured response");
         return json(response, [

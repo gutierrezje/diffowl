@@ -29,11 +29,13 @@ export type ReviewTextSource = {
   model?: string;
   createdAt?: number;
   completed?: boolean;
+  intermediate?: boolean;
   reconciled?: boolean;
 };
 
 export type ReconciliationResult =
   | { kind: "empty" }
+  | { kind: "intermediate"; messageId: string }
   | ({ kind: "text"; text: string } & ReviewTextSource)
   | ({ kind: "review-error"; error: Error } & ReviewTextSource)
   | { kind: "transport-error"; error: Error };
@@ -56,7 +58,6 @@ export function createReviewSettlementCoordinator(options: {
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
-  let currentCompleted = false;
   let sessionIdle = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
@@ -104,28 +105,40 @@ export function createReviewSettlementCoordinator(options: {
     );
   };
 
-  // The idle event and completion metadata can arrive in either order.
-  const finishIdleReply = () => {
-    if (!sessionIdle || !currentCompleted || !fullResponse) return false;
-    resolveCurrent();
-    return true;
+  // A message known to be a tool step on either channel cannot become
+  // the answer when an older snapshot arrives on the other channel.
+  const ignoreStep = (id: string) => {
+    superseded.add(id);
+    if (id !== currentMessageId) return;
+    currentMessageId = undefined;
+    currentCreatedAt = undefined;
+    currentModel = undefined;
+    fullResponse = "";
+    lastCheckedLength = 0;
   };
 
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
     if (settled || messageOrder(source) === "stale") return false;
 
+    if (source?.intermediate) {
+      if (incomingId) ignoreStep(incomingId);
+      return false;
+    }
+    // Session idle has no prompt ID. Only a completed stored reply can
+    // confirm that an open document is final, even when SSE lost a suffix.
+    const finalSnapshot = source?.reconciled && source.completed;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage) {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
       currentCreatedAt = source?.createdAt;
-      currentCompleted = source?.completed ?? false;
       currentModel = source?.model;
       fullResponse = text;
       lastCheckedLength = 0;
       if (text) options.onText?.(fullResponse);
     } else if (
+      (finalSnapshot && text !== fullResponse) ||
       text.length > fullResponse.length ||
       (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)
     ) {
@@ -139,12 +152,13 @@ export function createReviewSettlementCoordinator(options: {
     }
     if (incomingId !== undefined && source?.createdAt !== undefined)
       currentCreatedAt = source.createdAt;
-    if (incomingId !== undefined && source?.completed !== undefined)
-      currentCompleted = source.completed;
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
-    if (finishIdleReply()) return true;
+    if (sessionIdle && finalSnapshot && fullResponse) {
+      resolveCurrent();
+      return true;
+    }
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
     const lengthDelta = fullResponse.length - lastCheckedLength;
@@ -187,6 +201,7 @@ export function createReviewSettlementCoordinator(options: {
           result = { kind: "empty" };
         }
       }
+      if (result.kind === "intermediate") ignoreStep(result.messageId);
       if (result.kind === "review-error") {
         settle({ kind: "reject", error: result.error });
         return;
@@ -224,14 +239,13 @@ export function createReviewSettlementCoordinator(options: {
         return false;
       }
       // Untimed metadata alone cannot displace a response already in progress.
-      if (!text && order === "unknown") return false;
+      if (!text && !source.intermediate && order === "unknown") return false;
       return acceptText(text ?? "", source);
     },
     acceptText,
     setSessionIdle: (idle) => {
       if (settled) return;
       sessionIdle = idle;
-      finishIdleReply();
     },
     finish: () => {
       if (settled) return;
