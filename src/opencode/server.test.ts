@@ -459,6 +459,34 @@ describe("ensureServer", () => {
     expect(mocks.kill).not.toHaveBeenCalled();
   });
 
+  it("keeps the shared server when another caller connects before startup is cancelled", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const child = fakeServeChild(22222);
+    const cancelled = new Error("cancelled");
+    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.readFile.mockResolvedValue("22222");
+    mocks.unlink.mockResolvedValue(undefined);
+    mocks.writeFile.mockResolvedValue(undefined);
+    mocks.execa.mockImplementation((command, args) => {
+      if (command === installed && args?.[0] === "serve") return child;
+      return Promise.resolve({ stdout: command === installed ? "1.19.6" : "" });
+    });
+    mocks.fetch.mockRejectedValueOnce(new Error("not listening")).mockResolvedValue({
+      ok: true,
+      json: async () => ({ healthy: true, version: "1.19.6" }),
+    });
+    const starting = ensureServer(4096, dependencies, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(child.unref).toHaveBeenCalledOnce();
+    await expect(ensureServer(4096, dependencies)).resolves.toMatchObject({ healthy: true });
+    controller.abort(cancelled);
+    await expect(starting).rejects.toBe(cancelled);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(mocks.unlink).not.toHaveBeenCalled();
+  });
+
   it("cleans up the v1 child and its own PID file when startup verification fails", async () => {
     vi.useFakeTimers();
     const child = fakeServeChild(22222);

@@ -507,6 +507,9 @@ export async function ensureServer(
       `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
     );
   } catch (error) {
+    // The detached server can already be serving another checkout between
+    // probes. Cancelling this caller only ends its wait for readiness.
+    signal?.throwIfAborted();
     await cleanupFailedStart(spawned.child, dependencies);
     throw error;
   }

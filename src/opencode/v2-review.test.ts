@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
 import { resolveReviewDocument, SchemaValidationError } from "../review/document.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
-import { inspectV2Attempt, stopV2Session } from "./v2-review.js";
+import { inspectV2Attempt, stopV2Session, validateV2Session } from "./v2-review.js";
 import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
 
 const messages: SessionMessageInfo[] = [
@@ -45,6 +45,52 @@ function candidate(messages: readonly SessionMessageInfo[]) {
   return attempt.text;
 }
 
+describe("OpenCode 2 session validation", () => {
+  const permissions = reviewPermissions("default");
+  const model = { providerID: "provider", id: "model" };
+  const session = { agent: "diffowl-review", permissions, model };
+
+  it("ignores rule key order while preserving rule order and restrictions", () => {
+    const reorderedKeys = permissions.map(({ action, resource, effect }) => ({
+      effect,
+      resource,
+      action,
+    }));
+    expect(() =>
+      validateV2Session(
+        { ...session, permissions: reorderedKeys },
+        session.agent,
+        permissions,
+        model,
+      ),
+    ).not.toThrow();
+    for (const changed of [
+      [...permissions].reverse(),
+      [...permissions, { action: "write", resource: "*", effect: "allow" as const }],
+      permissions.map((rule) => ({ ...rule, resource: "other" })),
+    ]) {
+      expect(() =>
+        validateV2Session({ ...session, permissions: changed }, session.agent, permissions, model),
+      ).toThrow("requested review session policy");
+    }
+  });
+
+  it("requires the reasoning variant only when the request includes one", () => {
+    const requested = { ...model, variant: "high" };
+    for (const returned of [model, { ...model, variant: "low" }]) {
+      expect(() =>
+        validateV2Session({ ...session, model: returned }, session.agent, permissions, requested),
+      ).toThrow("requested reasoning variant");
+    }
+    expect(() =>
+      validateV2Session({ ...session, model: requested }, session.agent, permissions, requested),
+    ).not.toThrow();
+    expect(() =>
+      validateV2Session({ ...session, model: requested }, session.agent, permissions, model),
+    ).not.toThrow();
+  });
+});
+
 describe("OpenCode 2 review evidence", () => {
   it("waits for the prompt's stored idle outcome even when the text is complete", () => {
     expect(inspectV2Attempt(messages, "prompt")).toEqual({ kind: "pending" });
@@ -58,6 +104,42 @@ describe("OpenCode 2 review evidence", () => {
         outcome,
       });
     }
+  });
+
+  it("preserves only the current failed prompt's provider error", () => {
+    const assistant = (id: string, message: string): SessionMessageInfo => ({
+      type: "assistant",
+      id,
+      agent: "diffowl-review",
+      model: { providerID: "provider", id: "model" },
+      content: [],
+      time: { created: 2 },
+      error: { type: "provider", message },
+    });
+    const failed: SessionMessageInfo = {
+      type: "idle",
+      id: "failed",
+      time: { created: 4 },
+      outcome: "failed",
+    };
+    const before: SessionMessageInfo[] = [
+      { type: "user", id: "previous", text: "earlier", time: { created: 1 } },
+      assistant("old", "old error"),
+      failed,
+      messages[0]!,
+    ];
+    const after: SessionMessageInfo[] = [
+      failed,
+      { type: "user", id: "later", text: "later", time: { created: 5 } },
+      assistant("new", "later error"),
+    ];
+    expect(
+      inspectV2Attempt([...before, assistant("current", "quota exceeded"), ...after], "prompt"),
+    ).toEqual({ kind: "failed", outcome: "failed", error: "quota exceeded" });
+    expect(inspectV2Attempt([...before, ...after], "prompt")).toEqual({
+      kind: "failed",
+      outcome: "failed",
+    });
   });
 
   it("returns only the completed prompt's assistant output and observed model", () => {
