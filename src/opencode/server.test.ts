@@ -507,6 +507,31 @@ describe("stopServer", () => {
     expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
   });
 
+  it.each(["inspection", "termination", "port fallback"])(
+    "tolerates a process exiting during %s",
+    async (phase) => {
+      const managed = phase !== "port fallback";
+      mocks.existsSync.mockReturnValue(managed);
+      mocks.readFile.mockResolvedValue("11111");
+      stubLifecycleCommands("1.19.6", undefined, managed ? 0 : 1);
+      if (phase === "inspection") mocks.execa.mockRejectedValueOnce(new Error("process gone"));
+      mocks.kill.mockImplementation((_pid, signal) => {
+        if (mocks.execa.mock.calls.length || signal === "SIGTERM")
+          throw Object.assign(new Error("process gone"), { code: "ESRCH" });
+        return true;
+      });
+      await expect(stopServer(4096, dependencies)).resolves.toBe(false);
+      if (managed) expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
+    },
+  );
+
+  it.each(["win32", "darwin"])("reports failed %s listener discovery", async (platform) => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    mocks.execa.mockRejectedValue(new Error("tool unavailable"));
+    await expect(stopServer(4096, dependencies)).rejects.toThrow(/netstat|lsof/);
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
   it("returns true when managed server kill succeeds but pid file cleanup fails", async () => {
     mocks.existsSync.mockReturnValue(true);
     mocks.readFile.mockResolvedValue("44444");
@@ -672,7 +697,7 @@ describe("process inspection", () => {
   );
 
   it.each(["cancelled", "failed", "empty"])(
-    "retains the managed PID file after a %s inspection",
+    "retains the managed PID file when inspection returns %s",
     async (outcome) => {
       Object.defineProperty(process, "platform", { value: "win32", configurable: true });
       const controller = new AbortController();
@@ -688,7 +713,8 @@ describe("process inspection", () => {
       const result = stopServer(4096, dependencies, controller.signal);
       if (outcome === "cancelled") await expect(result).rejects.toBe(reason);
       else await expect(result).rejects.toThrow(/could not inspect.*11111/i);
-      expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
+      if (outcome === "cancelled") expect(mocks.kill).not.toHaveBeenCalled();
+      else expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
       expect(mocks.unlink).not.toHaveBeenCalled();
       expect(mocks.execa).toHaveBeenCalledTimes(1);
     },

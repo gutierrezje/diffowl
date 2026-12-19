@@ -403,49 +403,27 @@ export async function stopServer(
   dependencies: ServerDependencies = defaultServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (await stopManagedServer(dependencies, signal)) {
-    await waitUntilPortFree(port, dependencies, signal);
-    return true;
-  }
-
-  for (const pid of await findListenerPids(port, dependencies, signal)) {
-    if (!(await isOpencodeProcess(pid, dependencies, signal))) continue;
-    signal?.throwIfAborted();
-    dependencies.kill(pid, "SIGTERM");
-    await cleanupPidFile(dependencies);
-    await waitUntilPortFree(port, dependencies, signal);
-    return true;
-  }
-  signal?.throwIfAborted();
-  return false;
-}
-
-async function stopManagedServer(
-  dependencies: ServerDependencies,
-  signal?: AbortSignal,
-): Promise<boolean> {
   signal?.throwIfAborted();
   const recorded = await readManagedServerPid(dependencies);
   signal?.throwIfAborted();
-  if (recorded === null) return false;
-  const pid = Number(recorded);
-  if (!Number.isSafeInteger(pid) || pid <= 0) {
-    await cleanupPidFile(dependencies);
-    return false;
+  let stopped = false;
+  if (recorded !== null) {
+    const pid = Number(recorded);
+    if (Number.isSafeInteger(pid) && pid > 0)
+      stopped = await stopOpenCodeProcess(pid, dependencies, signal);
+    await cleanupPidFile(recorded, dependencies);
   }
-  try {
-    dependencies.kill(pid, 0);
-  } catch (error) {
-    if (!isProcessMissingError(error)) throw error;
-    await cleanupPidFile(dependencies);
-    return false;
+  if (!stopped) {
+    for (const pid of await findListenerPids(port, dependencies, signal)) {
+      if (await stopOpenCodeProcess(pid, dependencies, signal)) {
+        stopped = true;
+        break;
+      }
+    }
   }
-
-  const isOpencode = await isOpencodeProcess(pid, dependencies, signal);
   signal?.throwIfAborted();
-  if (isOpencode) dependencies.kill(pid, "SIGTERM");
-  await cleanupPidFile(dependencies);
-  return isOpencode;
+  if (stopped) await waitUntilPortFree(port, dependencies, signal);
+  return stopped;
 }
 
 async function stopListenerForRestart(
@@ -486,20 +464,13 @@ async function stopListenerForRestart(
     );
   }
 
-  if ((await readManagedServerPid(dependencies)) === String(expectedPid))
-    await cleanupPidFile(dependencies);
+  await cleanupPidFile(String(expectedPid), dependencies);
   return true;
 }
 
-async function cleanupPidFile(dependencies: ServerDependencies): Promise<void> {
-  const pidFile = join(dependencies.getDiffOwlDir(), "server.pid");
-  if (!dependencies.existsSync(pidFile)) {
-    return;
-  }
-
-  try {
-    await dependencies.unlink(pidFile);
-  } catch {}
+async function cleanupPidFile(recorded: string, dependencies: ServerDependencies): Promise<void> {
+  if ((await readManagedServerPid(dependencies)) !== recorded) return;
+  await dependencies.unlink(join(dependencies.getDiffOwlDir(), "server.pid")).catch(() => {});
 }
 
 async function isPortListening(
@@ -517,61 +488,56 @@ async function findListenerPids(
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ): Promise<number[]> {
-  if (process.platform === "win32") {
-    return findListenerPidsWindows(port, dependencies, signal);
-  }
-
+  const windows = process.platform === "win32";
+  const tool = windows ? "netstat" : "lsof";
+  const args = windows ? ["-ano"] : ["-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"];
   try {
-    const stdout = await inspectCommand(
-      "lsof",
-      ["-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"],
-      dependencies,
-      signal,
-    );
-    return parsePids(stdout);
-  } catch {
+    const stdout = await inspectCommand(tool, args, dependencies, signal);
+    return windows ? parseWindowsListeners(stdout, port) : parsePids(stdout);
+  } catch (cause) {
     signal?.throwIfAborted();
-    return [];
+    // lsof reports an empty selection with exit 1 and no diagnostic.
+    if (
+      !windows &&
+      cause instanceof Error &&
+      "exitCode" in cause &&
+      cause.exitCode === 1 &&
+      !("stderr" in cause && cause.stderr)
+    )
+      return [];
+    throw new Error(
+      `Could not check port ${port} with ${tool}. Check that it is installed and retry.`,
+      { cause },
+    );
   }
 }
 
-async function findListenerPidsWindows(
-  port: number,
-  dependencies: ServerDependencies,
-  signal?: AbortSignal,
-): Promise<number[]> {
-  try {
-    const stdout = await inspectCommand("netstat", ["-ano"], dependencies, signal);
-    const lines = stdout.split(/\r?\n/);
-    const pids = new Set<number>();
+function parseWindowsListeners(stdout: string, port: number): number[] {
+  const lines = stdout.split(/\r?\n/);
+  const pids = new Set<number>();
 
-    for (const line of lines) {
-      // Columns: Proto, Local Address, Foreign Address, State, PID. Only the local endpoint's
-      // complete port may match, so 4096 never selects 40960 or a foreign endpoint on 4096.
-      const parts = line.trim().split(/\s+/);
-      // `netstat -p tcpv6` labels IPv6 rows TCPv6; plain `-ano` rows are TCP with `[::]` endpoints.
-      if (parts.length < 5 || !/^TCP(v6)?$/i.test(parts[0] ?? "")) {
-        continue;
-      }
-      const localEndpoint = parts[1] ?? "";
-      const localPort = localEndpoint.slice(localEndpoint.lastIndexOf(":") + 1);
-      if (parts[3]?.toUpperCase() !== "LISTENING" || localPort !== String(port)) {
-        continue;
-      }
-
-      const pid = parseInt(parts[4] ?? "", 10);
-      if (!Number.isInteger(pid) || pid <= 0) {
-        continue;
-      }
-
-      pids.add(pid);
+  for (const line of lines) {
+    // Columns: Proto, Local Address, Foreign Address, State, PID. Only the local endpoint's
+    // complete port may match, so 4096 never selects 40960 or a foreign endpoint on 4096.
+    const parts = line.trim().split(/\s+/);
+    // `netstat -p tcpv6` labels IPv6 rows TCPv6; plain `-ano` rows are TCP with `[::]` endpoints.
+    if (parts.length < 5 || !/^TCP(v6)?$/i.test(parts[0] ?? "")) {
+      continue;
     }
-    return [...pids];
-  } catch {
-    signal?.throwIfAborted();
-  }
+    const localEndpoint = parts[1] ?? "";
+    const localPort = localEndpoint.slice(localEndpoint.lastIndexOf(":") + 1);
+    if (parts[3]?.toUpperCase() !== "LISTENING" || localPort !== String(port)) {
+      continue;
+    }
 
-  return [];
+    const pid = parseInt(parts[4] ?? "", 10);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      continue;
+    }
+
+    pids.add(pid);
+  }
+  return [...pids];
 }
 
 function parsePids(stdout: string): number[] {
@@ -600,7 +566,7 @@ async function waitUntilPortFree(
   }
 }
 
-async function isOpencodeProcess(
+async function stopOpenCodeProcess(
   pid: number,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
@@ -621,13 +587,27 @@ async function isOpencodeProcess(
           )
         : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
     if (!command.trim()) throw new Error("No command line returned.");
-    return command.toLowerCase().includes("opencode");
+    if (!command.toLowerCase().includes("opencode")) return false;
   } catch (cause) {
     signal?.throwIfAborted();
+    // Inspection can fail because the process has already exited.
+    try {
+      dependencies.kill(pid, 0);
+    } catch (error) {
+      if (isProcessMissingError(error)) return false;
+    }
     throw new Error(
       `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
       { cause },
     );
+  }
+  signal?.throwIfAborted();
+  try {
+    dependencies.kill(pid, "SIGTERM");
+    return true;
+  } catch (error) {
+    if (isProcessMissingError(error)) return false;
+    throw error;
   }
 }
 
