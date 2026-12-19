@@ -187,20 +187,6 @@ export async function inspectServerArguments(
     return output;
   };
   const name = /^opencode(?:\.exe)?$/i;
-  if (process.platform === "linux") {
-    const proc = "/proc/" + pid;
-    const image = await run("readlink", proc + "/exe");
-    if (image.endsWith(" (deleted)")) throw new DeletedListenerImageError("Process " + pid);
-    if (
-      !name.test(posix.basename(image)) &&
-      !(await matchesOpenCodeImage(image, dependencies, signal, "installed"))
-    )
-      return [];
-    // argv[0] is chosen by the caller. Only the kernel image identifies the process.
-    const argv = await run("cat", proc + "/cmdline");
-    return argv.split("\0").slice(1, -1);
-  }
-
   if (process.platform === "win32") {
     const command = (
       await run(
@@ -216,10 +202,23 @@ export async function inspectServerArguments(
     return command.slice(executable[0].length).split(/\s+/);
   }
 
-  // macOS ps does not quote paths that contain spaces.
   const ps = (field: string) => run("ps", "-p", String(pid), "-o", field + "=");
-  const image = await ps("comm");
-  if (!name.test(posix.basename(image))) return [];
+  const linux = process.platform === "linux";
+  const proc = "/proc/" + pid;
+  const image = linux ? await run("readlink", proc + "/exe") : await ps("comm");
+  if (linux && image.endsWith(" (deleted)")) throw new DeletedListenerImageError("Process " + pid);
+  if (
+    !name.test(posix.basename(image)) &&
+    !(await matchesOpenCodeImage(image, dependencies, signal, "installed"))
+  )
+    return [];
+
+  if (linux) {
+    // argv[0] is chosen by the caller. Only the kernel image identifies the process.
+    const argv = await run("cat", proc + "/cmdline");
+    return argv.split("\0").slice(1, -1);
+  }
+  // macOS ps does not quote paths that contain spaces.
   const command = await ps("command");
   if (!command.startsWith(image + " ")) return [];
   return command.slice(image.length + 1).split(/\s+/);

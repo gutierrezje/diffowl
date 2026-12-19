@@ -332,24 +332,23 @@ async function startServer(
 ) {
   record.prepare();
   signal?.throwIfAborted();
+  const expectedPid = health?.listenerPid;
+  if (expectedPid === undefined) await requireFreePort(port, dependencies, signal);
+
   const { command, major } = await resolveServerCommand(dependencies, signal);
   signal?.throwIfAborted();
   const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
   signal?.throwIfAborted();
 
-  const expectedPid = health?.listenerPid;
-  if (
-    expectedPid !== undefined &&
-    (await stopListenerForRestart(port, expectedPid, command, dependencies, signal))
-  ) {
-    await waitUntilPortFree(port, dependencies, signal);
-    record.remove(String(expectedPid));
-  } else if (health?.healthy) {
-    throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
-  } else if (await findListenerPid(port, dependencies, signal)) {
-    throw new Error(
-      `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
-    );
+  if (expectedPid !== undefined) {
+    if (await stopListenerForRestart(port, expectedPid, command, dependencies, signal)) {
+      await waitUntilPortFree(port, dependencies, signal);
+      record.remove(String(expectedPid));
+    } else if (health?.healthy) {
+      throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
+    } else {
+      await requireFreePort(port, dependencies, signal);
+    }
   }
 
   signal?.throwIfAborted();
@@ -489,6 +488,18 @@ async function stopListenerForRestart(
     signal?.throwIfAborted();
     throw new Error(
       `Could not stop unhealthy OpenCode server on port ${port}: ${describeError(error)}`,
+    );
+  }
+}
+
+async function requireFreePort(
+  port: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+) {
+  if (await findListenerPid(port, dependencies, signal)) {
+    throw new Error(
+      `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
     );
   }
 }
