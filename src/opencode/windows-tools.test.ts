@@ -61,6 +61,26 @@ describe("Windows OpenCode executables", () => {
     },
   );
 
+  it("uses the linked workspace's hoisted package even when the shim has its own copy", async () => {
+    const binary = `node_modules\\opencode-windows-${process.arch}\\bin\\opencode.exe`;
+    const files = new Set([
+      "C:\\node\\node_modules\\opencode-ai\\bin\\opencode",
+      "C:\\node\\" + binary,
+      "D:\\repo\\" + binary,
+    ]);
+    const access = async (path: string) => {
+      if (!files.has(path)) throw new Error("not found");
+    };
+    const resolve = async () => "D:\\repo\\packages\\opencode-ai\\bin\\opencode";
+    await expect(
+      windowsOpenCodeExecutable("C:\\node\\opencode.cmd", access, undefined, "v1", resolve),
+    ).resolves.toBe("D:\\repo\\" + binary);
+    files.delete("D:\\repo\\" + binary);
+    await expect(
+      windowsOpenCodeExecutable("C:\\node\\opencode.cmd", access, undefined, "v1", resolve),
+    ).rejects.toThrow("Reinstall opencode-ai");
+  });
+
   it("does not fall back to the other version when the package is missing", async () => {
     const shim = "C:\\node\\opencode.cmd";
     const canAccess = vi

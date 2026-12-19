@@ -66,14 +66,11 @@ export async function windowsOpenCodeExecutable(
   // pnpm's virtual store. They prefer the nearest package before CPU variants.
   const launcher = win32.join(packageDir, "bin", "opencode");
   if (await available(launcher)) {
-    const actual = win32.dirname(win32.dirname(await resolvePath(launcher)));
+    let directory = win32.dirname(await resolvePath(launcher));
     signal?.throwIfAborted();
     const name = "opencode-windows-" + process.arch;
-    const roots = new Set([win32.join(actual, "node_modules")]);
-    const siblings = win32.dirname(actual);
-    if (win32.basename(siblings).toLowerCase() === "node_modules") roots.add(siblings);
-    roots.add(modules);
-    for (const root of roots) {
+    while (true) {
+      const root = win32.join(directory, "node_modules");
       const standard = win32.join(root, name, "bin", "opencode.exe");
       const baseline = win32.join(root, name + "-baseline", "bin", "opencode.exe");
       const hasStandard = await available(standard);
@@ -81,6 +78,9 @@ export async function windowsOpenCodeExecutable(
         if (!hasStandard || !(await supportsAvx2(signal))) return baseline;
       }
       if (hasStandard) return standard;
+      const parent = win32.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
     }
   }
   throw new Error("Could not locate the OpenCode 1 executable. Reinstall opencode-ai.");
