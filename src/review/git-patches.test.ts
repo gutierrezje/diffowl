@@ -61,17 +61,21 @@ describe("Git patches in the default review context", () => {
         "default",
       );
 
-      // Git's NUL-delimited name-status and numstat output are independent of patch parsing.
-      const expected = await gitMetadata(git);
-      expect([...snapshot.diff.files].sort((a, b) => a.path.localeCompare(b.path))).toEqual(
-        [...expected].sort((a, b) => a.path.localeCompare(b.path)),
-      );
-      for (const [, path] of renames) {
-        expect(context.changedFiles.find((file) => file.file.path === path)?.changedLines).toEqual([
-          5,
-        ]);
+      // Compare file identities and statuses with Git's independent name-status output.
+      const statuses = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
+      let remaining = (
+        await git("diff", "--cached", "--name-status", "-z", "--find-renames")
+      ).replace(/(^|\0)R\d+\0/g, "$1R\0");
+      for (const file of snapshot.diff.files) {
+        const paths = "oldPath" in file ? [file.oldPath, file.path] : [file.path];
+        const record = [statuses[file.status], ...paths, ""].join("\0");
+        expect(remaining).toContain(record);
+        remaining = remaining.replace(record, "");
+        const textEdit = !file.path.endsWith(".bin") && file.path !== "src/add empty.ts";
+        expect([file.additions, file.deletions]).toEqual(textEdit ? [1, 1] : [0, 0]);
       }
-      for (const path of modified) {
+      expect(remaining).toBe("");
+      for (const path of [...modified, ...renames.map(([, destination]) => destination)]) {
         expect(context.changedFiles.find((file) => file.file.path === path)?.changedLines).toEqual([
           5,
         ]);
@@ -123,34 +127,8 @@ describe("Git patches in the default review context", () => {
     expect(rendered).toContain("### Diff\n````diff\n" + patch + "\n````");
   });
 
-  it("identifies copies when Git is configured to detect them", async () => {
-    const { root, git } = await createRepository();
-    await git("config", "diff.renames", "copies");
-    const original = Array.from({ length: 30 }, (_, index) => `line ${index}\n`).join("");
-    await writeFile(join(root, "old file.ts"), original);
-    await git("add", "-A");
-    await git("commit", "--quiet", "-m", "base");
-    await writeFile(join(root, "new file.ts"), original);
-    await writeFile(join(root, "old file.ts"), original.replace("line 10", "changed 10"));
-    await git("add", "-A");
-    expect(await git("diff", "--cached", "--name-status")).toContain(
-      "C100\told file.ts\tnew file.ts",
-    );
-    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
-
-    expect(snapshot.diff.files).toContainEqual({
-      path: "new file.ts",
-      oldPath: "old file.ts",
-      status: "copied",
-      additions: 0,
-      deletions: 0,
-    });
-    const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
-    expect(renderReviewContext(context)).toContain("copy to new file.ts");
-  });
-
   it.each([false, true])(
-    "includes bounded destination content for a metadata-only copy, edited=%s",
+    "includes bounded destination content for pure copies and hunks for edited copies, edited=%s",
     async (edited) => {
       const { root, git, put } = await createRepository();
       await git("config", "diff.renames", "copies");
@@ -169,9 +147,15 @@ describe("Git patches in the default review context", () => {
 
       const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
       const copy = snapshot.diff.files.find((file) => file.path === "new file.txt");
-      expect(copy?.status).toBe("copied");
-      expect(copy?.additions).toBe(edited ? 1 : 0);
+      expect(copy).toEqual({
+        path: "new file.txt",
+        oldPath: "old file.txt",
+        status: "copied",
+        additions: edited ? 1 : 0,
+        deletions: edited ? 1 : 0,
+      });
       const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+      expect(renderReviewContext(context)).toContain("copy to new file.txt");
       const content = context.changedFiles.find(
         (file) => file.file.path === "new file.txt",
       )?.content;
@@ -334,22 +318,25 @@ describe("Git patches in the default review context", () => {
       await git("config", "diff.renames", operation === "copy" ? "copies" : "true");
       const first = "1".repeat(40);
       const second = "2".repeat(40);
+      await mkdir(join(root, "nested"));
+      await writeFile(join(root, "new sub1"), "not a gitlink\n");
+      await git("add", "--", "new sub1");
       await git("update-index", "--add", "--cacheinfo", `160000,${first},old sub`);
       await git("commit", "--quiet", "-m", "base");
       if (operation === "rename") await git("update-index", "--force-remove", "old sub");
       else await git("update-index", "--cacheinfo", `160000,${second},old sub`);
-      await git("update-index", "--add", "--cacheinfo", `160000,${first},new sub`);
+      await git("update-index", "--add", "--cacheinfo", `160000,${first},new sub[1]`);
       const patch = await git("diff", "--cached", "--patch");
-      expect(patch).toContain(`${operation} to new sub`);
+      expect(patch).toContain(`${operation} to new sub[1]`);
       expect(
         patch.split(`diff --git a/old sub b/new sub`)[1]?.split("diff --git ")[0],
       ).not.toContain("160000");
 
-      const staged = await loadReviewSnapshot(root, { kind: "staged" });
+      const staged = await loadReviewSnapshot(join(root, "nested"), { kind: "staged" });
       const stagedContext = await buildReviewContextFromDiff(staged, DiffOwlConfigSchema.parse({}));
       expect(stagedContext.degradations).toEqual([]);
       expect(
-        stagedContext.changedFiles.find((file) => file.file.path === "new sub")?.content,
+        stagedContext.changedFiles.find((file) => file.file.path === "new sub[1]")?.content,
       ).toEqual({
         status: "skipped",
         reason: "Git submodule",
@@ -357,12 +344,15 @@ describe("Git patches in the default review context", () => {
 
       await git("commit", "--quiet", "-m", "change");
       const commit = await git("rev-parse", "HEAD");
-      await git("update-index", "--force-remove", "new sub");
-      const pinned = await loadReviewSnapshot(root, { kind: "commit", ref: commit });
+      await git("update-index", "--force-remove", "new sub[1]");
+      const pinned = await loadReviewSnapshot(join(root, "nested"), {
+        kind: "commit",
+        ref: commit,
+      });
       const pinnedContext = await buildReviewContextFromDiff(pinned, DiffOwlConfigSchema.parse({}));
       expect(pinnedContext.degradations).toEqual([]);
       expect(
-        pinnedContext.changedFiles.find((file) => file.file.path === "new sub")?.content,
+        pinnedContext.changedFiles.find((file) => file.file.path === "new sub[1]")?.content,
       ).toEqual({
         status: "skipped",
         reason: "Git submodule",
@@ -433,29 +423,6 @@ describe("Git patches in the default review context", () => {
     });
     expect(context.degradations).toContainEqual({ code: "changed-file-unavailable", count: 1 });
   });
-
-  it("looks up literal root-relative gitlink paths from a subdirectory and pinned tree", async () => {
-    const { root, git, put } = await createRepository();
-    await mkdir(join(root, "nested"));
-    const path = "sub[1]";
-    await put("sub1", "not a gitlink\n");
-    await git("add", "--", "sub1");
-    await git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},${path}`);
-    await git("commit", "--quiet", "-m", "base");
-    const commit = await git("rev-parse", "HEAD");
-    const index = createGitContextSource(join(root, "nested"), { kind: "staged" });
-    const pinned = createGitContextSource(join(root, "nested"), { kind: "commit", sha: commit });
-
-    expect(Object.fromEntries((await index.fileModes?.([path, "sub1"])) ?? [])).toEqual({
-      [path]: "160000",
-      sub1: "100644",
-    });
-    await git("update-index", "--force-remove", "--", path);
-    expect(Object.fromEntries((await pinned.fileModes?.([path, "sub1"])) ?? [])).toEqual({
-      [path]: "160000",
-      sub1: "100644",
-    });
-  });
 });
 
 async function createRepository() {
@@ -484,40 +451,4 @@ async function createRepository() {
   };
   await git("init", "--quiet", "-b", "main");
   return { root, git, put };
-}
-
-async function gitMetadata(git: (...args: string[]) => Promise<string>) {
-  const names = (await git("diff", "--cached", "--name-status", "-z", "--find-renames")).split(
-    "\0",
-  );
-  const stats = (await git("diff", "--cached", "--numstat", "-z", "--find-renames")).split("\0");
-  const counts = new Map<string, { additions: number; deletions: number }>();
-  for (let index = 0; index < stats.length - 1; index++) {
-    const record = stats[index]!.match(/^([-\d]+)\t([-\d]+)\t([\s\S]*)$/);
-    if (!record) throw new Error("Invalid Git numstat record");
-    const [, added, deleted, path] = record;
-    const destination = path === "" ? stats[(index += 2)] : path;
-    if (!destination) throw new Error("Invalid Git numstat record");
-    counts.set(destination, {
-      additions: added === "-" ? 0 : Number(added),
-      deletions: deleted === "-" ? 0 : Number(deleted),
-    });
-  }
-  const files = [];
-  for (let index = 0; index < names.length - 1; index++) {
-    const status = names[index]!;
-    const source = names[++index]!;
-    const path = status.startsWith("R") ? names[++index]! : source;
-    const count = counts.get(path);
-    if (!count) throw new Error(`No Git numstat for ${path}`);
-    if (status.startsWith("R")) {
-      files.push({ path, oldPath: source, status: "renamed", ...count });
-    } else {
-      const kind =
-        status === "A" ? "added" : status === "D" ? "deleted" : status === "M" ? "modified" : null;
-      if (!kind) throw new Error(`Unexpected Git status: ${status}`);
-      files.push({ path, status: kind, ...count });
-    }
-  }
-  return files;
 }

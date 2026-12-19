@@ -134,22 +134,17 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
       if (line.startsWith("new file mode ") || line === "--- /dev/null") status = "added";
       else if (line.startsWith("deleted file mode ") || line === "+++ /dev/null")
         status = "deleted";
-      else if (line.startsWith("rename from ")) {
-        sourcePath = unescapePath(line.slice("rename from ".length));
-        hasSourcePath = true;
-        status = "renamed";
-      } else if (line.startsWith("rename to ")) {
-        path = unescapePath(line.slice("rename to ".length));
-        hasDestinationPath = true;
-        status = "renamed";
-      } else if (line.startsWith("copy from ")) {
-        sourcePath = unescapePath(line.slice("copy from ".length));
-        hasSourcePath = true;
-        status = "copied";
-      } else if (line.startsWith("copy to ")) {
-        path = unescapePath(line.slice("copy to ".length));
-        hasDestinationPath = true;
-        status = "copied";
+      else {
+        const move = line.match(/^(rename|copy) (from|to) (.*)$/s);
+        if (!move) continue;
+        status = move[1] === "rename" ? "renamed" : "copied";
+        if (move[2] === "from") {
+          sourcePath = unescapePath(move[3]!);
+          hasSourcePath = true;
+        } else {
+          path = unescapePath(move[3]!);
+          hasDestinationPath = true;
+        }
       }
       continue;
     }
