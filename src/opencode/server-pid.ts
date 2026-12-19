@@ -9,7 +9,6 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { openSqliteDatabase } from "../state/sqlite.js";
-import type { ServerDependencies } from "./server.js";
 
 export function readServerPid(directory: string): string | null {
   try {
@@ -20,31 +19,66 @@ export function readServerPid(directory: string): string | null {
   }
 }
 
-export async function removeServerPid(dependencies: ServerDependencies, recorded: string) {
-  // An external listener can be stopped in a checkout without .diffowl.
-  if (existsSync(dependencies.getDiffOwlDir()))
-    await withPidLock(dependencies, (record) => record.remove(recorded));
-}
-
 export type PidRecord = {
-  checkWritable(): void;
+  prepare(): void;
   publish(pid: number): void;
   remove(expected: string): void;
 };
 
-// Checkouts share listeners, and each checkout has one PID file across port
-// changes. One lock per account covers both. SQLite releases the OS lock on
-// process exit without holding a transaction on the findings database.
-export async function withPidLock<T>(
-  dependencies: ServerDependencies,
+export async function removeServerPid(directory: string, recorded: string) {
+  if (existsSync(directory)) await withPidLock(directory, (record) => record.remove(recorded));
+}
+
+// The checkout has a single PID record even if its configured port changes.
+// Always take this lock after the listener lock, never in the opposite order.
+export function withPidLock<T>(
+  directory: string,
   update: (record: PidRecord) => T | Promise<T>,
   signal?: AbortSignal,
-  reuseWhileBusy?: () => Promise<T | undefined>,
 ) {
-  const directory = dependencies.getDiffOwlDir();
   const file = join(directory, "server.pid");
-  const shared = await dependencies.ensureOpenCodeDirectory();
-  const lock = await openSqliteDatabase(join(shared, "server.lock"));
+  return withLock(
+    join(directory, "server.lock"),
+    () => {
+      function replace(value: string | null) {
+        const temporary = file + "." + randomUUID();
+        writeFileSync(temporary, value ?? "", { mode: 0o600, flag: "wx" });
+        if (value === null) return unlinkSync(temporary);
+        try {
+          renameSync(temporary, file);
+        } catch (error) {
+          unlinkSync(temporary);
+          throw error;
+        }
+      }
+
+      return update({
+        prepare() {
+          const current = lstatSync(file, { throwIfNoEntry: false });
+          if (current && !current.isFile())
+            throw new Error(`Expected a regular PID file at ${file}.`);
+          // Exercise replacement of the actual record before stopping a shared server.
+          replace(readServerPid(directory));
+        },
+        publish: (pid) => replace(String(pid)),
+        remove(expected) {
+          if (readServerPid(directory) === expected) unlinkSync(file);
+        },
+      });
+    },
+    signal,
+  );
+}
+
+// SQLite releases its OS lock on process exit. These empty files are independent
+// of state.db, so waiting for a server never blocks findings or review publication.
+export async function withLock<T>(path: string, run: () => T | Promise<T>, signal?: AbortSignal) {
+  const lock = await openSqliteDatabase(path).catch((cause: Error) => {
+    throw new Error(
+      `Could not open the OpenCode server lock at ${path}. Check directory permissions.`,
+      { cause },
+    );
+  });
   try {
     const deadline = Date.now() + 90_000;
     for (;;) {
@@ -53,13 +87,8 @@ export async function withPidLock<T>(
         lock.exec("BEGIN IMMEDIATE");
         break;
       } catch (error) {
-        // SQLITE_BUSY. Yield between attempts so a same-process owner can finish.
+        // SQLITE_BUSY. Yield so a same-process owner can finish.
         if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
-        if (reuseWhileBusy) {
-          const running = await reuseWhileBusy();
-          if (running) return running;
-          reuseWhileBusy = undefined;
-        }
         if (Date.now() >= deadline)
           throw new Error(
             "Another OpenCode server command is still running. Retry when it finishes.",
@@ -67,29 +96,7 @@ export async function withPidLock<T>(
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
-    const temporary = file + "." + randomUUID();
-    return await update({
-      checkWritable() {
-        const current = lstatSync(file, { throwIfNoEntry: false });
-        if (current && !current.isFile())
-          throw new Error(`Expected a regular PID file at ${file}.`);
-        if (current) readServerPid(directory);
-        writeFileSync(temporary, "", { mode: 0o600, flag: "wx" });
-        unlinkSync(temporary);
-      },
-      publish(pid) {
-        writeFileSync(temporary, String(pid), { mode: 0o600, flag: "wx" });
-        try {
-          renameSync(temporary, file);
-        } catch (error) {
-          unlinkSync(temporary);
-          throw error;
-        }
-      },
-      remove(expected) {
-        if (readServerPid(directory) === expected) unlinkSync(file);
-      },
-    });
+    return await run();
   } finally {
     lock.close();
   }

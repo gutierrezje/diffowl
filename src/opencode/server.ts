@@ -1,5 +1,6 @@
 import { execa } from "execa";
 import { access, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
@@ -15,7 +16,13 @@ import {
   supportedMajor,
   versionPattern,
 } from "./inspection.js";
-import { type PidRecord, readServerPid, removeServerPid, withPidLock } from "./server-pid.js";
+import {
+  type PidRecord,
+  readServerPid,
+  removeServerPid,
+  withLock,
+  withPidLock,
+} from "./server-pid.js";
 import type { VerifiedTransport } from "./connection.js";
 import { createV2ServerEnvironment, ensureOpenCodeDirectory, v2Headers } from "./v2-server.js";
 
@@ -272,6 +279,17 @@ async function checkServerAccess(
   return health;
 }
 
+async function withServerLock<T>(
+  port: number,
+  dependencies: ServerDependencies,
+  run: () => Promise<T>,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const shared = await dependencies.ensureOpenCodeDirectory();
+  return withLock(join(shared, `${port}.lock`), run, signal);
+}
+
 /**
  * Ensure an OpenCode server is running. Connects to existing or spawns new.
  * Restarts a stale listener when its reported version differs from the CLI.
@@ -281,35 +299,37 @@ export async function ensureServer(
   dependencies: ServerDependencies = defaultServerDependencies,
   signal?: AbortSignal,
 ): Promise<RunningServer & { stopStarted?: () => Promise<void> }> {
-  signal?.throwIfAborted();
-  return withPidLock(
+  return withServerLock(
+    port,
     dependencies,
-    (record) => ensureLockedServer(port, dependencies, record, signal),
-    signal,
     async () => {
-      // An unrelated port may be starting. Reuse needs no PID mutation.
-      const health = await getServerHealth(port, dependencies, signal);
-      if (health?.healthy && (await matchesInstallation(health, dependencies, signal)))
-        return health;
-      return undefined;
+      // Probe after the previous launch finishes. A starting server can report unhealthy.
+      const health = await checkServerAccess(port, dependencies, signal);
+      if (health?.healthy) {
+        const installed = await getInstalledOpencodeVersion(dependencies, signal);
+        signal?.throwIfAborted();
+        if (installed) supportedMajor(installed);
+        if (!health.version || !installed || health.version === installed) return health;
+      }
+      const directory = await dependencies.ensureDiffOwlDir();
+      return withPidLock(
+        directory,
+        (record) => startServer(port, health, dependencies, record, signal),
+        signal,
+      );
     },
+    signal,
   );
 }
 
-// Make every launch and restart decision from a fresh probe under the same
-// lock. In particular, a server that is still starting can report unhealthy.
-async function ensureLockedServer(
+async function startServer(
   port: number,
+  health: ServerHealth | null,
   dependencies: ServerDependencies,
   record: PidRecord,
   signal?: AbortSignal,
 ) {
-  const health = await checkServerAccess(port, dependencies, signal);
-  if (health?.healthy && (await matchesInstallation(health, dependencies, signal))) return health;
-
-  // Check the actual PID destination before taking down a shared listener.
-  await dependencies.ensureDiffOwlDir();
-  record.checkWritable();
+  record.prepare();
   signal?.throwIfAborted();
   const expectedPid = health?.listenerPid;
   if (
@@ -352,8 +372,10 @@ async function ensureLockedServer(
       return {
         ...running,
         stopStarted: async () => {
-          await stopChild(child);
-          if (child.pid) await removeServerPid(dependencies, String(child.pid));
+          await withServerLock(port, dependencies, async () => {
+            await stopChild(child);
+            if (child.pid) await removeServerPid(dependencies.getDiffOwlDir(), String(child.pid));
+          });
         },
       };
     }
@@ -371,17 +393,6 @@ async function ensureLockedServer(
     }
     throw error;
   }
-}
-
-async function matchesInstallation(
-  health: RunningServer,
-  dependencies: ServerDependencies,
-  signal?: AbortSignal,
-) {
-  const installed = await getInstalledOpencodeVersion(dependencies, signal);
-  signal?.throwIfAborted();
-  if (installed) supportedMajor(installed);
-  return !health.version || !installed || health.version === installed;
 }
 
 // Execa settles on exit, including rejection when terminated by a signal.
@@ -411,7 +422,19 @@ export async function stopServer(
   dependencies: ServerDependencies = defaultServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  signal?.throwIfAborted();
+  return withServerLock(
+    port,
+    dependencies,
+    () => stopLockedServer(port, dependencies, signal),
+    signal,
+  );
+}
+
+async function stopLockedServer(
+  port: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+) {
   const recorded = readServerPid(dependencies.getDiffOwlDir());
   let stopped: string | undefined;
   if (recorded !== null) {
@@ -423,7 +446,7 @@ export async function stopServer(
     ) {
       stopped = recorded;
     } else {
-      await removeServerPid(dependencies, recorded);
+      await removeServerPid(dependencies.getDiffOwlDir(), recorded);
     }
   }
   if (stopped === undefined) {
@@ -437,7 +460,7 @@ export async function stopServer(
   signal?.throwIfAborted();
   if (stopped === undefined) return false;
   await waitUntilPortFree(port, dependencies, signal);
-  await removeServerPid(dependencies, stopped);
+  await removeServerPid(dependencies.getDiffOwlDir(), stopped);
   return true;
 }
 
