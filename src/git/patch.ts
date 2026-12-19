@@ -55,9 +55,8 @@ export function parseDiffPatches(
   for (const [index, start] of headers.entries()) {
     const end = headers[index + 1] ?? raw.length;
     const section = raw.slice(start, end);
-    // A buffer limit can cut the final header before Git has emitted its first newline.
-    if (truncated && index === headers.length - 1 && !section.includes("\n")) break;
-    const patch = parsePatch(section);
+    const patch = parsePatch(section, truncated && index === headers.length - 1);
+    if (!patch) continue;
     const previous = patches[patches.length - 1];
     // Git represents a file type change as a deletion followed by an addition for the same path.
     if (
@@ -80,8 +79,11 @@ export function parseDiffPatches(
   return patches;
 }
 
-function parsePatch(raw: string): DiffPatch {
+function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   const lines = raw.split("\n");
+  // A buffer limit can cut any line, including a rename or copy destination.
+  if (truncated) lines.pop();
+  if (lines.length === 0) return null;
   const header = lines[0] ?? "";
   const gitPaths = parseGitDiffLine(header);
   const combinedPath = parseCombinedDiffLine(header);
@@ -98,17 +100,22 @@ function parsePatch(raw: string): DiffPatch {
   let newLine: number | undefined;
   let combinedParents: number | undefined;
   let destinationMode: string | undefined;
+  let hasFileMetadata = false;
+  let hasSourcePath = false;
+  let hasDestinationPath = false;
 
   for (const rawLine of lines.slice(1)) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunk) {
+      hasFileMetadata = true;
       newLine = Number(hunk[1]);
       combinedParents = undefined;
       continue;
     }
     const combinedHunk = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? \1/);
     if (combinedHunk) {
+      hasFileMetadata = true;
       newLine = Number(combinedHunk[2]);
       combinedParents = combinedHunk[1]!.length - 1;
       continue;
@@ -116,6 +123,11 @@ function parsePatch(raw: string): DiffPatch {
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
+      if (
+        /^(?:index |old mode |new mode |new file mode |deleted file mode |--- |\+\+\+ )/.test(line)
+      ) {
+        hasFileMetadata = true;
+      }
       const mode =
         line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/)?.[1] ??
         line.match(/^(?:new file mode|new mode) (\d{6})$/)?.[1];
@@ -125,15 +137,19 @@ function parsePatch(raw: string): DiffPatch {
         status = "deleted";
       else if (line.startsWith("rename from ")) {
         sourcePath = unescapePath(line.slice("rename from ".length));
+        hasSourcePath = true;
         status = "renamed";
       } else if (line.startsWith("rename to ")) {
         path = unescapePath(line.slice("rename to ".length));
+        hasDestinationPath = true;
         status = "renamed";
       } else if (line.startsWith("copy from ")) {
         sourcePath = unescapePath(line.slice("copy from ".length));
+        hasSourcePath = true;
         status = "copied";
       } else if (line.startsWith("copy to ")) {
         path = unescapePath(line.slice("copy to ".length));
+        hasDestinationPath = true;
         status = "copied";
       }
       continue;
@@ -161,6 +177,16 @@ function parsePatch(raw: string): DiffPatch {
     } else if (line.startsWith(" ") || line === "") {
       // diff.suppressBlankEmpty can omit the context prefix on empty lines.
       newLine++;
+    }
+  }
+
+  if (truncated) {
+    // The diff header alone can be ambiguous for paths containing spaces. Extended rename/copy
+    // headers must be complete, or ordinary file metadata must confirm a same-path patch.
+    if (status === "renamed" || status === "copied") {
+      if (!hasSourcePath || !hasDestinationPath) return null;
+    } else if (!hasFileMetadata || sourcePath !== path) {
+      return null;
     }
   }
 

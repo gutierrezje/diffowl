@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { getStagedDiff } from "../git/diff.js";
+import { getStagedDiff, parseDiff } from "../git/diff.js";
 import { buildReviewContextFromDiff, loadReviewSnapshot, renderReviewContext } from "./context.js";
 
 const roots: string[] = [];
@@ -238,6 +238,97 @@ describe("Git patches in the default review context", () => {
       ),
     );
   });
+
+  it.each(["rename", "copy"] as const)(
+    "does not interpret a truncated %s destination as a complete path",
+    async (operation) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "diff.renames", operation === "copy" ? "copies" : "true");
+      const original = Array.from({ length: 30 }, (_, index) => `line ${index}\n`).join("");
+      await put("a-kept.ts", "before\n");
+      await put("old name.ts", original);
+      await git("add", "-A");
+      await git("commit", "--quiet", "-m", "base");
+      await put("a-kept.ts", "after\n");
+      if (operation === "rename")
+        await rename(join(root, "old name.ts"), join(root, "new name.ts"));
+      else {
+        await put("new name.ts", original);
+        await put("old name.ts", original.replace("line 10", "changed 10"));
+      }
+      await git("add", "-A");
+      const patch = await git("diff", "--cached", "--patch");
+      const destination = `\n${operation} to `;
+      const offset = patch.indexOf(destination);
+      expect(offset).toBeGreaterThan(0);
+      const raw = patch.slice(0, offset + destination.length + "new n".length);
+      const diagnostics = ["Git diff output exceeded 2 MB"];
+      const parsed = parseDiff(raw, diagnostics);
+
+      expect(parsed.raw).toBe(raw);
+      expect(parsed.diagnostics).toEqual(diagnostics);
+      expect(parsed.files.map((file) => file.path)).toEqual(["a-kept.ts"]);
+      expect(parsed.patches?.[0]?.raw).not.toContain(`diff --git a/old name.ts`);
+
+      const beforeMetadata = patch.slice(
+        0,
+        patch.indexOf("\nsimilarity index", patch.indexOf("diff --git a/old name.ts")),
+      );
+      expect(parseDiff(beforeMetadata, diagnostics).files.map((file) => file.path)).toEqual([
+        "a-kept.ts",
+      ]);
+
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+      const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+      expect(context.degradations).toEqual([]);
+      expect(
+        context.changedFiles.find((file) => file.file.path === "new name.ts")?.content.status,
+      ).toBe("loaded");
+    },
+  );
+
+  it.each(["rename", "copy"] as const)(
+    "resolves mode-less gitlink %s from the index and pinned commit",
+    async (operation) => {
+      const { root, git } = await createRepository();
+      await git("config", "diff.renames", operation === "copy" ? "copies" : "true");
+      const first = "1".repeat(40);
+      const second = "2".repeat(40);
+      await git("update-index", "--add", "--cacheinfo", `160000,${first},old sub`);
+      await git("commit", "--quiet", "-m", "base");
+      if (operation === "rename") await git("update-index", "--force-remove", "old sub");
+      else await git("update-index", "--cacheinfo", `160000,${second},old sub`);
+      await git("update-index", "--add", "--cacheinfo", `160000,${first},new sub`);
+      const patch = await git("diff", "--cached", "--patch");
+      expect(patch).toContain(`${operation} to new sub`);
+      expect(
+        patch.split(`diff --git a/old sub b/new sub`)[1]?.split("diff --git ")[0],
+      ).not.toContain("160000");
+
+      const staged = await loadReviewSnapshot(root, { kind: "staged" });
+      const stagedContext = await buildReviewContextFromDiff(staged, DiffOwlConfigSchema.parse({}));
+      expect(stagedContext.degradations).toEqual([]);
+      expect(
+        stagedContext.changedFiles.find((file) => file.file.path === "new sub")?.content,
+      ).toEqual({
+        status: "skipped",
+        reason: "Git submodule",
+      });
+
+      await git("commit", "--quiet", "-m", "change");
+      const commit = await git("rev-parse", "HEAD");
+      await git("update-index", "--force-remove", "new sub");
+      const pinned = await loadReviewSnapshot(root, { kind: "commit", ref: commit });
+      const pinnedContext = await buildReviewContextFromDiff(pinned, DiffOwlConfigSchema.parse({}));
+      expect(pinnedContext.degradations).toEqual([]);
+      expect(
+        pinnedContext.changedFiles.find((file) => file.file.path === "new sub")?.content,
+      ).toEqual({
+        status: "skipped",
+        reason: "Git submodule",
+      });
+    },
+  );
 });
 
 async function createRepository() {

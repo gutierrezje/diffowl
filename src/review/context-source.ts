@@ -23,6 +23,7 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
+  isGitlink?(path: string): Promise<boolean>;
   readModules(
     entries: ReadonlyMap<string, string>,
     maxBytes: number,
@@ -95,6 +96,20 @@ export function createGitContextSource(
   target: { kind: "staged" } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
+  const isGitlink = async (path: string): Promise<boolean> => {
+    const args =
+      target.kind === "staged"
+        ? ["ls-files", "--stage", "-z", "--", path]
+        : ["ls-tree", "-z", "--full-tree", target.sha, "--", path];
+    const { stdout } = await execa("git", ["--literal-pathspecs", ...args], {
+      cwd: root,
+      stripFinalNewline: false,
+    });
+    return stdout.split("\0").some((entry) => {
+      const separator = entry.indexOf("\t");
+      return entry.startsWith("160000 ") && separator !== -1 && entry.slice(separator + 1) === path;
+    });
+  };
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
     const object = `${treeish}${path}`;
     try {
@@ -119,6 +134,7 @@ export function createGitContextSource(
     return {
       kind: "git-index",
       read,
+      isGitlink,
       readModules(entries, maxBytes, signal) {
         return readGitModules(root, entries, maxBytes, signal);
       },
@@ -132,6 +148,7 @@ export function createGitContextSource(
     kind: "git-commit",
     sha: target.sha,
     read,
+    isGitlink,
     readModules(entries, maxBytes, signal) {
       return readGitModules(root, entries, maxBytes, signal);
     },

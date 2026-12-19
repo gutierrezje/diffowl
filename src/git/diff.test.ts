@@ -151,6 +151,15 @@ describe("parseDiff", () => {
     expect(() => parseDiff(raw + "\n", diagnostics)).toThrow("Cannot parse Git diff header");
   });
 
+  it("does not count an unterminated line in a truncated hunk", () => {
+    const raw = "diff --git a/one b/one\n@@ -1 +1,2 @@\n-old\n+complete\n+part";
+    const result = parseDiff(raw, ["Git diff output exceeded 2 MB"]);
+
+    expect(result.raw).toBe(raw);
+    expect(result.files).toEqual([{ path: "one", status: "modified", additions: 1, deletions: 1 }]);
+    expect(result.patches?.[0]?.changedLines).toEqual([1]);
+  });
+
   it("returns partial staged diff with diagnostics when git output exceeds the buffer", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-large-diff-"));
     tempDirs.push(root);

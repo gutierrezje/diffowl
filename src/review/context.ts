@@ -151,8 +151,15 @@ export async function buildReviewContextFromDiff(
     parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
   const changedLines = new Map<string, number[]>();
   const gitlinks = new Set<string>();
+  const modeLessMoves = new Set<string>();
   for (const patch of patches) {
     if (patch.destinationMode === "160000") gitlinks.add(patch.file.path);
+    if (
+      !patch.destinationMode &&
+      (patch.file.status === "renamed" || patch.file.status === "copied")
+    ) {
+      modeLessMoves.add(patch.file.path);
+    }
     const previous = changedLines.get(patch.file.path);
     changedLines.set(
       patch.file.path,
@@ -160,14 +167,13 @@ export async function buildReviewContextFromDiff(
     );
   }
   const changedFileResults = await Promise.all(
-    reviewableFiles.map((file) =>
-      buildChangedFileContext(
-        source,
-        file,
-        changedLines.get(file.path) ?? [],
-        gitlinks.has(file.path),
-      ),
-    ),
+    reviewableFiles.map(async (file) => {
+      // Pure renames and copies have no index mode in the patch.
+      const isGitlink =
+        gitlinks.has(file.path) ||
+        (modeLessMoves.has(file.path) && (await source.isGitlink?.(file.path)) === true);
+      return buildChangedFileContext(source, file, changedLines.get(file.path) ?? [], isGitlink);
+    }),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
   const diagnostics: string[] = [...(snapshot.notes ?? []), ...(diffResult.diagnostics ?? [])];
