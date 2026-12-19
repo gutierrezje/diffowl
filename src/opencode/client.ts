@@ -231,6 +231,13 @@ function normalizeMessagePart(
   return undefined;
 }
 
+// OpenCode completes individual tool steps before the final assistant reply.
+function isCompletedReply(info: Pick<z.output<typeof AssistantInfoSchema>, "time" | "finish">) {
+  return (
+    info.time?.completed !== undefined && info.finish !== "tool-calls" && info.finish !== "unknown"
+  );
+}
+
 function normalizeAssistantMessage(
   info: BoundaryValue | undefined,
   expectedSessionId?: string,
@@ -255,7 +262,7 @@ function normalizeAssistantMessage(
   }
   if (usage) event.usage = usage;
   if (value.time) event.createdAt = value.time.created;
-  if (value.time?.completed !== undefined) event.completed = true;
+  if (isCompletedReply(value)) event.completed = true;
   if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
@@ -499,7 +506,7 @@ export async function runReview(
             break;
           }
           case "session-status": {
-            if (normalized.status !== "idle") attempt.settlement.setSessionIdle(false);
+            if (promptIds.size > 1) attempt.settlement.setSessionIdle(normalized.status === "idle");
             if (normalized.status === "retry") {
               const retryMessage = normalized.message ?? "unknown error";
               onProgress?.({
@@ -522,7 +529,7 @@ export async function runReview(
             break;
           }
           case "session-idle":
-            if (!attempt.settlement.hasResponse()) break;
+            if (promptIds.size === 1 && !attempt.settlement.hasResponse()) break;
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
             // A delayed idle event from an earlier prompt cannot finish a
             // still-streaming reply to the retry.
@@ -686,7 +693,7 @@ export function extractSessionMessageResult(
 
     const source: ReviewTextSource = { messageId };
     if (info.time) source.createdAt = info.time.created;
-    if (info.time?.completed !== undefined) source.completed = true;
+    if (isCompletedReply(info)) source.completed = true;
     if (info.error) {
       return {
         kind: "review-error",
@@ -722,6 +729,7 @@ async function reconcileSessionMessages(
 ): Promise<ReconciliationResult> {
   try {
     // A stream update received during this request is fresher than the poll.
+    const attemptNumber = promptIds.size;
     const usageAtRequest = new Map(usageByMessageId);
     const response = await client.session.messages({
       path: { id: sessionId },
@@ -730,6 +738,8 @@ async function reconcileSessionMessages(
       signal: AbortSignal.timeout(2000),
       throwOnError: true,
     });
+    // The next attempt may already be polling. A superseded request owns no further writes.
+    if (promptIds.size !== attemptNumber) return { kind: "empty" };
     const messages = SessionMessagesResponseSchema.safeParse(response);
     if (messages.success) {
       // A missed stream event must not lose usage. Each message replaces its
@@ -894,6 +904,8 @@ function describeOpenCodeError<Failure>(
   ];
 
   const message = `OpenCode request failed (${details.join(", ")}).`;
+  if (original instanceof ReviewTimeoutError)
+    return new ReviewTimeoutError(message, { cause: original, phase });
   return new Error(message, { cause: original });
 }
 

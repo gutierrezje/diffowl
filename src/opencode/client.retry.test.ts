@@ -1,7 +1,9 @@
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createSingleReviewAssignment } from "../review/provenance.js";
+import { createOpenCodeReviewExecutor } from "./executor.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { extractSessionMessageResult, runReview } from "./client.js";
 import type { BoundaryValue, OpenCodePayloadInput } from "./wire.js";
@@ -189,6 +191,11 @@ describe("OpenCode v1 retry transport", () => {
     "late-idle",
     "stale-usage",
     "polled-completion",
+    "idle-before-text",
+    "idle-before-metadata",
+    "status-idle",
+    "tool-step",
+    "old-poll",
     "retry-error",
     "retry-quota",
   ] as const)(
@@ -197,10 +204,30 @@ describe("OpenCode v1 retry transport", () => {
       const deadline = new AbortController();
       const timer = setTimeout(() => deadline.abort(), 6000);
       const fixture = await startFixture(variant, deadline);
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const timerSpy = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => (ms === 20_000 ? deadline.signal : timeout(ms)));
       try {
         const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 20 });
-        const result = runReview(
+        const executor = createOpenCodeReviewExecutor(
+          createSingleReviewAssignment(
+            {
+              backend: "opencode",
+              requestedModel: "provider/model-1",
+              source: { backend: "command", model: "command" },
+            },
+            { kind: "backend-default" },
+          ),
           {
+            runReview,
+            ensureServer: async () => "http://localhost",
+            isServerRunning: async () => true,
+            releaseDirectory: async () => {},
+          },
+        );
+        const result = executor.execute({
+          review: {
             target: { kind: "staged" },
             directory: "/repo",
             config,
@@ -209,10 +236,13 @@ describe("OpenCode v1 retry transport", () => {
               if (event.type === "tool") fixture.releaseRetry();
             },
           },
-          "provider/model-1",
-          { kind: "backend-default" },
-          deadline.signal,
-        );
+        });
+        const repaired = [
+          "polled-completion",
+          "idle-before-text",
+          "idle-before-metadata",
+          "status-idle",
+        ].includes(variant);
         if (variant === "retry-error" || variant === "retry-quota") {
           await expect(result).rejects.toThrow(
             variant === "retry-error"
@@ -220,14 +250,15 @@ describe("OpenCode v1 retry transport", () => {
               : /timed out.*rate limit reached/,
           );
         } else {
-          const review = await result;
-          const repaired = variant === "polled-completion";
+          const { review, effectiveModel } = await result;
           expect(review.report.summary).toBe(repaired ? "REPAIRED" : "CURRENT_PROMPT");
-          expect(review.effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
-          if (variant === "stale-usage") expect(review.usage?.tokens.input).toBe(3);
+          expect(effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
+          if (variant === "stale-usage" || variant === "old-poll")
+            expect(review.usage?.tokens.input).toBe(3);
         }
-        expect(fixture.prompts).toHaveLength(variant === "polled-completion" ? 3 : 2);
+        expect(fixture.prompts).toHaveLength(repaired ? 3 : 2);
       } finally {
+        timerSpy.mockRestore();
         clearTimeout(timer);
         await fixture.close();
       }
@@ -270,6 +301,7 @@ async function startFixture(variant: string, deadline: AbortController) {
   let retryReads = 0;
   let releaseRetry = () => {};
   let pendingPrompt: ServerResponse | undefined;
+  let oldPoll: ServerResponse | undefined;
   const json = (response: ServerResponse, value: BoundaryValue) => {
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
   };
@@ -283,6 +315,7 @@ async function startFixture(variant: string, deadline: AbortController) {
       parentID,
       providerID: "fixture",
       modelID: id,
+      time: { created: 3 },
       tokens: tokens(id),
       cost: 0,
     };
@@ -373,8 +406,23 @@ async function startFixture(variant: string, deadline: AbortController) {
           });
           return;
         }
-        if (variant === "late-idle" && prompts.length === 2) {
-          emit("B", id, "partial response");
+        if ((variant === "late-idle" || variant === "tool-step") && prompts.length === 2) {
+          if (variant === "tool-step") {
+            emit("tool", id, "I will inspect the diff.");
+            emitPayload({
+              type: "message.updated",
+              properties: {
+                info: {
+                  role: "assistant",
+                  sessionID: "session",
+                  id: "tool",
+                  parentID: id,
+                  finish: "tool-calls",
+                  time: { created: 1, completed: 2 },
+                },
+              },
+            });
+          } else emit("B", id, "partial response");
           emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
           afterStream(() => {
             response.writeHead(204).end();
@@ -387,6 +435,11 @@ async function startFixture(variant: string, deadline: AbortController) {
           return;
         }
         response.writeHead(204).end();
+        if (variant === "old-poll" && prompts.length === 1) return emit("A", id, "partial");
+        if (variant === "old-poll" && prompts.length === 2 && oldPoll) {
+          const old = assistant("A", prompts[0]!, invalid);
+          json(oldPoll, [{ ...old, info: { ...old.info, tokens: tokens("C") } }]);
+        }
         if (prompts.length === 1 && variant.startsWith("first-")) {
           setImmediate(() => emitFailure(variant === "first-quota" ? "quota" : "session-error"));
         } else if (prompts.length === 1) setImmediate(() => emit("A", id, invalid));
@@ -394,9 +447,32 @@ async function startFixture(variant: string, deadline: AbortController) {
           emitFailure(variant === "retry-error" ? "session-error" : "quota");
           afterStream(() => deadline.abort());
         }
-        if (prompts.length === 2 && variant === "polled-completion") {
-          emit("B", id, "unstructured response");
-          emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
+        if (
+          prompts.length === 2 &&
+          ["polled-completion", "idle-before-text", "idle-before-metadata", "status-idle"].includes(
+            variant,
+          )
+        ) {
+          if (variant === "idle-before-text") {
+            emitPayload({
+              type: "message.updated",
+              properties: {
+                info: {
+                  role: "assistant",
+                  sessionID: "session",
+                  id: "B",
+                  parentID: id,
+                  time: { created: 1 },
+                },
+              },
+            });
+          } else if (variant !== "idle-before-metadata") emit("B", id, "unstructured response");
+          if (variant === "status-idle") {
+            emitPayload({
+              type: "session.status",
+              properties: { sessionID: "session", status: { type: "idle" } },
+            });
+          } else emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
         }
         if (prompts.length === 2 && variant === "owned-error") {
           setImmediate(() =>
@@ -437,13 +513,34 @@ async function startFixture(variant: string, deadline: AbortController) {
       });
     } else if (path === "/session/session/message") {
       const retryId = prompts[1];
+      if (variant === "old-poll") {
+        if (retryId) return json(response, [assistant("B", retryId, valid("CURRENT_PROMPT"))]);
+        oldPoll = response;
+        emitPayload({
+          type: "message.part.updated",
+          properties: {
+            part: {
+              type: "text",
+              sessionID: "session",
+              messageID: "A",
+              id: "A-part",
+              text: invalid,
+            },
+          },
+        });
+        return;
+      }
       if (!retryId) {
         json(response, []);
         return;
       }
       retryReads += 1;
       if (variant === "retry-error" || variant === "retry-quota") return json(response, []);
-      if (variant === "polled-completion") {
+      if (
+        ["polled-completion", "idle-before-text", "idle-before-metadata", "status-idle"].includes(
+          variant,
+        )
+      ) {
         const reply = assistant("B", retryId, "unstructured response");
         return json(response, [
           { ...reply, info: { ...reply.info, time: { created: 1, completed: 2 } } },

@@ -62,6 +62,7 @@ export function createOpenCodeReviewExecutor(
       } catch (error) {
         if (options.review.signal?.aborted)
           throw new ReviewCancelledError("Review cancelled by user.", { cause: error });
+        if (error instanceof ReviewTimeoutError) throw error;
         if (timeout.aborted)
           throw new ReviewTimeoutError("OpenCode review timed out.", { cause: error });
         throw error;

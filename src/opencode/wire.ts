@@ -53,6 +53,7 @@ const AssistantTimeSchema = z
 export const AssistantInfoSchema = z.object({
   role: z.literal("assistant"),
   time: AssistantTimeSchema,
+  finish: z.string().optional().catch(undefined),
   sessionID: z.string(),
   id: z.string(),
   parentID: z.string().optional(),
@@ -73,6 +74,7 @@ export const SessionMessageSchema = z.object({
     .object({
       role: z.string(),
       time: AssistantTimeSchema,
+      finish: z.string().optional().catch(undefined),
       id: BoundaryValueSchema.optional(),
       parentID: BoundaryValueSchema.optional(),
       error: BoundaryValueSchema.optional(),

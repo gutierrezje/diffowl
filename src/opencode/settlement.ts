@@ -57,7 +57,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
   let currentCompleted = false;
-  let idleMessageId: string | undefined;
+  let sessionIdle = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   let lastCheckedLength = 0;
@@ -106,13 +106,7 @@ export function createReviewSettlementCoordinator(options: {
 
   // The idle event and completion metadata can arrive in either order.
   const finishIdleReply = () => {
-    if (
-      !currentCompleted ||
-      !currentMessageId ||
-      idleMessageId !== currentMessageId ||
-      !fullResponse
-    )
-      return false;
+    if (!sessionIdle || !currentCompleted || !fullResponse) return false;
     resolveCurrent();
     return true;
   };
@@ -236,7 +230,7 @@ export function createReviewSettlementCoordinator(options: {
     acceptText,
     setSessionIdle: (idle) => {
       if (settled) return;
-      idleMessageId = idle ? currentMessageId : undefined;
+      sessionIdle = idle;
       finishIdleReply();
     },
     finish: () => {
