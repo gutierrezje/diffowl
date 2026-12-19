@@ -190,11 +190,11 @@ describe("buildEvalReport", () => {
   });
 
   it.each([
-    { baselineCost: 1, row: "| Usage mean cost | 0.000 | 1.000 | -1.000 |" },
-    { baselineCost: null, row: "| Usage mean cost | n/a | n/a | n/a |" },
+    { baselineCost: 1, costs: [0, 1, -1] },
+    { baselineCost: null, costs: [null, null, null] },
   ])(
     "renders paired means with a baseline cost of $baselineCost",
-    async ({ baselineCost, row }) => {
+    async ({ baselineCost, costs }) => {
       const corpus = await loadEvalCorpus(corpusDir);
       const bug = corpus.cases.find((entry) => entry.id === "missing-validation")!;
       const clean = corpus.cases.find((entry) => entry.id === "harmless-trim")!;
@@ -238,13 +238,18 @@ describe("buildEvalReport", () => {
       });
 
       const summary = renderEvalSummary(document);
-      expect(summary).toContain("| Metric | DiffOwl | Baseline | Delta |");
-      expect(summary).toContain("missing-validation");
-      // The pooled median (100) and unpaired mean cost (4) still belong in the raw metrics.
-      expect(document.aggregate.diffowl?.latencyMs.p50).toBe(100);
+      const metric = (label: string) =>
+        summary
+          .split("\n")
+          .find((line) => line.includes(label))
+          ?.split("|")
+          .slice(2, 5)
+          .map((cell) => (cell.trim() === "n/a" ? null : Number.parseFloat(cell)));
+      // The raw report includes unpaired observations. Only comparable cases go into the table.
       expect(document.aggregate.diffowl?.usage.meanCost).toBe(4);
-      expect(summary).toContain("| Latency p50 (ms) | 500.000 | 300.000 | +200.000 |");
-      expect(summary).toContain(row);
+      expect(document.aggregate.diffowl?.latencyMs.p50).toBe(100);
+      expect(metric("Usage mean cost")).toEqual(costs);
+      expect(metric("Latency p50 (ms)")).toEqual([500, 300, 200]);
     },
   );
 

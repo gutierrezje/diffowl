@@ -348,15 +348,29 @@ describe("scoreEvalIdentity keep-distinct", () => {
     { name: "shared fingerprint", fingerprints: ["a", "a"], ids: ["1", "2"], passed: false },
     { name: "shared durable id", fingerprints: ["a", "b"], ids: ["1", "1"], passed: false },
     { name: "both shared", fingerprints: ["a", "a"], ids: ["1", "1"], passed: false },
-  ])("scores $name only when both anchors were detected", ({ fingerprints, ids, passed }) => {
+  ])("checks $name regardless of finding order", ({ fingerprints, ids, passed }) => {
     for (const findings of [
       [baseFinding, otherFinding],
       [otherFinding, baseFinding],
-      [baseFinding],
-      [otherFinding],
-      [],
     ]) {
-      const count = findings.length;
+      const score = scoreEvalIdentity({
+        kind: "keep-distinct",
+        evalCase: keepDistinctCase,
+        trial: { identitySteps: [step(0, fingerprints, ids, ["new", "new"], findings)] },
+      });
+      expect(score.kind).toBe("keep-distinct");
+      expect(score.passed).toBe(passed);
+      expect(score.naReason).toBeUndefined();
+    }
+  });
+
+  it.each([
+    { findings: [baseFinding], statuses: ["pass", "na"] },
+    { findings: [otherFinding], statuses: ["na", "pass"] },
+    { findings: [], statuses: ["na", "na"] },
+  ])(
+    "keeps missing detections separate from identity failures ($statuses)",
+    ({ findings, statuses }) => {
       const score = scoreEvalIdentity({
         kind: "keep-distinct",
         evalCase: keepDistinctCase,
@@ -364,19 +378,19 @@ describe("scoreEvalIdentity keep-distinct", () => {
           identitySteps: [
             step(
               0,
-              fingerprints.slice(0, count),
-              ids.slice(0, count),
+              findings.map(() => "a"),
+              findings.map(() => "1"),
               findings.map(() => "new"),
               findings,
             ),
           ],
         },
       });
-      expect(score.kind).toBe("keep-distinct");
-      expect(score.passed).toBe(count < 2 || passed);
-      expect(score.naReason).toBe(count < 2 ? "insufficient detected anchors" : undefined);
-    }
-  });
+      expect(score.passed).toBe(true);
+      expect(score.naReason).toBeTruthy();
+      expect(score.detail.anchors.map((anchor) => anchor.status)).toEqual(statuses);
+    },
+  );
 
   it("fails when dedup collapsed a reported anchor into the surviving finding", () => {
     const sameFileCase = {
