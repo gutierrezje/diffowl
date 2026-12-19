@@ -53,12 +53,7 @@ describe("OpenCode review deadline", () => {
         server: { port: fixture.port, auto_start: false },
         timeout: 30,
       });
-      const executor = createOpenCodeReviewExecutor(assignment, {
-        ensureServer: async () => `http://127.0.0.1:${fixture.port}`,
-        isServerRunning: async () => true,
-        runReview,
-        releaseDirectory: async () => {},
-      });
+      const executor = createOpenCodeReviewExecutor(assignment);
       const execution = executor.execute({
         review: {
           target: { kind: "staged" },
@@ -235,7 +230,9 @@ async function startServer(options: {
     eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === "/global/event") {
+    if (path === "/global/health") {
+      json(response, { healthy: true, version: "1.19.6" });
+    } else if (path === "/global/event") {
       eventStream = response;
       response.on("close", resolveEventClosed);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -270,6 +267,7 @@ async function startServer(options: {
 
 type TestResponse =
   | boolean
+  | { healthy: boolean; version: string }
   | { id: string }
   | Array<{
       info: { role: "assistant"; id: string };

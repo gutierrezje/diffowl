@@ -63,8 +63,7 @@ import { canSelectModelInteractively, selectModel } from "./opencode/model-selec
 import {
   ensureServer,
   getInstalledOpencodeVersion,
-  getServerHealth,
-  serverAccessMessage,
+  getRunningServer,
   readManagedServerPid,
   stopServer,
 } from "./opencode/server.js";
@@ -1555,8 +1554,8 @@ serverCmd
     const config = await loadConfigOrExit();
     const spinner = ora("Starting OpenCode server...").start();
     try {
-      const url = await ensureServer(config.server.port);
-      spinner.succeed(`Server running at ${url}`);
+      await ensureServer(config.server.port);
+      spinner.succeed(`Server running at http://127.0.0.1:${config.server.port}`);
     } catch (err) {
       spinner.fail(err instanceof Error ? err.message : String(err));
       process.exit(1);
@@ -1580,12 +1579,14 @@ serverCmd
   .description("Check if the OpenCode server is running")
   .action(async () => {
     const config = await loadConfigOrExit();
-    const health = await getServerHealth(config.server.port);
-    if (health?.authenticationRequired) {
-      console.log(chalk.yellow(`✗ ${serverAccessMessage(config.server.port)}`));
+    let health;
+    try {
+      health = await getRunningServer(config.server.port);
+    } catch (error) {
+      console.log(chalk.yellow(`✗ ${error instanceof Error ? error.message : String(error)}`));
       return;
     }
-    if (!health?.healthy) {
+    if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
       return;
     }

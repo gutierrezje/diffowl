@@ -9,11 +9,17 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 
+if (process.platform === "win32") {
+  throw new Error(
+    "Run this cancellation check on macOS or Linux. It requires POSIX SIGINT delivery.",
+  );
+}
+
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const scratch = await mkdtemp(join(tmpdir(), "diffowl-opencode-"));
 const cwd = join(scratch, "repo");
 const requests = [];
-let interrupt;
+let receivePendingRequest;
 const provider = createServer(async (request, response) => {
   let text = "";
   for await (const chunk of request) text += chunk;
@@ -23,7 +29,12 @@ const provider = createServer(async (request, response) => {
     tools: (tools ?? []).map((tool) => tool.function.name).sort(),
     hasDiff: text.includes("price.ts"),
   });
-  if (interrupt) return interrupt();
+  if (receivePendingRequest) {
+    const receive = receivePendingRequest;
+    receivePendingRequest = undefined;
+    receive(response);
+    return;
+  }
   // Force one repair on the second review.
   const content =
     requests.length === 2
@@ -50,6 +61,16 @@ async function listen(server) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return server.address().port;
+}
+
+function within(promise, milliseconds, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), milliseconds);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 try {
@@ -156,9 +177,33 @@ try {
       assert.equal(result.effective_model, "fixture/gpt-6-luna");
       console.log("Completed", depth, result.session_id);
     }
+    const nextRequest = new Promise((resolve) => (receivePendingRequest = resolve));
     const pending = review("default");
-    interrupt = () => pending.kill("SIGINT");
-    await assert.rejects(pending, { exitCode: 130 });
+    try {
+      const response = await within(
+        Promise.race([
+          nextRequest,
+          pending.then(() => {
+            throw new Error("Review completed before the provider request");
+          }),
+        ]),
+        30_000,
+        "Review did not reach the provider",
+      );
+      assert.equal(response.destroyed, false, "Provider response closed before interruption");
+      const closed = once(response, "close");
+      assert.equal(pending.kill("SIGINT"), true);
+      await Promise.all([
+        within(closed, 10_000, "Interrupted provider response did not close"),
+        within(assert.rejects(pending, { exitCode: 130 }), 15_000, "Review did not exit"),
+      ]);
+      assert.equal(response.writableEnded, false, "Provider response ended normally");
+      assert.ok((await run("server", "status")).stdout.includes("Server version: " + version));
+    } finally {
+      receivePendingRequest = undefined;
+      if (pending.exitCode === null && pending.signalCode === null) pending.kill("SIGTERM");
+      await pending.catch(() => {});
+    }
     assert.deepEqual(
       requests.map((r) => r.tools),
       [["glob", "grep", "read"], [], [], ["glob", "grep", "read"]],

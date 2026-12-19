@@ -1,8 +1,9 @@
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureServer,
   getServerHealth,
-  isServerRunning,
+  getRunningServer,
   stopServer,
   type ServerDependencies,
 } from "./server.js";
@@ -96,7 +97,7 @@ describe("getServerHealth", () => {
     "does not replace a listener reporting unsupported version %s",
     async (version) => {
       mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ healthy: true, version }) });
-      await expect(isServerRunning(4096, dependencies)).rejects.toThrow(
+      await expect(getRunningServer(4096, dependencies)).rejects.toThrow(
         "Could not verify or authenticate",
       );
       await expect(ensureServer(4096, dependencies)).rejects.toThrow(
@@ -139,7 +140,7 @@ describe("getServerHealth", () => {
     const result = ensureServer(4096, dependencies, controller.signal);
     controller.abort(reason);
     await expect(result).rejects.toBe(reason);
-    await expect(isServerRunning(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    await expect(getRunningServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
     expect(mocks.kill).not.toHaveBeenCalled();
     expect(mocks.execa).not.toHaveBeenCalled();
   });
@@ -186,7 +187,7 @@ describe("getServerHealth", () => {
       authenticationRequired: true,
     });
     await expect(createV2Client(4096, legacy)).rejects.toThrow("Could not verify");
-    await expect(isServerRunning(4096, dependencies)).rejects.toThrow("OPENCODE_PASSWORD");
+    await expect(getRunningServer(4096, dependencies)).rejects.toThrow("OPENCODE_PASSWORD");
     expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
   });
 
@@ -421,7 +422,7 @@ describe("ensureServer", () => {
 
     const result = ensureServer(4096, dependencies);
     await vi.runAllTimersAsync();
-    await expect(result).resolves.toBe("http://127.0.0.1:4096");
+    await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
     vi.unstubAllEnvs();
 
     expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
@@ -581,7 +582,7 @@ describe("ensureServer", () => {
 
     const result = ensureServer(4096, dependencies);
     await vi.runAllTimersAsync();
-    await expect(result).resolves.toBe("http://127.0.0.1:4096");
+    await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
     expect(mocks.execa).toHaveBeenCalledWith(
       installed,
       ["serve", "--port", "4096"],
@@ -604,7 +605,7 @@ describe("ensureServer", () => {
       });
       vi.stubGlobal("fetch", mocks.fetch);
 
-      await expect(ensureServer(4096, dependencies)).resolves.toBe("http://127.0.0.1:4096");
+      await expect(ensureServer(4096, dependencies)).resolves.toEqual({ healthy: true, version });
       expect(mocks.execa).toHaveBeenCalledWith(installed, ["--version"], { timeout: 5000 });
       expect(mocks.execa).not.toHaveBeenCalledWith(
         installed,
@@ -704,7 +705,7 @@ describe("ensureServer", () => {
 
     const result = ensureServer(4096, dependencies);
     await vi.runAllTimersAsync();
-    await expect(result).resolves.toBe("http://127.0.0.1:4096");
+    await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
 
     expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
     expect(mocks.execa).toHaveBeenCalledWith(
@@ -1063,5 +1064,179 @@ describe("process inspection cancellation", () => {
     expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
     expect(mocks.unlink).not.toHaveBeenCalled();
     expect(mocks.execa).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OpenCode executable lifecycle", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+  beforeEach(() => {
+    mocks.execa.mockReset();
+    mocks.fetch.mockReset();
+    mocks.writeFile.mockReset();
+    mocks.readFile.mockReset();
+    mocks.unlink.mockReset();
+    mocks.existsSync.mockReset();
+    mocks.ensureDiffOwlDir.mockReset();
+    mocks.getDiffOwlDir.mockReset();
+    mocks.kill.mockReset();
+    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+    mocks.writeFile.mockResolvedValue(undefined);
+    mocks.readFile.mockResolvedValue("");
+  });
+
+  afterEach(() => {
+    if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "reports a deleted Linux image without sending credentials or stopping the listener",
+    async () => {
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+      mocks.fetch.mockImplementation(async (url) =>
+        url.endsWith("/global/health")
+          ? { ok: true, json: async () => null }
+          : {
+              ok: false,
+              status: 401,
+              json: async () => ({ _tag: "UnauthorizedError", message: "Authentication required" }),
+            },
+      );
+      mocks.execa.mockImplementation(async (command) => {
+        if (command === "lsof")
+          return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
+        if (command === "readlink") return { stdout: "/usr/local/bin/opencode (deleted)" };
+        if (command === "which") return { stdout: "/usr/local/bin/opencode" };
+        return { stdout: "" };
+      });
+
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+        /deleted executable.*stop.*restart/i,
+      );
+      expect(mocks.fetch.mock.calls.every(([, init]) => init?.headers === undefined)).toBe(true);
+      expect(mocks.kill).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "global",
+      "C:\\node\\opencode.cmd",
+      "C:\\node\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+    [
+      "local",
+      "C:\\project\\node_modules\\.bin\\opencode.cmd",
+      "C:\\project\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+  ])(
+    "launches and verifies the native executable for a Windows %s npm shim",
+    async (_kind, shim, executable) => {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      vi.stubEnv("OPENCODE_PASSWORD", "test-only-password");
+      vi.useFakeTimers();
+      let started = false;
+      const child = fakeServeChild(12345);
+      const windowsDependencies = {
+        ...dependencies,
+        windowsOpenCode: () => shim,
+        existsSync: (path: string) => path === executable,
+      };
+      mocks.fetch.mockImplementation(async (url) => {
+        if (!started) throw new Error("not listening");
+        return {
+          ok: true,
+          json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 12345 } : null),
+        };
+      });
+      mocks.execa.mockImplementation((command, args) => {
+        if (command === shim && args?.[0] === "--version")
+          return Promise.resolve({ stdout: "2.5.1" });
+        if (args?.[0] === "serve") {
+          started = true;
+          return child;
+        }
+        if (command === "powershell") return Promise.resolve({ stdout: `12345\r\n${executable}` });
+        return Promise.resolve({ stdout: "" });
+      });
+
+      const result = expect(ensureServer(4096, windowsDependencies)).resolves.toEqual({
+        healthy: true,
+        version: "2.5.1",
+        verifiedV2: {
+          port: 4096,
+          pid: 12345,
+          authenticated: false,
+          transport: expect.any(Function),
+        },
+      });
+      await vi.runAllTimersAsync();
+      await result;
+      expect(mocks.execa).toHaveBeenCalledWith(
+        executable,
+        ["serve", "--port", "4096"],
+        expect.objectContaining({ detached: true }),
+      );
+      expect(mocks.execa).not.toHaveBeenCalledWith(
+        shim,
+        ["serve", "--port", "4096"],
+        expect.anything(),
+      );
+      expect(mocks.writeFile).toHaveBeenCalledWith(
+        join("/tmp/diffowl", "server.pid"),
+        "12345",
+        "utf-8",
+      );
+    },
+  );
+
+  it("keeps the Windows shim for OpenCode 1", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    vi.useFakeTimers();
+    const shim = "C:\\node\\opencode.cmd";
+    const child = fakeServeChild(12345);
+    let started = false;
+    mocks.fetch.mockImplementation(async () => {
+      if (!started) throw new Error("not listening");
+      return { ok: true, json: async () => ({ healthy: true, version: "1.17.7" }) };
+    });
+    mocks.execa.mockImplementation((command, args) => {
+      if (command === shim && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
+      if (command === shim && args?.[0] === "serve") {
+        started = true;
+        return child;
+      }
+      return Promise.resolve({ stdout: "" });
+    });
+    const result = expect(
+      ensureServer(4096, { ...dependencies, windowsOpenCode: () => shim }),
+    ).resolves.toEqual({ healthy: true, version: "1.17.7" });
+    await vi.runAllTimersAsync();
+    await result;
+    expect(mocks.execa).toHaveBeenCalledWith(
+      shim,
+      ["serve", "--port", "4096"],
+      expect.objectContaining({ detached: true }),
+    );
+  });
+
+  it("refuses to launch an OpenCode 2 shim when its native executable is missing", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const shim = "C:\\node\\opencode.cmd";
+    mocks.fetch.mockRejectedValue(new Error("not listening"));
+    mocks.execa.mockImplementation(async (command, args) => ({
+      stdout: command === shim && args?.[0] === "--version" ? "2.5.1" : "",
+    }));
+    await expect(
+      ensureServer(4096, { ...dependencies, windowsOpenCode: () => shim }),
+    ).rejects.toThrow("Could not locate the OpenCode 2 executable");
+    expect(mocks.execa.mock.calls.some(([, args]) => args?.[0] === "serve")).toBe(false);
+    expect(mocks.writeFile).not.toHaveBeenCalled();
   });
 });

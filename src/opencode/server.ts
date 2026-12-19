@@ -1,12 +1,12 @@
 import { execa } from "execa";
 import { existsSync } from "node:fs";
 import { readFile, realpath, writeFile, unlink } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 import { BoundaryValueSchema, type BoundaryValue } from "./wire.js";
-import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
+import { windowsOpenCode, windowsOpenCodeExecutable, windowsSystemTool } from "./windows-tools.js";
 import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
 const HEALTH_TIMEOUT_MS = 2000;
@@ -88,8 +88,12 @@ const v2Info = z.object({ version: z.string().regex(/^2\./), pid: z.number().int
 const v2Challenge = z.object({ _tag: z.literal("UnauthorizedError"), message: z.string() });
 const denied = { healthy: false, authenticationRequired: true };
 
-export function serverAccessMessage(port: number): string {
-  return `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`;
+class DeletedListenerImageError extends Error {
+  constructor(port: number) {
+    super(
+      `The listener on port ${port} has a deleted executable. If it is an OpenCode server, stop it and restart it with the installed version. Otherwise choose a different DiffOwl port.`,
+    );
+  }
 }
 
 /** The legacy health route can identify v1, but cannot authorize a v2 connection. */
@@ -160,8 +164,9 @@ export async function getServerHealth(
       version: info.data.version,
       verifiedV2: { port, pid, authenticated: challenge, transport },
     };
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof DeletedListenerImageError) throw error;
     return preserveListener ? denied : null;
   }
 }
@@ -220,6 +225,11 @@ async function v2ProcessId(
           .find((field) => field.startsWith("n"))
           ?.slice(1)
       : await run("readlink", [`/proc/${pid}/exe`]);
+  // Linux appends this suffix when the running executable was replaced. Its
+  // image can no longer be verified, so never send credentials or stop it here.
+  if (process.platform === "linux" && image?.endsWith(" (deleted)")) {
+    throw new DeletedListenerImageError(port);
+  }
   return image && (await matchesOpenCodeImage(image, dependencies, signal)) ? pid : null;
 }
 
@@ -230,21 +240,21 @@ async function matchesOpenCodeImage(
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (!isAbsolute(image)) return false;
   const windows = process.platform === "win32";
+  const paths = windows ? win32 : posix;
+  if (!paths.isAbsolute(image)) return false;
   const command = windows
     ? dependencies.windowsOpenCode()
     : (await inspectCommand("which", ["opencode"], dependencies, signal)).split("\n")[0]?.trim();
-  if (!command || !isAbsolute(command)) return false;
-  const executable =
-    windows && basename(command).toLowerCase() !== "opencode.exe"
-      ? join(dirname(command), "node_modules", "@opencode", "cli", "bin", "opencode.exe")
-      : command;
+  if (!command || !paths.isAbsolute(command)) return false;
+  const executable = windows
+    ? windowsOpenCodeExecutable(command, dependencies.existsSync)
+    : command;
   const [expected, actual] = await Promise.all([
     dependencies.realpath(executable),
     dependencies.realpath(image),
   ]);
-  return relative(expected, actual) === "";
+  return paths.relative(expected, actual) === "";
 }
 
 /**
@@ -291,36 +301,33 @@ async function inspectCommand(
   }
 }
 
-/**
- * Check if an OpenCode server is running on the given port
- */
-export async function isServerRunning(
+/** Keep the verified transport with the listener that passed the health check. */
+export async function getRunningServer(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<ServerHealth | null> {
   const health = await getServerHealth(port, dependencies, signal);
-  if (health?.authenticationRequired) throw new Error(serverAccessMessage(port));
-  return health?.healthy === true;
+  signal?.throwIfAborted();
+  if (health?.authenticationRequired) {
+    throw new Error(
+      `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`,
+    );
+  }
+  return health?.healthy ? health : null;
 }
 
 /**
  * Ensure an OpenCode server is running. Connects to existing or spawns new.
  * Restarts a stale listener when its reported version differs from the CLI.
- * Returns the base URL.
  */
 export async function ensureServer(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
-): Promise<string> {
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  signal?.throwIfAborted();
-  const health = await getServerHealth(port, dependencies, signal);
-  signal?.throwIfAborted();
-  if (health?.authenticationRequired) throw new Error(serverAccessMessage(port));
-  if (health?.healthy) {
+): Promise<ServerHealth> {
+  const health = await getRunningServer(port, dependencies, signal);
+  if (health) {
     const cliVersion = await getInstalledOpencodeVersion(dependencies, signal);
     signal?.throwIfAborted();
     if (cliVersion && !/^[12]\./.test(cliVersion)) {
@@ -331,7 +338,7 @@ export async function ensureServer(
         throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
       }
     } else {
-      return baseUrl;
+      return health;
     }
   }
 
@@ -349,15 +356,11 @@ export async function ensureServer(
   const spawned = await spawnServer(port, dependencies, signal);
 
   try {
-    for (let i = 0; i < MAX_RETRIES; i++) {
-      await sleep(STARTUP_WAIT_MS / MAX_RETRIES, signal);
-      if (await isServerRunning(port, dependencies, signal)) return baseUrl;
-      signal?.throwIfAborted();
+    for (let i = 0; i <= MAX_RETRIES; i++) {
+      await sleep(i === MAX_RETRIES ? STARTUP_WAIT_MS : STARTUP_WAIT_MS / MAX_RETRIES, signal);
+      const running = await getRunningServer(port, dependencies, signal);
+      if (running) return running;
     }
-
-    await sleep(STARTUP_WAIT_MS, signal);
-    if (await isServerRunning(port, dependencies, signal)) return baseUrl;
-    signal?.throwIfAborted();
 
     throw new Error(
       `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
@@ -386,12 +389,16 @@ async function spawnServer(
     throw new Error(`Unsupported OpenCode version ${version}. Use OpenCode 1 or 2.`);
   }
   const v2 = version.startsWith("2.");
+  const executable =
+    v2 && process.platform === "win32"
+      ? windowsOpenCodeExecutable(command, dependencies.existsSync)
+      : command;
   signal?.throwIfAborted();
   const environment = v2 ? await createV2ServerEnvironment(port) : {};
   let subprocess: ServerCommandResult | undefined;
   try {
     signal?.throwIfAborted();
-    subprocess = dependencies.execa(command, ["serve", "--port", String(port)], {
+    subprocess = dependencies.execa(executable, ["serve", "--port", String(port)], {
       detached: true,
       stdio: "ignore",
       cleanup: false,

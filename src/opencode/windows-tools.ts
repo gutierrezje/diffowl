@@ -19,6 +19,26 @@ export function windowsOpenCode(
   throw new Error("opencode not found on PATH.");
 }
 
+// npm's Windows shims launch a command interpreter. For OpenCode 2, launch the
+// native binary so the managed PID is also the listener PID.
+export function windowsOpenCodeExecutable(
+  command: string,
+  exists: (file: string) => boolean = existsSync,
+): string {
+  if (win32.basename(command).toLowerCase() === "opencode.exe") return command;
+
+  const directory = win32.dirname(command);
+  // A local npm shim lives in node_modules/.bin; a global one lives in the prefix.
+  const modules =
+    win32.basename(directory).toLowerCase() === ".bin"
+      ? win32.dirname(directory)
+      : win32.join(directory, "node_modules");
+  const executable = win32.join(modules, "@opencode", "cli", "bin", "opencode.exe");
+  if (exists(executable)) return executable;
+
+  throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
+}
+
 export function windowsSystemTool(command: string): string {
   if (win32.isAbsolute(command)) return command;
   const root = process.env["SystemRoot"];

@@ -317,8 +317,8 @@ export function inspectV2Attempt(messages: readonly SessionMessageInfo[], prompt
   const final = assistants.at(-1);
   if (!final || final.error)
     throw new Error("OpenCode 2 completed without a successful assistant response.");
+  // An empty successful response is still a candidate for schema repair.
   const text = final.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
-  if (!text) throw new Error("OpenCode 2 completed without an assistant response.");
   const usage = assistants.flatMap((message) =>
     message.tokens ? [{ tokens: message.tokens, cost: message.cost ?? null }] : [],
   );

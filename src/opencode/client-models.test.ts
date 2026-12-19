@@ -9,9 +9,7 @@ type ProviderResponse = z.input<typeof ProviderResponseSchema>;
 
 function useServerState(running: boolean): void {
   const health = { healthy: true, version: "1.19.6" };
-  vi.spyOn(server, "getServerHealth")
-    .mockResolvedValueOnce(running ? health : null)
-    .mockResolvedValue(health);
+  vi.spyOn(server, "getRunningServer").mockResolvedValue(running ? health : null);
 }
 
 function useProviderResponse(response: ProviderResponse): void {
@@ -66,7 +64,7 @@ describe("getAvailableModels", () => {
 
   it("starts OpenCode by default before listing models", async () => {
     useServerState(false);
-    vi.spyOn(server, "ensureServer").mockResolvedValue("http://127.0.0.1:4096");
+    vi.spyOn(server, "ensureServer").mockResolvedValue({ healthy: true, version: "1.19.6" });
     useProviderResponse({
       connected: ["provider"],
       all: [

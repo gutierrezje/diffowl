@@ -1,6 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
+import { resolveReviewDocument, SchemaValidationError } from "../review/document.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
 import { inspectV2Attempt, stopV2Session } from "./v2-review.js";
 import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
@@ -18,59 +19,49 @@ const messages: SessionMessageInfo[] = [
   },
 ];
 
+const idle: SessionMessageInfo = {
+  type: "idle",
+  id: "idle",
+  time: { created: 4 },
+  outcome: "succeeded",
+};
+
+const emptyFinalMessages: SessionMessageInfo[] = [
+  ...messages,
+  {
+    type: "assistant",
+    id: "empty",
+    agent: "diffowl-review",
+    model: { providerID: "provider", id: "model" },
+    content: [],
+    time: { created: 3 },
+  },
+  idle,
+];
+
+function candidate(messages: readonly SessionMessageInfo[]) {
+  const attempt = inspectV2Attempt(messages, "prompt");
+  if (attempt.kind !== "completed") throw new Error(`Unexpected ${attempt.kind} attempt`);
+  return attempt.text;
+}
+
 describe("OpenCode 2 review evidence", () => {
   it("waits for the prompt's stored idle outcome even when the text is complete", () => {
     expect(inspectV2Attempt(messages, "prompt")).toEqual({ kind: "pending" });
-    expect(
-      inspectV2Attempt(
-        [
-          ...messages,
-          {
-            type: "idle",
-            id: "idle",
-            time: { created: 3 },
-            outcome: "succeeded",
-          },
-        ],
-        "other",
-      ),
-    ).toEqual({ kind: "pending" });
+    expect(inspectV2Attempt([...messages, idle], "other")).toEqual({ kind: "pending" });
   });
 
   it("rejects failed and interrupted outcomes even with valid text", () => {
     for (const outcome of ["failed", "interrupted"] as const) {
-      expect(
-        inspectV2Attempt(
-          [
-            ...messages,
-            {
-              type: "idle",
-              id: "idle",
-              time: { created: 3 },
-              outcome,
-            },
-          ],
-          "prompt",
-        ),
-      ).toEqual({ kind: "failed", outcome });
+      expect(inspectV2Attempt([...messages, { ...idle, outcome }], "prompt")).toEqual({
+        kind: "failed",
+        outcome,
+      });
     }
   });
 
   it("returns only the completed prompt's assistant output and observed model", () => {
-    expect(
-      inspectV2Attempt(
-        [
-          ...messages,
-          {
-            type: "idle",
-            id: "idle",
-            time: { created: 3 },
-            outcome: "succeeded",
-          },
-        ],
-        "prompt",
-      ),
-    ).toEqual({
+    expect(inspectV2Attempt([...messages, idle], "prompt")).toEqual({
       kind: "completed",
       text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}',
       model: { providerID: "provider", id: "model" },
@@ -80,24 +71,53 @@ describe("OpenCode 2 review evidence", () => {
     });
   });
 
-  it("does not reuse earlier text when the final assistant message has no text", () => {
-    expect(() =>
-      inspectV2Attempt(
-        [
-          ...messages,
-          {
-            type: "assistant",
-            id: "tool",
-            agent: "diffowl-review",
-            model: { providerID: "provider", id: "model" },
-            content: [],
-            time: { created: 3 },
-          },
-          { type: "idle", id: "idle", time: { created: 4 }, outcome: "succeeded" },
-        ],
-        "prompt",
-      ),
-    ).toThrow("without an assistant response");
+  it("repairs an empty final assistant message without reusing earlier text", async () => {
+    let calls = 0;
+    const sendRetry = vi.fn(async (_message: string) => {});
+    const result = await resolveReviewDocument({
+      waitForCandidate: async () =>
+        candidate(calls++ === 0 ? emptyFinalMessages : [...messages, idle]),
+      sendRetry,
+    });
+
+    expect(result).toEqual({ report: { summary: "ok", findings: [] }, attempt: 2 });
+    expect(sendRetry).toHaveBeenCalledOnce();
+    expect(sendRetry.mock.calls[0]?.[0]).toContain("missing FINAL_REVIEW_JSON marker");
+  });
+
+  it("fails after the repair budget when every final assistant message is empty", async () => {
+    const sendRetry = vi.fn(async (_message: string) => {});
+    const waitForCandidate = vi.fn(async () => candidate(emptyFinalMessages));
+    const result = resolveReviewDocument({ waitForCandidate, sendRetry });
+    await expect(result).rejects.toBeInstanceOf(SchemaValidationError);
+    await expect(result).rejects.toMatchObject({
+      name: "SchemaValidationError",
+      attempts: 3,
+      issues: [{ locator: "marker", message: "missing FINAL_REVIEW_JSON marker" }],
+    });
+    expect(waitForCandidate).toHaveBeenCalledTimes(3);
+    expect(sendRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a final assistant error even if it contains valid text", () => {
+    const failed: SessionMessageInfo = {
+      type: "assistant",
+      id: "error",
+      agent: "diffowl-review",
+      model: { providerID: "provider", id: "model" },
+      content: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
+      time: { created: 3 },
+      error: { type: "provider", message: "failed" },
+    };
+    expect(() => inspectV2Attempt([...messages, failed, idle], "prompt")).toThrow(
+      "without a successful assistant response",
+    );
+  });
+
+  it("rejects a successful idle without an assistant message", () => {
+    expect(() => inspectV2Attempt([messages[0]!, idle], "prompt")).toThrow(
+      "without a successful assistant response",
+    );
   });
 });
 
