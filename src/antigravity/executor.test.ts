@@ -1,0 +1,300 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execa } from "execa";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiffOwlConfigSchema } from "../config.js";
+import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import type { ReviewOptions } from "../review/types.js";
+import { createAntigravityReviewExecutor } from "./executor.js";
+import { getInstalledAntigravityVersion } from "./runtime.js";
+
+const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  vi.unstubAllEnvs();
+});
+
+it("refuses Windows before accessing the repository or starting the CLI", async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const executor = createAntigravityReviewExecutor({ model: "gemini-4-neon-high" });
+    await expect(
+      executor.execute({
+        review: {
+          target: { kind: "staged" },
+          directory: "/missing/repository",
+          config: DiffOwlConfigSchema.parse({}),
+          depth: "shallow",
+        },
+      }),
+    ).rejects.toThrow("Windows");
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+});
+
+describe.skipIf(process.platform === "win32")("Antigravity review executor", () => {
+  it("reports the configured executable version", async () => {
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
+    expect(await getInstalledAntigravityVersion()).toBe(process.versions.node);
+  });
+
+  it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
+    const setup = await repository();
+    const evidence = join(setup.root, "request.json");
+    const result = await run(
+      setup,
+      "success",
+      {
+        MOCK_AGY_EVIDENCE: evidence,
+        GEMINI_API_KEY: "synthetic-not-a-key",
+        GOOGLE_API_KEY: "synthetic-not-a-key",
+        AGY_ENDPOINT: "https://example.invalid",
+      },
+      { model: "gemini-neon-high", reasoningVariant: "high" },
+    );
+    expect(result).toMatchObject({
+      review: {
+        report: { summary: "Synthetic review", findings: [] },
+        sessionId: "agy-fixture-conversation",
+      },
+    });
+    expect(result.effectiveModel).toBeUndefined();
+    expect(result.review.usage).toBeUndefined();
+    const request = JSON.parse(await readFile(evidence, "utf8"));
+    expect(request.args).toEqual(
+      expect.arrayContaining([
+        "--model",
+        "gemini-4-neon-high",
+        "--effort",
+        "high",
+        "--json-schema",
+        "--disable-slash-commands",
+      ]),
+    );
+    const settings = JSON.parse(request.args[request.args.indexOf("--settings") + 1]);
+    expect(settings.toolPermission).toBe("strict");
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining(["read_file(*)", "write_file(*)", "command(*)", "mcp(*)"]),
+    );
+    expect(request.prompt.event).toBe("user");
+    expect(request.prompt.message.content).toContain("Synthetic local context");
+    expect(request.cwd).not.toBe(setup.directory);
+    expect(request.args.join(" ")).not.toContain("Synthetic local context");
+    expect(request.leakedEnvironment).toEqual([]);
+    await expect(stat(request.cwd)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses default depth before accessing a repository or starting the CLI", async () => {
+    const setup = await repository();
+    await expect(
+      run(setup, "success", {}, { depth: "default", directory: "/missing/repository" }),
+    ).rejects.toThrow("--depth shallow");
+  });
+
+  it("refuses global hooks, plugins, or MCP configuration without reading or changing it", async () => {
+    const setup = await repository();
+    const config = join(setup.home, ".gemini", "config");
+    await mkdir(config, { recursive: true });
+    const hooks = join(config, "hooks.json");
+    await writeFile(hooks, "synthetic configuration\n");
+    await expect(run(setup, "success")).rejects.toThrow("global customization");
+    expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+  });
+
+  it("refuses customizations loaded from global discovery manifests", async () => {
+    const setup = await repository();
+    const config = join(setup.home, ".gemini", "config");
+    await mkdir(config, { recursive: true });
+    await writeFile(join(config, "plugins.json"), "synthetic manifest\n");
+    await expect(run(setup, "success")).rejects.toThrow("global customization");
+  });
+
+  it("refuses a temporary workspace inside the repository or under inherited instructions", async () => {
+    const setup = await repository();
+    setTemporaryRoot(setup.directory);
+    await expect(run(setup, "success")).rejects.toThrow("outside the reviewed repository");
+    setTemporaryRoot(setup.root);
+    await writeFile(join(setup.root, "AGENTS.md"), "synthetic instructions\n");
+    await expect(run(setup, "success")).rejects.toThrow("inherited customizations");
+  });
+
+  it.each([
+    ["signed-out", "signed out"],
+    ["catalog-failed", "model discovery failed"],
+    ["catalog-malformed", "unrecognized model catalog"],
+    ["wrong-model", "different model or workspace"],
+    ["wrong-workspace", "ENOENT"],
+    ["unsafe-permissions", "unrecognized stream event"],
+    ["tool", "disallowed activity"],
+    ["bad-json", "unrecognized stream event"],
+    ["error-before-init", "did not complete"],
+    ["failed-result", "did not complete"],
+    ["missing-result", "did not complete"],
+    ["nonzero", "did not complete"],
+    ["after-result", "after its final result"],
+    ["wrong-conversation", "conversation identity changed"],
+    ["invalid", "after 3 attempts"],
+  ])("fails closed for %s", async (mode, message) => {
+    const setup = await repository();
+    await expect(run(setup, mode)).rejects.toThrow(message);
+  });
+
+  it("repairs invalid native documents with the original context", async () => {
+    const setup = await repository();
+    const evidence = join(setup.root, "request.json");
+    const result = await run(setup, "retry", { MOCK_AGY_EVIDENCE: evidence });
+    expect(result.review.report.summary).toBe("Repaired review");
+    const request = JSON.parse(await readFile(evidence, "utf8"));
+    expect(request.prompt.message.content).toContain("Synthetic local context");
+    expect(request.prompt.message.content).toContain("Previous review document:");
+  });
+
+  it("detects a changed repository even when the process reports success", async () => {
+    const setup = await repository();
+    await expect(
+      run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
+    ).rejects.toThrow("Repository changed during Antigravity review");
+  });
+
+  it.each(["cancel", "timeout"] as const)(
+    "reports the changed path as the primary error after %s",
+    async (termination) => {
+      const setup = await repository();
+      const path = join(setup.directory, "sample.ts");
+      const controller = new AbortController();
+      const pending = run(
+        setup,
+        "mutation-hang",
+        { MOCK_AGY_EVIDENCE: path },
+        {
+          signal: controller.signal,
+          timeout: termination === "timeout" ? 3 : 5,
+        },
+      );
+      const outcome = pending.catch((error: Error) => error);
+      try {
+        await vi.waitFor(async () => expect(await readFile(path, "utf8")).toBe("changed\n"), {
+          timeout: 2_500,
+          interval: 20,
+        });
+        if (termination === "cancel") controller.abort();
+        const error = await outcome;
+        expect(error).toBeInstanceOf(Error);
+        expect(error).toMatchObject({
+          message: "Repository changed during Antigravity review: sample.ts.",
+          cause: expect.any(termination === "cancel" ? ReviewCancelledError : ReviewTimeoutError),
+        });
+      } finally {
+        controller.abort();
+        await outcome;
+      }
+    },
+  );
+
+  it("honors cancellation before starting and while the CLI is active", async () => {
+    const setup = await repository();
+    await expect(run(setup, "success", {}, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
+    const controller = new AbortController();
+    const evidence = join(setup.root, "request.json");
+    const pending = run(
+      setup,
+      "hang",
+      { MOCK_AGY_EVIDENCE: evidence },
+      { signal: controller.signal },
+    );
+    try {
+      const request = await vi.waitFor(async () => JSON.parse(await readFile(evidence, "utf8")), {
+        timeout: 3_000,
+        interval: 20,
+      });
+      controller.abort();
+      await expect(pending).rejects.toBeInstanceOf(ReviewCancelledError);
+      expect(() => process.kill(request.pid, 0)).toThrow();
+    } finally {
+      controller.abort();
+      await pending.catch(() => undefined);
+    }
+  });
+
+  it("bounds all setup and review attempts with one timeout", async () => {
+    const setup = await repository();
+    await expect(run(setup, "hang", {}, { timeout: 1 })).rejects.toBeInstanceOf(ReviewTimeoutError);
+  });
+
+  it.skipIf(process.platform === "win32")("stops a descendant left behind by the CLI", async () => {
+    const setup = await repository();
+    const evidence = join(setup.root, "pid");
+    try {
+      await expect(run(setup, "descendant", { MOCK_AGY_EVIDENCE: evidence })).rejects.toThrow(
+        "descendants",
+      );
+    } finally {
+      const pid = Number(await readFile(evidence, "utf8").catch(() => "0"));
+      if (pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already stopped */
+        }
+      }
+    }
+  });
+});
+
+async function repository() {
+  const root = await mkdtemp(join(tmpdir(), "diffowl-agy-test-"));
+  roots.push(root);
+  const directory = join(root, "repo");
+  const home = join(root, "home");
+  await mkdir(directory);
+  await mkdir(home);
+  await execa("git", ["init", "-q"], { cwd: directory });
+  await writeFile(join(directory, "sample.ts"), "export const value = 1;\n");
+  await execa("git", ["add", "sample.ts"], { cwd: directory });
+  return { root, directory, home };
+}
+
+function setTemporaryRoot(directory: string): void {
+  vi.stubEnv("TMPDIR", directory);
+  vi.stubEnv("TMP", directory);
+  vi.stubEnv("TEMP", directory);
+}
+
+function run(
+  setup: Awaited<ReturnType<typeof repository>>,
+  mode: string,
+  env: NodeJS.ProcessEnv = {},
+  options: {
+    model?: string;
+    reasoningVariant?: string;
+    depth?: ReviewOptions["depth"];
+    directory?: string;
+    signal?: AbortSignal;
+    timeout?: number;
+  } = {},
+) {
+  const review: ReviewOptions = {
+    target: { kind: "staged" },
+    directory: options.directory ?? setup.directory,
+    config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? 5 },
+    depth: options.depth ?? "shallow",
+    localContext: "Synthetic local context",
+  };
+  if (options.signal !== undefined) review.signal = options.signal;
+  return createAntigravityReviewExecutor({
+    model: options.model ?? "gemini-4-neon-high",
+    reasoningVariant: options.reasoningVariant,
+    command: {
+      executable: process.execPath,
+      prefixArgs: [fixture],
+      env: { HOME: setup.home, USERPROFILE: setup.home, MOCK_AGY_MODE: mode, ...env },
+    },
+  }).execute({ review });
+}
