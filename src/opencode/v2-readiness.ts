@@ -10,13 +10,20 @@ export async function waitForV2Value<T>(
   signal.throwIfAborted();
   if (first !== undefined) return first;
 
-  const retry = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+  const budget = 8000;
+  const deadline = performance.now() + budget;
+  const retry = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+  // A busy event loop can delay the timeout callback past the deadline.
+  const expired = () => {
+    signal.throwIfAborted();
+    return retry.aborted || performance.now() >= deadline;
+  };
   try {
     for (let interval = 100; ; interval = Math.min(interval * 2, 1000)) {
       await delay(interval, undefined, { signal: retry });
-      retry.throwIfAborted();
+      if (expired()) return undefined;
       const value = await read(retry);
-      retry.throwIfAborted();
+      if (expired()) return undefined;
       if (value !== undefined) return value;
     }
   } catch (error) {

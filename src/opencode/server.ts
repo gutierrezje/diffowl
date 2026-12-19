@@ -587,8 +587,12 @@ async function processExited(pid: number, dependencies: ServerDependencies, sign
     if (isProcessMissingError(error)) return true;
     throw error;
   }
+  return isZombie(pid, dependencies, signal);
+}
+
+// An unreaped Unix child still passes signal zero and may have lost its arguments.
+async function isZombie(pid: number, dependencies: ServerDependencies, signal?: AbortSignal) {
   if (process.platform === "win32") return false;
-  // A Unix child can exit before its parent reaps it. Signal zero still succeeds.
   const state = await inspectCommand(
     "ps",
     ["-p", String(pid), "-o", "stat="],
@@ -630,17 +634,20 @@ async function stopOpenCodeProcess(
 ): Promise<"stopped" | "stale" | "unrelated"> {
   try {
     const args = await inspectServerArguments(pid, dependencies, signal);
-    if (args[0] !== "serve") return "unrelated";
-    if (
-      managedPort !== undefined &&
-      (args.length !== 3 || args[1] !== "--port" || args[2] !== String(managedPort))
-    )
+    const servesPort =
+      managedPort === undefined ||
+      (args.length === 3 && args[1] === "--port" && args[2] === String(managedPort));
+    if (args[0] !== "serve" || !servesPort) {
+      if (managedPort !== undefined && (await isZombie(pid, dependencies, signal))) return "stale";
       return "unrelated";
+    }
   } catch (cause) {
     signal?.throwIfAborted();
     if (cause instanceof DeletedListenerImageError) throw cause;
     // Inspection can fail because the process has already exited.
-    if (await processExited(pid, dependencies, signal)) return "stale";
+    const exited = await processExited(pid, dependencies, signal).catch(() => false);
+    signal?.throwIfAborted();
+    if (exited) return "stale";
     throw new Error(
       `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
       { cause },
