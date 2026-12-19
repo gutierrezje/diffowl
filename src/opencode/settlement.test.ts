@@ -30,6 +30,204 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+  const stale = 'FINAL_REVIEW_JSON\n{"summary":"OLD","findings":[]}';
+  const step = { messageId: "step", intermediate: true, text: undefined, error: undefined };
+
+  it.each(["stream", "poll"])(
+    "a tool step identified by the %s cannot supply an answer on either channel",
+    async (channel) => {
+      vi.useFakeTimers();
+      for (const hasReply of [false, true]) {
+        const outcome = deferred<string>();
+        const info = {
+          role: "assistant",
+          id: "step",
+          parentID: "prompt",
+          finish: channel === "poll" ? "tool-calls" : "stop",
+        };
+        const pending = deferred<ReconciliationResult>();
+        const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
+        await vi.advanceTimersToNextTimerAsync();
+        // A poll can describe the tool after the stream has already moved to the answer.
+        if (hasReply) coordinator.acceptText("partial", { messageId: "answer" });
+        if (channel === "stream") coordinator.acceptAssistantMessage(step);
+        pending.resolve(
+          extractSessionMessageResult(
+            { data: [{ info, parts: [{ type: "text", text: stale }] }] },
+            { promptId: "prompt" },
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        coordinator.acceptText(stale, { messageId: "step" });
+        coordinator.acceptText(final, { messageId: "answer" });
+        await expect(outcome.promise).resolves.toBe(final);
+      }
+    },
+  );
+
+  it.each(["stream", "poll", "text"])(
+    "late tool timing from %s rules out older answers without publishing the tool text",
+    async (channel) => {
+      vi.useFakeTimers();
+      for (const knownTool of [false, true]) {
+        const outcome = deferred<string>();
+        const timed = { messageId: "step", createdAt: 3 };
+        const coordinator = createCoordinator(outcome, {
+          reconcile: async () =>
+            channel === "poll"
+              ? { kind: "intermediate", ...timed }
+              : { kind: "text", messageId: "old", createdAt: 2, text: stale },
+        });
+        if (!knownTool) coordinator.acceptText("step prefix", { messageId: "step" });
+        coordinator.acceptText("partial", { messageId: "first", createdAt: 1 });
+        if (knownTool || channel === "text") coordinator.acceptAssistantMessage(step);
+        if (channel === "stream") coordinator.acceptAssistantMessage({ ...step, ...timed });
+        if (channel === "text") coordinator.acceptText(stale, timed);
+        await vi.advanceTimersToNextTimerAsync();
+        coordinator.acceptText(stale, timed);
+        coordinator.acceptText(stale, { messageId: "old", createdAt: 2 });
+        coordinator.acceptText(final, { messageId: "last", createdAt: 4 });
+        await expect(outcome.promise).resolves.toBe(final);
+      }
+    },
+  );
+
+  it.each(["stream", "poll"])(
+    "only current failures from the %s can end an attempt",
+    async (channel) => {
+      vi.useFakeTimers();
+      const error = new Error("step failure");
+      for (const { beforeAnswer, createdAt, expected } of [
+        { beforeAnswer: true, createdAt: undefined, expected: final },
+        { beforeAnswer: false, createdAt: undefined, expected: error.message },
+        { beforeAnswer: true, createdAt: 1, expected: final },
+        { beforeAnswer: true, createdAt: 3, expected: error.message },
+      ]) {
+        for (const finish of ["tool-calls", "stop"]) {
+          const outcome = deferred<string>();
+          const observed = outcome.promise.catch((cause: Error) => cause.message);
+          const timestamp = createdAt === undefined ? {} : { time: { created: createdAt } };
+          const info = {
+            role: "assistant",
+            id: "step",
+            parentID: "prompt",
+            finish,
+            error: { message: error.message },
+            ...timestamp,
+          };
+          const coordinator = createCoordinator(outcome, {
+            reconcile: async () =>
+              extractSessionMessageResult({ data: [{ info, parts: [] }] }, { promptId: "prompt" }),
+          });
+          const answerTime = createdAt === undefined ? {} : { createdAt: 2 };
+          const timing = createdAt === undefined ? {} : { createdAt };
+          if (beforeAnswer) coordinator.acceptAssistantMessage(step);
+          coordinator.acceptText("partial", { messageId: "answer", ...answerTime });
+          if (!beforeAnswer) coordinator.acceptAssistantMessage(step);
+          if (channel === "stream")
+            coordinator.acceptAssistantMessage({
+              ...step,
+              ...timing,
+              intermediate: finish === "tool-calls",
+              error,
+            });
+          else await vi.advanceTimersToNextTimerAsync();
+          coordinator.acceptText(final, { messageId: "answer" });
+          expect(await observed, JSON.stringify({ beforeAnswer, createdAt, finish })).toContain(
+            expected,
+          );
+        }
+      }
+    },
+  );
+
+  it("combines streamed completion and persisted text at the deadline", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: final }),
+    });
+    coordinator.acceptText("", { messageId: "A", completed: true });
+    coordinator.timeout();
+    await expect(outcome.promise).resolves.toBe(final);
+  });
+
+  it.each(["idle", "close"])("recovers the finished answer across %s", async (event) => {
+    vi.useFakeTimers();
+    for (const { stream, stored, expected } of [
+      { stream: "missing marker", stored: "missing", expected: "missing marker" },
+      { stream: "", stored: "missing", expected: "missing" },
+    ]) {
+      const outcome = deferred<string>();
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: stored }),
+      });
+      coordinator.acceptText(stream, { messageId: "A", completed: true });
+      if (event === "idle") coordinator.setSessionIdle(true, true);
+      else coordinator.finish();
+      await expect(outcome.promise).resolves.toBe(expected);
+    }
+  });
+
+  it.each(["idle", "close"])(
+    "can recover a suffix saved after a poll began but before %s",
+    async (event) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const pending = deferred<ReconciliationResult>();
+      let history = pending.promise;
+      const coordinator = createCoordinator(outcome, { reconcile: () => history });
+      coordinator.acceptText("FINAL", { messageId: "A", completed: false });
+      await vi.advanceTimersToNextTimerAsync();
+      coordinator.acceptText("FINAL", { messageId: "A", completed: true });
+      history = Promise.resolve({ kind: "text", messageId: "A", completed: true, text: final });
+      if (event === "idle") coordinator.setSessionIdle(true, true);
+      else coordinator.finish();
+      pending.resolve({ kind: "empty" });
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
+  it("passes a completed unmarked reply to validation when the stream closes", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({
+        kind: "text",
+        messageId: "A",
+        completed: true,
+        text: "missing marker",
+      }),
+    });
+    coordinator.acceptText("missing", { messageId: "A", completed: false });
+    coordinator.finish();
+    await expect(outcome.promise).resolves.toBe("missing marker");
+  });
+
+  it.each([true, false])(
+    "only delivers the latest completed reply at idle (superseded=%s)",
+    async (superseded) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({
+          kind: "text",
+          messageId: "A",
+          createdAt: 1,
+          completed: true,
+          text: "malformed",
+        }),
+      });
+      await vi.advanceTimersToNextTimerAsync();
+      const next = { messageId: "B", createdAt: 2 };
+      if (superseded) coordinator.acceptText("still streaming", next);
+      coordinator.setSessionIdle(true);
+      coordinator.acceptText(final, next);
+      await expect(outcome.promise).resolves.toBe(superseded ? final : "malformed");
+    },
+  );
+
   it("uses the model of the streamed message whose text completes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
@@ -209,9 +407,17 @@ describe("createReviewSettlementCoordinator", () => {
     const coordinator = createCoordinator(outcome, {
       resolve,
       reconcile: async () =>
-        extractSessionMessageResult({
-          data: [{ info, parts: [{ type: "text", text }] }],
-        }),
+        extractSessionMessageResult(
+          {
+            data: [
+              {
+                info: { ...info, parentID: "prompt", finish: text === latest ? "stop" : "" },
+                parts: [{ type: "text", text }],
+              },
+            ],
+          },
+          { promptId: "prompt" },
+        ),
     });
     await vi.advanceTimersByTimeAsync(1000);
     const event = normalizeOpenCodeEvent({
@@ -590,7 +796,10 @@ describe("createReviewSettlementCoordinator", () => {
 
 function persistedFailure(id: string) {
   const error = { data: { message: `${id} failed` } };
-  return extractSessionMessageResult({ data: [{ info: { role: "assistant", id, error } }] });
+  return extractSessionMessageResult(
+    { data: [{ info: { role: "assistant", id, parentID: "prompt", error } }] },
+    { promptId: "prompt" },
+  );
 }
 
 function createCoordinator(

@@ -45,13 +45,18 @@ export const MessagePartSchema = z.object({
   text: BoundaryValueSchema.optional(),
 });
 
-const AssistantTimeSchema = z.object({ created: z.number() }).optional().catch(undefined);
+const AssistantTimeSchema = z
+  .object({ created: z.number(), completed: z.number().optional() })
+  .optional()
+  .catch(undefined);
 
 export const AssistantInfoSchema = z.object({
   role: z.literal("assistant"),
   time: AssistantTimeSchema,
+  finish: z.string().optional().catch(undefined),
   sessionID: z.string(),
   id: z.string(),
+  parentID: z.string().optional(),
   providerID: z.string().optional(),
   modelID: z.string().optional(),
   error: BoundaryValueSchema.optional(),
@@ -69,8 +74,12 @@ export const SessionMessageSchema = z.object({
     .object({
       role: z.string(),
       time: AssistantTimeSchema,
+      finish: z.string().optional().catch(undefined),
       id: BoundaryValueSchema.optional(),
+      parentID: BoundaryValueSchema.optional(),
       error: BoundaryValueSchema.optional(),
+      cost: BoundaryValueSchema.optional(),
+      tokens: BoundaryValueSchema.optional(),
     })
     .optional(),
   parts: z.array(BoundaryValueSchema).optional(),

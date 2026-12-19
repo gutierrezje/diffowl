@@ -1,0 +1,416 @@
+import type { ServerResponse } from "node:http";
+import { describe, expect, it } from "vitest";
+import { DiffOwlConfigSchema } from "../config.js";
+import { SchemaValidationError, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
+import type { ReviewProgressEvent } from "../review/types.js";
+import { extractSessionMessageResult } from "./client.js";
+import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
+import { createOpenCodeReviewExecutor } from "./executor.js";
+import type { BoundaryValue } from "./wire.js";
+
+const invalid = 'FINAL_REVIEW_JSON\n{"summary":7,"findings":[]}';
+const valid = (summary: string) =>
+  "FINAL_REVIEW_JSON\n" + JSON.stringify({ summary, findings: [] });
+const failure = { error: { message: "fixture failure" } };
+const idle = { type: "session.idle", properties: { sessionID: "session" } };
+const sessionError = { type: "session.error", properties: { sessionID: "session", ...failure } };
+const quota = {
+  type: "session.status",
+  properties: { sessionID: "session", status: { type: "retry", message: "rate limit reached" } },
+};
+
+function reply(
+  parentID: string,
+  id: string,
+  text: string,
+  extra: Record<string, BoundaryValue> = {},
+) {
+  return {
+    info: {
+      role: "assistant",
+      sessionID: "session",
+      parentID,
+      id,
+      providerID: "fixture",
+      modelID: id,
+      finish: "stop",
+      ...extra,
+    },
+    parts: [{ type: "text", sessionID: "session", id: "part-" + id, messageID: id, text }],
+  };
+}
+
+describe("OpenCode v1 reply ownership", () => {
+  const unrelated = [
+    reply("prior", "A", invalid),
+    reply("prior", "late", valid("OLD")),
+    reply("prior", "failed", "", failure),
+    {
+      info: { role: "assistant", id: "unknown" },
+      parts: [{ type: "text", text: valid("UNOWNED") }],
+    },
+    {
+      info: { role: "assistant", parentID: "now" },
+      parts: [{ type: "text", text: valid("NO ID") }],
+    },
+  ];
+
+  it.each([
+    { name: "pending", active: [], expected: { kind: "empty" } },
+    ...[invalid, invalid + " ", valid("CURRENT")].map((text) => ({
+      name: text,
+      active: [reply("now", "B", text)],
+      expected: { kind: "text", messageId: "B", text, model: "fixture/B" },
+    })),
+    {
+      name: "failure",
+      active: [reply("now", "B", "", failure)],
+      expected: {
+        kind: "review-error",
+        messageId: "B",
+        error: expect.objectContaining({ message: expect.stringContaining("fixture failure") }),
+      },
+    },
+    ...["tool-calls", "unknown"].map((finish) => ({
+      name: finish,
+      active: [reply("now", "step", valid("TOOL"), { finish })],
+      expected: { kind: "intermediate", messageId: "step" },
+    })),
+  ])("unrelated history cannot change the active reply ($name)", ({ active, expected }) => {
+    for (let at = 0; at <= unrelated.length; at++) {
+      const data = [...unrelated.slice(0, at), ...active, ...unrelated.slice(at)];
+      expect(extractSessionMessageResult({ data }, { promptId: "now" })).toMatchObject(expected);
+    }
+  });
+});
+
+type Prompt = (send: SendEvent, parent: string) => void;
+const waitForHistory: Prompt = () => {};
+const rejectFirst: Prompt = (send, id) => stream(send, reply(id, "A", invalid, usage(1)));
+const finish: Prompt = (send, id) => stream(send, reply(id, "C", valid("REPAIRED"), usage(3)));
+
+describe("OpenCode v1 retry transport", () => {
+  it("ignores stale answers, unowned failures and idle while waiting for the current reply", async () => {
+    let previous = "";
+    const result = await review([
+      (send, id) => {
+        previous = id;
+        rejectFirst(send, id);
+      },
+      (send, id) => {
+        stream(send, reply(previous, "late", valid("OLD")));
+        stream(send, reply(previous, "failed", "", failure));
+        stream(send, reply("", "unknown", valid("UNKNOWN")));
+        send(sessionError);
+        send(quota);
+        stream(send, reply(id, "B", "partial", { finish: "" }));
+        send(idle);
+        stream(send, reply(id, "B", valid("CURRENT")));
+      },
+    ]);
+    expect(result.review.report.summary).toBe("CURRENT");
+    expect(result.effectiveModel).toBe("fixture/B");
+  });
+
+  it.each([
+    [invalid, "REPAIRED", "fixture/C", 6],
+    [invalid + " ", "REPAIRED", "fixture/C", 6],
+    [valid("CURRENT"), "CURRENT", "fixture/B", 3],
+  ] as const)(
+    "counts a new stored reply even for repeated text %j",
+    async (text, summary, model, tokens) => {
+      let previous = "";
+      const result = await review(
+        [
+          (send, id) => {
+            previous = id;
+            rejectFirst(send, id);
+          },
+          waitForHistory,
+          finish,
+        ],
+        {
+          onMessages: (response, id) =>
+            json(response, [
+              reply(previous, "A", invalid, usage(1)),
+              reply(id, "B", text, usage(2)),
+              reply("unrelated", "old", valid("STALE"), usage(99)),
+            ]),
+        },
+      );
+      expect(result.review.report.summary).toBe(summary);
+      expect(result.effectiveModel).toBe(model);
+      expect(result.review.usage?.tokens.input).toBe(tokens);
+    },
+  );
+
+  it("never settles a pending retry from an earlier answer or error", async () => {
+    let previous = "";
+    await expect(
+      review(
+        [
+          (send, id) => {
+            previous = id;
+            rejectFirst(send, id);
+          },
+          waitForHistory,
+        ],
+        {
+          timeout: 2,
+          onMessages: (response) =>
+            json(response, [
+              reply(previous, "A", invalid),
+              reply(previous, "late", valid("OLD")),
+              reply(previous, "error", "", failure),
+            ]),
+        },
+      ),
+    ).rejects.toThrow(/timed out/i);
+  });
+
+  it("reports a validation failure if every fresh reply is malformed", async () => {
+    let attempts = 0;
+    const malformed: Prompt = (send, id) => stream(send, reply(id, "bad-" + ++attempts, invalid));
+    const prompts = Array.from({ length: SCHEMA_VALIDATION_MAX_ATTEMPTS }, () => malformed);
+    await expect(review(prompts)).rejects.toBeInstanceOf(SchemaValidationError);
+    expect(attempts).toBe(SCHEMA_VALIDATION_MAX_ATTEMPTS);
+  });
+
+  it("fails on a reply error explicitly owned by the retry", async () => {
+    await expect(
+      review([rejectFirst, (send, id) => stream(send, reply(id, "B", "", failure))]),
+    ).rejects.toThrow(/fixture failure/);
+  });
+
+  it.each([
+    [sessionError, "fixture failure"],
+    [quota, "rate limit reached"],
+  ] as const)(
+    "attributes %j only on the first attempt and retains it in retry timeout diagnostics",
+    async (event, reason) => {
+      const fail: Prompt = (send) => send(event);
+      await expect(review([fail])).rejects.toThrow(reason);
+      await expect(review([rejectFirst, fail], { timeout: 2 })).rejects.toThrow(
+        new RegExp("timed out.*" + reason, "i"),
+      );
+    },
+  );
+
+  it.each(["before", "after"])(
+    "never publishes a tool document when tool metadata comes %s its text",
+    async (order) => {
+      const result = await review([
+        rejectFirst,
+        (send, id) => {
+          const tool = reply(id, "tool", valid("TOOL"), {
+            finish: "tool-calls",
+            time: { created: 1, completed: 2 },
+          });
+          const update = { type: "message.updated", properties: { info: tool.info } };
+          if (order === "before") send(update);
+          else
+            send({
+              type: "message.updated",
+              properties: { info: { ...tool.info, finish: "", time: { created: 1 } } },
+            });
+          for (const part of tool.parts)
+            send({ type: "message.part.updated", properties: { part } });
+          if (order === "after") send(update);
+          send(idle);
+          stream(send, reply(id, "B", valid("CURRENT"), { time: { created: 3 } }));
+        },
+      ]);
+      expect(result.review.report.summary).toBe("CURRENT");
+    },
+  );
+
+  it("recovers a missed suffix from history even after idle", async () => {
+    const result = await review(
+      [
+        rejectFirst,
+        (send, id) => {
+          send(idle);
+          stream(send, reply(id, "B", valid("CURRENT").slice(0, 24)));
+        },
+      ],
+      { onMessages: (res, id) => json(res, [reply(id, "B", valid("CURRENT"))]) },
+    );
+    expect(result.review.report.summary).toBe("CURRENT");
+  });
+
+  it.each([
+    idle,
+    { type: "session.status", properties: { sessionID: "session", status: { type: "idle" } } },
+  ])("repairs a completed unmarked answer recovered after %j", async (event) => {
+    const result = await review(
+      [
+        rejectFirst,
+        (send, id) => {
+          if (event.type === "session.status") stream(send, reply(id, "B", "missing marker"));
+          send(event);
+        },
+        finish,
+      ],
+      {
+        onMessages: (res, id) =>
+          json(res, [
+            reply(id, "B", "missing marker", {
+              finish: "",
+              time: { created: 1, completed: 2 },
+            }),
+          ]),
+      },
+    );
+    expect(result.review.report.summary).toBe("REPAIRED");
+  });
+
+  it("can repair the initial answer even when history is unavailable", async () => {
+    const result = await review(
+      [
+        (send, id) => {
+          stream(send, reply(id, "A", "missing marker"));
+          send(idle);
+        },
+        finish,
+      ],
+      {
+        onMessages: (res) => res.writeHead(503).end(),
+      },
+    );
+    expect(result.review.report.summary).toBe("REPAIRED");
+  });
+
+  it.each([
+    { estimate: 1, stored: 3, final: false, expected: 1 },
+    { estimate: undefined, stored: 1, final: false, expected: 1 },
+    { estimate: 1, stored: 3, final: true, expected: 3 },
+  ])(
+    "uses late history to fill or finalize usage, without replacing newer estimates ($expected)",
+    async ({ estimate, stored, final, expected }) => {
+      let release: (() => void) | undefined;
+      const result = await review(
+        [
+          (send, id) => stream(send, reply(id, "A", "partial", { finish: "", ...usage(estimate) })),
+          () => release?.(),
+        ],
+        {
+          onMessages: (res, id, send) => {
+            if (release) return json(res, [reply(id, "B", valid("CURRENT"), usage(2))]);
+            release = () =>
+              json(res, [
+                reply(id, "A", valid("OLD"), {
+                  ...usage(stored),
+                  time: final ? { created: 1, completed: 2 } : { created: 1 },
+                }),
+              ]);
+            stream(send, reply(id, "A", invalid));
+          },
+        },
+      );
+      expect(result.review.report.summary).toBe("CURRENT");
+      expect(result.review.usage?.tokens.input).toBe(expected + 2);
+    },
+  );
+
+  it("prefers stream usage to a concurrent estimate from history", async () => {
+    let release: (() => void) | undefined;
+    const result = await review([rejectFirst, waitForHistory], {
+      onMessages: (res, id, send) => {
+        release = () => json(res, [reply(id, "B", valid("CURRENT"), usage(1))]);
+        stream(send, reply(id, "B", "partial", { finish: "", ...usage(2) }));
+      },
+      onProgress: (event) => {
+        if (event.type !== "output") return;
+        release?.();
+        release = undefined;
+      },
+    });
+    expect(result.review.usage?.tokens.input).toBe(3);
+  });
+
+  it.each(["stream", "history"])(
+    "keeps completed usage when a delayed %s estimate arrives",
+    async (channel) => {
+      let previous = "",
+        stored = false;
+      const result = await review(
+        [
+          (send, id) => {
+            previous = id;
+            rejectFirst(send, id);
+          },
+          waitForHistory,
+        ],
+        {
+          onMessages: (res, id, send) => {
+            if (!stored) {
+              stored = true;
+              return json(res, [
+                reply(previous, "A", invalid, { ...usage(3), time: { created: 1, completed: 2 } }),
+              ]);
+            }
+            const estimate = reply(previous, "A", invalid, usage(1));
+            const answer = reply(id, "B", valid("CURRENT"), usage(2));
+            if (channel === "history") return json(res, [estimate, answer]);
+            stream(send, estimate);
+            stream(send, answer);
+            json(res, []);
+          },
+        },
+      );
+      expect(result.review.usage?.tokens.input).toBe(5);
+    },
+  );
+});
+
+function usage(input: number | undefined) {
+  if (input === undefined) return undefined;
+  return { cost: 0, tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } };
+}
+
+function stream(send: SendEvent, message: ReturnType<typeof reply>) {
+  send({ type: "message.updated", properties: { info: message.info } });
+  for (const part of message.parts) send({ type: "message.part.updated", properties: { part } });
+}
+
+async function review(
+  prompts: Prompt[],
+  options: {
+    onMessages?: (res: ServerResponse, id: string, send: SendEvent) => void;
+    onProgress?: (event: ReviewProgressEvent) => void;
+    timeout?: number;
+  } = {},
+) {
+  const seen = new Set<string>();
+  const fixture = await startServer({
+    onPrompt(response, send, id) {
+      const prompt = prompts[seen.size];
+      if (!id || seen.has(id) || !prompt) {
+        response.writeHead(400).end();
+        return;
+      }
+      seen.add(id);
+      response.writeHead(204).end();
+      prompt(send, id);
+    },
+    onMessages: options.onMessages ?? ((response) => json(response, [])),
+  });
+  try {
+    const config = DiffOwlConfigSchema.parse({
+      server: { port: fixture.port, auto_start: false },
+      timeout: options.timeout ?? 6,
+    });
+    const executor = createOpenCodeReviewExecutor(assignment);
+    return await executor.execute({
+      review: {
+        target: { kind: "staged" },
+        directory: "/repo",
+        config,
+        depth: "default",
+        onProgress: options.onProgress ?? (() => {}),
+      },
+    });
+  } finally {
+    await fixture.close();
+  }
+}

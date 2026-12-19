@@ -10,6 +10,7 @@ export interface ReviewSettlementCoordinator {
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
   finish(): void;
+  setSessionIdle(idle: boolean, initialPrompt?: boolean): void;
   isSettled(): boolean;
   hasResponse(): boolean;
   reject(error: Error): void;
@@ -27,11 +28,14 @@ export type ReviewTextSource = {
   messageId?: string;
   model?: string;
   createdAt?: number;
+  completed?: boolean;
+  intermediate?: boolean;
   reconciled?: boolean;
 };
 
 export type ReconciliationResult =
   | { kind: "empty" }
+  | { kind: "intermediate"; messageId: string; createdAt?: number }
   | ({ kind: "text"; text: string } & ReviewTextSource)
   | ({ kind: "review-error"; error: Error } & ReviewTextSource)
   | { kind: "transport-error"; error: Error };
@@ -54,8 +58,12 @@ export function createReviewSettlementCoordinator(options: {
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
+  let sessionIdle = false;
+  let completion: "streaming" | "streamed" | "stored" | undefined;
+  let idleAfterFinish: symbol | undefined;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
+  const intermediateIds = new Set<string>();
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
@@ -65,9 +73,11 @@ export function createReviewSettlementCoordinator(options: {
   const messageOrder = (source?: ReviewTextSource) => {
     if (!source?.messageId) return currentCreatedAt === undefined ? "unknown" : "stale";
     if (source.messageId === currentMessageId) return "current";
-    if (superseded.has(source.messageId)) return "stale";
     if (currentMessageId === undefined) return "newer";
-    if (currentCreatedAt === undefined) return "unknown";
+    // Use arrival history only when the two timestamps cannot be compared.
+    // The ordering rule is identical for text, tool metadata and failures.
+    if (currentCreatedAt === undefined)
+      return superseded.has(source.messageId) ? "stale" : "unknown";
     // Once there is timestamped evidence, an unorderable ID cannot displace it.
     if (source.createdAt === undefined) return "stale";
     if (source.createdAt === currentCreatedAt)
@@ -100,20 +110,45 @@ export function createReviewSettlementCoordinator(options: {
     );
   };
 
+  const finishStoredReply = () => {
+    if (!sessionIdle || completion !== "stored" || !fullResponse) return false;
+    resolveCurrent();
+    return true;
+  };
+
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
-    if (settled || messageOrder(source) === "stale") return false;
+    if (settled) return false;
+    if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
+    const order = messageOrder(source);
+    if (order === "stale") return false;
 
+    // Tool identity is definitive, even when the step cannot be ordered.
+    // An unordered step cannot displace the answer already in progress.
+    const toolStep = incomingId !== undefined && intermediateIds.has(incomingId);
+    if (toolStep && order === "unknown") return false;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
-    if (isNewMessage) {
-      if (currentMessageId !== undefined) superseded.add(currentMessageId);
+    if (isNewMessage || toolStep) {
+      if (isNewMessage && currentMessageId !== undefined) superseded.add(currentMessageId);
+      if (isNewMessage || source?.createdAt !== undefined) currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
-      currentCreatedAt = source?.createdAt;
-      currentModel = source?.model;
-      fullResponse = text;
+      currentModel = undefined;
+      completion = toolStep ? "streaming" : undefined;
+      idleAfterFinish = undefined;
+      fullResponse = "";
       lastCheckedLength = 0;
-      if (text) options.onText?.(fullResponse);
-    } else if (
+      if (toolStep) return false;
+    }
+
+    // A read started before a finish event can contain the missing text
+    // without the finish. Keep both observations for this message only.
+    const finalSnapshot = source?.reconciled && source.completed;
+    if (completion === "stored" && !finalSnapshot) return false;
+    if (finalSnapshot) completion = "stored";
+    else if (source?.completed) completion = "streamed";
+    else if (source?.completed === false) completion ??= "streaming";
+    if (
+      (finalSnapshot && text !== fullResponse) ||
       text.length > fullResponse.length ||
       (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)
     ) {
@@ -130,6 +165,9 @@ export function createReviewSettlementCoordinator(options: {
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
+    // A closed JSON object can precede a tool-calls finish reason.
+    if (completion === "streaming") return false;
+    if (finishStoredReply()) return true;
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
     const lengthDelta = fullResponse.length - lastCheckedLength;
@@ -145,12 +183,13 @@ export function createReviewSettlementCoordinator(options: {
 
   const readSnapshot = async () => {
     const messageAtRequest = currentMessageId;
-    return { messageAtRequest, result: await options.reconcile() };
+    return { messageAtRequest, idleAtRequest: idleAfterFinish, result: await options.reconcile() };
   };
 
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
+    let refresh = false;
     try {
       const startedBeforeDeadline = !timeoutRequested;
       const poll = await readSnapshot();
@@ -172,12 +211,21 @@ export function createReviewSettlementCoordinator(options: {
           result = { kind: "empty" };
         }
       }
+      if (result.kind === "intermediate") acceptText("", { ...result, intermediate: true });
       if (result.kind === "review-error") {
         settle({ kind: "reject", error: result.error });
         return;
       }
       if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
         return;
+      // A poll already in flight at idle can miss a suffix saved just
+      // before idle. Give history one read after that boundary before
+      // using the finished stream reply, even if history is still partial.
+      if (idleAfterFinish && completion === "streamed" && fullResponse) {
+        if (latest.idleAtRequest === idleAfterFinish) resolveCurrent();
+        else refresh = true;
+        return;
+      }
       if (!timeoutRequested) return;
       const suffix = cause ? ` Last session reconciliation error: ${cause.message}` : "";
       settle({
@@ -186,7 +234,13 @@ export function createReviewSettlementCoordinator(options: {
       });
     } finally {
       reconciliationRunning = false;
+      if (refresh) void reconcile();
     }
+  };
+
+  const reconcileFinishedStream = () => {
+    idleAfterFinish ??= Symbol();
+    void reconcile();
   };
 
   const requestTimeout = () => {
@@ -203,7 +257,13 @@ export function createReviewSettlementCoordinator(options: {
   return {
     acceptAssistantMessage: ({ text, error, ...source }) => {
       const order = messageOrder(source);
-      if (settled || order === "stale") return false;
+      if (settled) return false;
+      if (
+        !error &&
+        (source.intermediate || (source.messageId && intermediateIds.has(source.messageId)))
+      )
+        return acceptText("", source);
+      if (order === "stale") return false;
       if (error) {
         settle({ kind: "reject", error });
         return false;
@@ -213,8 +273,24 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text ?? "", source);
     },
     acceptText,
+    setSessionIdle: (idle, initialPrompt) => {
+      if (settled) return;
+      sessionIdle = idle;
+      if (!idle) idleAfterFinish = undefined;
+      // A retry can still receive an idle event from an earlier prompt.
+      if (finishStoredReply()) return;
+      if (idle && initialPrompt && completion === "streamed") reconcileFinishedStream();
+    },
     finish: () => {
       if (settled) return;
+      // Stream closure is final for the session. Reconcile any pending
+      // response without waiting for an idle event that can no longer arrive.
+      sessionIdle = true;
+      if (completion === "streaming" || completion === "streamed") {
+        if (completion === "streamed") reconcileFinishedStream();
+        else void reconcile();
+        return;
+      }
       if (fullResponse.length > 0) {
         resolveCurrent();
         return;
