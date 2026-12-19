@@ -182,7 +182,9 @@ export async function getServerHealth(
     let info = v2Info.safeParse(response.ok ? body : null);
     if (!challenge && !info.success) return unavailable();
     preserveListener = true;
-    const pid = await listenerProcessId(port, "installed", dependencies, signal);
+    const pid = await listenerProcessId(port, "installed", dependencies, signal, {
+      pid: probe.pid,
+    });
     signal?.throwIfAborted();
     if (!pid || (probe.pid && pid !== probe.pid)) return denied;
     probe.pid = pid;
@@ -245,11 +247,11 @@ async function listenerProcessId(
   identity: "owner" | "installed" | "restart",
   dependencies: ServerDependencies,
   signal: AbortSignal | undefined,
-  connection?: { pid: number | undefined; clientPort: number },
+  { pid: expectedPid, clientPort }: { pid: number | undefined; clientPort?: number },
 ): Promise<number | null> {
   const run = async (command: string, args: string[]) =>
     (
-      await inspectCommand(command, args, dependencies, signal, listenerTimeoutMs(connection?.pid))
+      await inspectCommand(command, args, dependencies, signal, listenerTimeoutMs(expectedPid))
     ).trim();
   if (process.platform === "win32") {
     // Two PowerShell launches can exhaust the connection deadline. Check both
@@ -259,7 +261,7 @@ async function listenerProcessId(
       $sockets = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter "LocalPort = ${port} AND LocalAddress = '127.0.0.1'")
       $listeners = @($sockets | Where-Object { $_.State -eq [System.Net.NetworkInformation.TcpState]::Listen })
       if ($listeners.Count -ne 1) { exit 1 }
-      $clientPort = ${connection?.clientPort ?? 0}
+      $clientPort = ${clientPort ?? 0}
       if ($clientPort) {
         $peers = @($sockets | Where-Object {
           $_.State -eq [System.Net.NetworkInformation.TcpState]::Established -and
@@ -280,14 +282,16 @@ async function listenerProcessId(
     if (identity === "owner") return pid;
     return (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;
   }
-  if (connection && connection.pid === undefined) {
-    const pid = await listenerProcessId(port, identity, dependencies, signal);
-    if (!pid) return null;
-    connection = { pid, clientPort: connection.clientPort };
+  if (clientPort && expectedPid === undefined) {
+    const listener = await listenerProcessId(port, identity, dependencies, signal, {
+      pid: undefined,
+    });
+    if (!listener) return null;
+    expectedPid = listener;
   }
   const endpoint = `127.0.0.1:${port}`;
-  const expected = connection ? `${endpoint}->127.0.0.1:${connection.clientPort}` : endpoint;
-  const state = connection ? ["-p", String(connection.pid), "-sTCP:ESTABLISHED"] : ["-sTCP:LISTEN"];
+  const expected = clientPort ? `${endpoint}->127.0.0.1:${clientPort}` : endpoint;
+  const state = clientPort ? ["-p", String(expectedPid), "-sTCP:ESTABLISHED"] : ["-sTCP:LISTEN"];
   const snapshot = async () => {
     try {
       return (await run("lsof", ["-nP", "-a", "-i4TCP@" + endpoint, ...state, "-Fpun"])).split(
@@ -296,7 +300,7 @@ async function listenerProcessId(
     } catch (error) {
       signal?.throwIfAborted();
       // lsof exits 1 when no file matches the socket filter.
-      if (connection && error instanceof Error && "exitCode" in error && error.exitCode === 1)
+      if (clientPort && error instanceof Error && "exitCode" in error && error.exitCode === 1)
         return [];
       throw error;
     }
@@ -304,7 +308,7 @@ async function listenerProcessId(
   let fields = await snapshot();
   // TCP connect can finish before a busy server calls accept(). Until then
   // lsof cannot see the socket. Keep the exact PID and port pair fixed.
-  if (connection) {
+  if (clientPort) {
     for (const delay of [25, 75, 150, 300]) {
       if (fields.includes("n" + expected)) break;
       await sleep(delay, signal);
@@ -315,7 +319,7 @@ async function listenerProcessId(
   const pid = Number(pids[0]?.slice(1));
   if (
     pids.length !== 1 ||
-    (connection && pid !== connection.pid) ||
+    (expectedPid !== undefined && pid !== expectedPid) ||
     !Number.isSafeInteger(pid) ||
     pid <= 0 ||
     !process.geteuid ||
@@ -727,7 +731,9 @@ async function stopListenerForRestart(
 
   // A reset is not an OpenCode handshake. A command line mentioning
   // "opencode" can belong to a proxy or a different application.
-  const installed = await listenerProcessId(port, "restart", dependencies, signal);
+  const installed = await listenerProcessId(port, "restart", dependencies, signal, {
+    pid: expectedPid,
+  });
   signal?.throwIfAborted();
   if (installed !== expectedPid) {
     throw new Error(

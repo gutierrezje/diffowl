@@ -1307,6 +1307,25 @@ describe("OpenCode executable lifecycle", () => {
     );
   });
 
+  it("uses the normal Windows inspection deadline once health pins the listener", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const image = "C:\\bin\\opencode.exe";
+    mocks.execa.mockResolvedValue({ stdout: "11111\r\n" + image });
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ healthy: true, version: "2.5.1", pid: 11111 }),
+    });
+    const health = await getRunningServer(4096, {
+      ...withListener(),
+      pinListener: true,
+      windowsOpenCode: async () => image,
+      execa: mocks.execa,
+    });
+
+    expect(health?.verifiedV2?.pid).toBe(11111);
+    expect(mocks.execa.mock.calls.map(([, , options]) => options?.timeout)).toEqual([10_000, 5000]);
+  });
+
   it("ends a stalled Windows PATH search at the verification deadline", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     const caller = new AbortController();
