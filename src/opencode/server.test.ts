@@ -551,10 +551,12 @@ describe("stopServer", () => {
     ["/bin/opencode", "web", "ignore"],
     ["/opt/opencode-2.5.1", "serve", "stop"],
     ["/opt/opencode-2.5.1", "serve", "retry"],
+    ["/opt/opencode-2.5.1", "serve", "reaped"],
     ["/opt/opencode-2.5.1 (deleted)", "serve", "report"],
   ])("checks the Linux executable %s and subcommand %s for %s", async (image, first, outcome) => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     if (outcome !== "ignore") pidFile.write("11111");
+    if (outcome === "retry") mocks.kill.mockReturnValue(true);
     const args = outcome === "ignore" ? ["/work/opencode serve"] : ["--port", "4096"];
     const outputs = new Map([
       ["which", "/usr/bin/opencode"],
@@ -563,7 +565,10 @@ describe("stopServer", () => {
       ["cat", ["opencode", first, ...args, ""].join("\0")],
     ]);
     mocks.execa.mockImplementation(async (tool) => {
-      if (tool === "which" && (image === "/bin/other" || outcome === "retry"))
+      if (
+        tool === "which" &&
+        (image === "/bin/other" || outcome === "retry" || outcome === "reaped")
+      )
         throw Object.assign(new Error("not installed"), { exitCode: 1 });
       return { stdout: outputs.get(tool) ?? "" };
     });
@@ -583,6 +588,8 @@ describe("stopServer", () => {
         [11111, "SIGTERM"],
         [11111, 0],
       ]);
+    } else if (outcome === "retry" || outcome === "reaped") {
+      expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
     } else expect(mocks.kill).not.toHaveBeenCalled();
   });
 

@@ -27,8 +27,7 @@ export async function waitForV2Value<T>(
       if (value !== undefined) return value;
     }
   } catch (error) {
-    signal.throwIfAborted();
-    if (retry.aborted) return undefined;
+    if (expired()) return undefined;
     throw error;
   }
 }

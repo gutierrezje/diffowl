@@ -581,26 +581,25 @@ function parsePids(stdout: string): number[] {
 }
 
 async function processExited(pid: number, dependencies: ServerDependencies, signal?: AbortSignal) {
+  // A zombie still passes signal zero. Check for a vanished PID last in case
+  // the parent reaped the child while we were reading its state.
+  if (process.platform !== "win32") {
+    const state = await inspectCommand(
+      "ps",
+      ["-p", String(pid), "-o", "stat="],
+      dependencies,
+      signal,
+    ).catch(() => "");
+    signal?.throwIfAborted();
+    if (state.trimStart().startsWith("Z")) return true;
+  }
   try {
     dependencies.kill(pid, 0);
+    return false;
   } catch (error) {
     if (isProcessMissingError(error)) return true;
     throw error;
   }
-  return isZombie(pid, dependencies, signal);
-}
-
-// An unreaped Unix child still passes signal zero and may have lost its arguments.
-async function isZombie(pid: number, dependencies: ServerDependencies, signal?: AbortSignal) {
-  if (process.platform === "win32") return false;
-  const state = await inspectCommand(
-    "ps",
-    ["-p", String(pid), "-o", "stat="],
-    dependencies,
-    signal,
-  ).catch(() => "");
-  signal?.throwIfAborted();
-  return state.trimStart().startsWith("Z");
 }
 
 async function waitUntilStopped(
@@ -632,27 +631,33 @@ async function stopOpenCodeProcess(
   signal?: AbortSignal,
   managedPort?: number,
 ): Promise<"stopped" | "stale" | "unrelated"> {
+  let args: string[] = [];
+  let inspectionError: Error | undefined;
   try {
-    const args = await inspectServerArguments(pid, dependencies, signal);
-    const servesPort =
-      managedPort === undefined ||
-      (args.length === 3 && args[1] === "--port" && args[2] === String(managedPort));
-    if (args[0] !== "serve" || !servesPort) {
-      if (managedPort !== undefined && (await isZombie(pid, dependencies, signal))) return "stale";
-      return "unrelated";
-    }
+    args = await inspectServerArguments(pid, dependencies, signal);
   } catch (cause) {
     signal?.throwIfAborted();
     if (cause instanceof DeletedListenerImageError) throw cause;
-    // Inspection can fail because the process has already exited.
-    const exited = await processExited(pid, dependencies, signal).catch(() => false);
-    signal?.throwIfAborted();
-    if (exited) return "stale";
-    throw new Error(
+    inspectionError = new Error(
       `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
       { cause },
     );
   }
+  // Exited processes may have lost their arguments or disappeared entirely.
+  if (inspectionError || (managedPort !== undefined && !args.length)) {
+    const exited = await processExited(pid, dependencies, signal).catch(() => false);
+    signal?.throwIfAborted();
+    if (exited) return "stale";
+    if (inspectionError) throw inspectionError;
+    return "unrelated";
+  }
+
+  if (args[0] !== "serve") return "unrelated";
+  if (
+    managedPort !== undefined &&
+    (args.length !== 3 || args[1] !== "--port" || args[2] !== String(managedPort))
+  )
+    return "unrelated";
   signal?.throwIfAborted();
   try {
     dependencies.kill(pid, "SIGTERM");
