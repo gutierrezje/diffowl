@@ -7,7 +7,7 @@ import {
   inspectV2Attempt,
   stopV2Session,
   validateV2Session,
-  verifiedAttemptModel,
+  validateAttemptModels,
 } from "./v2-review.js";
 import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
 
@@ -95,15 +95,29 @@ describe("OpenCode 2 session validation", () => {
     ).not.toThrow();
   });
 
-  it("rejects a conflicting assistant variant even when the session confirmed the request", () => {
+  it("checks every assistant model in the completed prompt against the confirmed session", () => {
     const requested = { ...model, variant: "high" };
     validateV2Session({ ...session, model: requested }, session.agent, permissions, requested);
-    expect(() => verifiedAttemptModel({ ...model, variant: "low" }, requested)).toThrow(
-      "unexpected reasoning variant",
+    const low = { ...model, variant: "low" };
+    const assistant = messages[1];
+    if (assistant?.type !== "assistant") throw new Error("Expected assistant fixture");
+    const attempt = inspectV2Attempt(
+      [
+        messages[0]!,
+        { ...assistant, id: "intermediate", model: low, content: [] },
+        assistant,
+        idle,
+      ],
+      "prompt",
     );
-    expect(verifiedAttemptModel(requested, requested)).toBe("provider/model");
-    expect(verifiedAttemptModel(model, requested)).toBe("provider/model");
-    expect(verifiedAttemptModel(requested, model)).toBe("provider/model");
+    if (attempt.kind !== "completed") throw new Error("Expected a completed attempt");
+    for (const models of [attempt.models, [low], [model, low]]) {
+      expect(() => validateAttemptModels(models, requested)).toThrow(
+        "unexpected reasoning variant",
+      );
+    }
+    expect(() => validateAttemptModels([requested, model], requested)).not.toThrow();
+    expect(() => validateAttemptModels([requested], model)).not.toThrow();
   });
 });
 
@@ -162,7 +176,7 @@ describe("OpenCode 2 review evidence", () => {
     expect(inspectV2Attempt([...messages, idle], "prompt")).toEqual({
       kind: "completed",
       text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}',
-      model: { providerID: "provider", id: "model" },
+      models: [{ providerID: "provider", id: "model" }],
       usage: [
         { tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }, cost: null },
       ],

@@ -50,7 +50,6 @@ export async function runV2Review(
   let promptMayBeRunning = false;
   let stream: AsyncIterator<unknown> | undefined;
   const eventsController = new AbortController();
-  let effectiveModel: string | undefined;
   const usage: ReviewUsage[] = [];
   try {
     signal.throwIfAborted();
@@ -144,7 +143,7 @@ export async function runV2Review(
           throw new Error(
             `OpenCode session ${attempt.outcome}${attempt.error ? `: ${attempt.error}` : "."}`,
           );
-        effectiveModel = verifiedAttemptModel(attempt.model, sessionModel);
+        validateAttemptModels(attempt.models, sessionModel);
         usage.push(...attempt.usage);
         return attempt.text;
       },
@@ -161,8 +160,7 @@ export async function runV2Review(
       diagnostics.push(`Schema validation succeeded on attempt ${resolved.attempt}.`);
     const report = { ...resolved.report };
     if (diagnostics.length) report.diagnostics = [...(report.diagnostics ?? []), ...diagnostics];
-    const result: OpenCodeReviewResult = { report, sessionId };
-    if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
+    const result: OpenCodeReviewResult = { report, sessionId, effectiveModel: model };
     const totalUsage = aggregateReviewUsage(usage);
     if (totalUsage) result.usage = totalUsage;
     return result;
@@ -204,22 +202,23 @@ export function validateV2Session(
   }
 }
 
-export function verifiedAttemptModel(actual: ModelRef, requested: ModelRef): string {
-  if (actual.providerID !== requested.providerID) {
-    throw new Error(`OpenCode used an unexpected provider: ${actual.providerID}.`);
+export function validateAttemptModels(models: readonly ModelRef[], requested: ModelRef) {
+  for (const actual of models) {
+    if (actual.providerID !== requested.providerID) {
+      throw new Error(`OpenCode used an unexpected provider: ${actual.providerID}.`);
+    }
+    if (actual.id !== requested.id) {
+      throw new Error(`OpenCode used an unexpected model: ${actual.id}.`);
+    }
+    // Assistant messages may omit the variant even when the session confirmed it.
+    if (
+      requested.variant !== undefined &&
+      actual.variant !== undefined &&
+      actual.variant !== requested.variant
+    ) {
+      throw new Error(`OpenCode used an unexpected reasoning variant: ${actual.variant}.`);
+    }
   }
-  if (actual.id !== requested.id) {
-    throw new Error(`OpenCode used an unexpected model: ${actual.id}.`);
-  }
-  // Assistant messages may omit the variant even when the session confirmed it.
-  if (
-    requested.variant !== undefined &&
-    actual.variant !== undefined &&
-    actual.variant !== requested.variant
-  ) {
-    throw new Error(`OpenCode used an unexpected reasoning variant: ${actual.variant}.`);
-  }
-  return `${actual.providerID}/${actual.id}`;
 }
 
 function hasReadOnlyAgentPermissions(
@@ -360,7 +359,8 @@ export function inspectV2Attempt(messages: readonly SessionMessageInfo[], prompt
   const usage = assistants.flatMap((message) =>
     message.tokens ? [{ tokens: message.tokens, cost: message.cost ?? null }] : [],
   );
-  return { kind: "completed" as const, text, model: final.model, usage };
+  const models = assistants.map((message) => message.model);
+  return { kind: "completed" as const, text, models, usage };
 }
 
 type V2CleanupClient = {
