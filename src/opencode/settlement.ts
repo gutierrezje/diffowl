@@ -35,7 +35,7 @@ export type ReviewTextSource = {
 
 export type ReconciliationResult =
   | { kind: "empty" }
-  | { kind: "intermediate"; messageId: string }
+  | { kind: "intermediate"; messageId: string; createdAt?: number }
   | ({ kind: "text"; text: string } & ReviewTextSource)
   | ({ kind: "review-error"; error: Error } & ReviewTextSource)
   | { kind: "transport-error"; error: Error };
@@ -59,6 +59,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
   let sessionIdle = false;
+  let storedFinal = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   let lastCheckedLength = 0;
@@ -69,8 +70,8 @@ export function createReviewSettlementCoordinator(options: {
   // payloads can lack timestamps, so keep identities already superseded too.
   const messageOrder = (source?: ReviewTextSource) => {
     if (!source?.messageId) return currentCreatedAt === undefined ? "unknown" : "stale";
-    if (source.messageId === currentMessageId) return "current";
     if (superseded.has(source.messageId)) return "stale";
+    if (source.messageId === currentMessageId) return "current";
     if (currentMessageId === undefined) return "newer";
     if (currentCreatedAt === undefined) return "unknown";
     // Once there is timestamped evidence, an unorderable ID cannot displace it.
@@ -105,30 +106,38 @@ export function createReviewSettlementCoordinator(options: {
     );
   };
 
-  // A message known to be a tool step on either channel cannot become
-  // the answer when an older snapshot arrives on the other channel.
-  const ignoreStep = (id: string) => {
-    superseded.add(id);
-    if (id !== currentMessageId) return;
-    currentMessageId = undefined;
-    currentCreatedAt = undefined;
-    currentModel = undefined;
-    fullResponse = "";
-    lastCheckedLength = 0;
+  const finishStoredReply = () => {
+    if (!sessionIdle || !storedFinal || !fullResponse) return false;
+    resolveCurrent();
+    return true;
   };
 
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
     if (settled || messageOrder(source) === "stale") return false;
 
-    if (source?.intermediate) {
-      if (incomingId) ignoreStep(incomingId);
+    if (source?.intermediate && incomingId) {
+      // Keep the cursor even though this step cannot provide the review.
+      // A delayed poll may still contain an older step without finish metadata.
+      superseded.add(incomingId);
+      if (incomingId !== currentMessageId) {
+        if (currentMessageId) superseded.add(currentMessageId);
+        currentCreatedAt = source.createdAt;
+      } else if (source.createdAt !== undefined) currentCreatedAt = source.createdAt;
+      currentMessageId = incomingId;
+      currentModel = undefined;
+      storedFinal = false;
+      fullResponse = "";
+      lastCheckedLength = 0;
       return false;
     }
     // Session idle has no prompt ID. Only a completed stored reply can
     // confirm that an open document is final, even when SSE lost a suffix.
     const finalSnapshot = source?.reconciled && source.completed;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
+    if (isNewMessage) storedFinal = false;
+    else if (storedFinal && !finalSnapshot) return false;
+    if (finalSnapshot) storedFinal = true;
     if (isNewMessage) {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
@@ -155,10 +164,7 @@ export function createReviewSettlementCoordinator(options: {
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
-    if (sessionIdle && finalSnapshot && fullResponse) {
-      resolveCurrent();
-      return true;
-    }
+    if (finishStoredReply()) return true;
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
     const lengthDelta = fullResponse.length - lastCheckedLength;
@@ -192,7 +198,11 @@ export function createReviewSettlementCoordinator(options: {
       const snapshot = cause ? poll : latest;
       let result = snapshot.result;
       // A persisted snapshot may predate a newer message received over the stream.
-      if (result.kind === "text" || result.kind === "review-error") {
+      if (
+        result.kind === "text" ||
+        result.kind === "review-error" ||
+        result.kind === "intermediate"
+      ) {
         const order = messageOrder(result);
         if (
           order === "stale" ||
@@ -201,7 +211,7 @@ export function createReviewSettlementCoordinator(options: {
           result = { kind: "empty" };
         }
       }
-      if (result.kind === "intermediate") ignoreStep(result.messageId);
+      if (result.kind === "intermediate") acceptText("", { ...result, intermediate: true });
       if (result.kind === "review-error") {
         settle({ kind: "reject", error: result.error });
         return;
@@ -246,6 +256,7 @@ export function createReviewSettlementCoordinator(options: {
     setSessionIdle: (idle) => {
       if (settled) return;
       sessionIdle = idle;
+      finishStoredReply();
     },
     finish: () => {
       if (settled) return;

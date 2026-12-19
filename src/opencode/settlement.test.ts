@@ -69,6 +69,77 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["stream", "poll"])(
+    "keeps the ordering cursor of a newer tool step from the %s",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"OLD","findings":[]}';
+      const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+      await vi.advanceTimersByTimeAsync(1000);
+      if (channel === "stream") {
+        coordinator.acceptAssistantMessage({
+          messageId: "B",
+          createdAt: 2,
+          intermediate: true,
+          text: undefined,
+          error: undefined,
+        });
+        snapshot.resolve({ kind: "text", messageId: "A", createdAt: 1, text });
+      } else {
+        snapshot.resolve(
+          extractSessionMessageResult(
+            {
+              data: [
+                {
+                  info: {
+                    role: "assistant",
+                    id: "B",
+                    parentID: "prompt",
+                    time: { created: 2 },
+                    finish: "tool-calls",
+                  },
+                  parts: [],
+                },
+              ],
+            },
+            { promptId: "prompt" },
+          ),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      coordinator.acceptText(text, { messageId: "A", createdAt: 1 });
+      coordinator.acceptText(final, { messageId: "C", createdAt: 3 });
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps completed stored text until idle unless superseded=%s",
+    async (superseded) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({
+          kind: "text",
+          messageId: "A",
+          createdAt: 1,
+          completed: true,
+          text: "malformed",
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(coordinator.isSettled()).toBe(false);
+      if (superseded) coordinator.acceptText("still streaming", { messageId: "B", createdAt: 2 });
+      coordinator.setSessionIdle(true);
+      expect(coordinator.isSettled()).toBe(!superseded);
+      if (superseded) coordinator.release();
+      else await expect(outcome.promise).resolves.toBe("malformed");
+    },
+  );
+
   it("uses the model of the streamed message whose text completes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();

@@ -197,6 +197,7 @@ describe("OpenCode v1 retry transport", () => {
     "tool-step",
     "old-poll",
     "missing-usage",
+    "final-usage",
     "partial-idle",
     "tool-document",
     "stored-tool",
@@ -259,6 +260,7 @@ describe("OpenCode v1 retry transport", () => {
           expect(effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
           if (variant === "stale-usage" || variant === "old-poll" || variant === "missing-usage")
             expect(review.usage?.tokens.input).toBe(3);
+          if (variant === "final-usage") expect(review.usage?.tokens.input).toBe(5);
         }
         expect(fixture.prompts).toHaveLength(repaired ? 3 : 2);
       } finally {
@@ -306,6 +308,7 @@ async function startFixture(variant: string, deadline: AbortController) {
   let releaseRetry = () => {};
   let pendingPrompt: ServerResponse | undefined;
   let oldPoll: ServerResponse | undefined;
+  const delayFirstPoll = ["old-poll", "missing-usage", "final-usage"].includes(variant);
   const json = (response: ServerResponse, value: BoundaryValue) => {
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
   };
@@ -473,19 +476,13 @@ async function startFixture(variant: string, deadline: AbortController) {
           return;
         }
         response.writeHead(204).end();
-        if ((variant === "old-poll" || variant === "missing-usage") && prompts.length === 1)
-          return emit("A", id, "partial");
-        if (
-          (variant === "old-poll" || variant === "missing-usage") &&
-          prompts.length === 2 &&
-          oldPoll
-        ) {
+        if (delayFirstPoll && prompts.length === 1) return emit("A", id, "partial");
+        if (delayFirstPoll && prompts.length === 2 && oldPoll) {
           const old = assistant("A", prompts[0]!, invalid);
-          json(oldPoll, [
-            variant === "missing-usage"
-              ? old
-              : { ...old, info: { ...old.info, tokens: tokens("C") } },
-          ]);
+          const info = { ...old.info, tokens: tokens("C") };
+          const stored =
+            variant === "final-usage" ? { ...info, time: { created: 3, completed: 4 } } : info;
+          json(oldPoll, [variant === "missing-usage" ? old : { ...old, info: stored }]);
         }
         if (prompts.length === 1 && variant.startsWith("first-")) {
           setImmediate(() => emitFailure(variant === "first-quota" ? "quota" : "session-error"));
@@ -560,7 +557,7 @@ async function startFixture(variant: string, deadline: AbortController) {
       });
     } else if (path === "/session/session/message") {
       const retryId = prompts[1];
-      if (variant === "old-poll" || variant === "missing-usage") {
+      if (delayFirstPoll) {
         if (retryId) return json(response, [assistant("B", retryId, valid("CURRENT_PROMPT"))]);
         oldPoll = response;
         emitPayload({

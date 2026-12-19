@@ -706,7 +706,7 @@ export function extractSessionMessageResult(
       };
     }
 
-    if (isIntermediateStep(info.finish)) return { kind: "intermediate", messageId };
+    if (isIntermediateStep(info.finish)) return { kind: "intermediate", ...source, messageId };
     if (!Array.isArray(parts)) continue;
     const textParts: string[] = [];
     for (const part of parts) {
@@ -757,15 +757,14 @@ async function reconcileSessionMessages(
         const id = nonEmptyString(info.id);
         const usage = parseAssistantUsage(info);
         if (!id || !usage) continue;
-        // A superseded poll can only fill a gap. A newer read still wins if
-        // that gap was filled while it was in flight.
+        // An older poll may fill a gap or finalize an unchanged estimate.
+        // It cannot replace a newer observation or publish a candidate.
         const current = usageByMessageId.get(id);
-        if (
-          current &&
-          (superseded ||
-            (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)))
-        )
-          continue;
+        if (current) {
+          if (current.attempt > knownPrompts.size) continue;
+          if (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)) continue;
+          if (superseded && info.time?.completed === undefined) continue;
+        }
         usageByMessageId.set(id, { usage, attempt: knownPrompts.size });
       }
     }
