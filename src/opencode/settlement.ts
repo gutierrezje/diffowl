@@ -9,7 +9,8 @@ export interface ReviewSettlementCoordinator {
     },
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
-  finish(options?: { requireCompleted: boolean }): void;
+  finish(): void;
+  setSessionIdle(idle: boolean): void;
   isSettled(): boolean;
   hasResponse(): boolean;
   reject(error: Error): void;
@@ -56,6 +57,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
   let currentCompleted = false;
+  let idleMessageId: string | undefined;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   let lastCheckedLength = 0;
@@ -102,6 +104,19 @@ export function createReviewSettlementCoordinator(options: {
     );
   };
 
+  // The idle event and completion metadata can arrive in either order.
+  const finishIdleReply = () => {
+    if (
+      !currentCompleted ||
+      !currentMessageId ||
+      idleMessageId !== currentMessageId ||
+      !fullResponse
+    )
+      return false;
+    resolveCurrent();
+    return true;
+  };
+
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
     if (settled || messageOrder(source) === "stale") return false;
@@ -135,6 +150,7 @@ export function createReviewSettlementCoordinator(options: {
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
+    if (finishIdleReply()) return true;
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
     const lengthDelta = fullResponse.length - lastCheckedLength;
@@ -218,9 +234,13 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text ?? "", source);
     },
     acceptText,
-    finish: (options) => {
+    setSessionIdle: (idle) => {
       if (settled) return;
-      if (options?.requireCompleted && !currentCompleted) return;
+      idleMessageId = idle ? currentMessageId : undefined;
+      finishIdleReply();
+    },
+    finish: () => {
+      if (settled) return;
       if (fullResponse.length > 0) {
         resolveCurrent();
         return;

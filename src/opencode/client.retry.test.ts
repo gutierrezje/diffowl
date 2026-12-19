@@ -183,83 +183,57 @@ describe("OpenCode v1 retry transport", () => {
     7000,
   );
 
-  it("ignores late unscoped failures and old replies while a retry is being sent", async () => {
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 6000);
-    const fixture = await startFixture("late-events", deadline);
-    try {
-      const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 20 });
-      const review = await runReview(
-        {
-          target: { kind: "staged" },
-          directory: "/repo",
-          config,
-          depth: "default",
-          onProgress: (event) => {
-            if (event.type === "tool") fixture.releaseRetry();
+  it.each([
+    "late-events",
+    "delayed-poll",
+    "late-idle",
+    "stale-usage",
+    "polled-completion",
+    "retry-error",
+    "retry-quota",
+  ] as const)(
+    "reconciles retry events for %s",
+    async (variant) => {
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), 6000);
+      const fixture = await startFixture(variant, deadline);
+      try {
+        const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 20 });
+        const result = runReview(
+          {
+            target: { kind: "staged" },
+            directory: "/repo",
+            config,
+            depth: "default",
+            onProgress: (event) => {
+              if (event.type === "tool") fixture.releaseRetry();
+            },
           },
-        },
-        "provider/model-1",
-        { kind: "backend-default" },
-        deadline.signal,
-      );
-      expect(review.report.summary).toBe("CURRENT_PROMPT");
-      expect(review.effectiveModel).toBe("fixture/B");
-      expect(fixture.prompts).toHaveLength(2);
-    } finally {
-      clearTimeout(timer);
-      await fixture.close();
-    }
-  }, 8000);
-
-  it("rejects stale poll results while the retry request is still in flight", async () => {
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 6000);
-    const fixture = await startFixture("delayed-poll", deadline);
-    try {
-      const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 20 });
-      const review = await runReview(
-        { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
-        "provider/model-1",
-        { kind: "backend-default" },
-        deadline.signal,
-      );
-      expect(review.report.summary).toBe("CURRENT_PROMPT");
-      expect(review.effectiveModel).toBe("fixture/B");
-      expect(fixture.prompts).toHaveLength(2);
-    } finally {
-      clearTimeout(timer);
-      await fixture.close();
-    }
-  }, 8000);
-
-  it("waits for a partial retry despite an earlier idle event", async () => {
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 6000);
-    const fixture = await startFixture("late-idle", deadline);
-    try {
-      const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 20 });
-      const review = await runReview(
-        {
-          target: { kind: "staged" },
-          directory: "/repo",
-          config,
-          depth: "default",
-          onProgress: (event) => {
-            if (event.type === "tool") fixture.releaseRetry();
-          },
-        },
-        "provider/model-1",
-        { kind: "backend-default" },
-        deadline.signal,
-      );
-      expect(review.report.summary).toBe("CURRENT_PROMPT");
-      expect(fixture.prompts).toHaveLength(2);
-    } finally {
-      clearTimeout(timer);
-      await fixture.close();
-    }
-  }, 8000);
+          "provider/model-1",
+          { kind: "backend-default" },
+          deadline.signal,
+        );
+        if (variant === "retry-error" || variant === "retry-quota") {
+          await expect(result).rejects.toThrow(
+            variant === "retry-error"
+              ? /timed out.*fixture failure/
+              : /timed out.*rate limit reached/,
+          );
+        } else {
+          const review = await result;
+          const repaired = variant === "polled-completion";
+          expect(review.report.summary).toBe(repaired ? "REPAIRED" : "CURRENT_PROMPT");
+          expect(review.effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
+          if (variant === "stale-usage") expect(review.usage?.tokens.input).toBe(3);
+        }
+        expect(fixture.prompts).toHaveLength(variant === "polled-completion" ? 3 : 2);
+      } finally {
+        clearTimeout(timer);
+        await fixture.close();
+      }
+    },
+    8000,
+  );
 
   it.each(["completed-invalid", "exhausted", "owned-error"] as const)(
     "handles an owned retry response for %s",
@@ -339,6 +313,24 @@ async function startFixture(variant: string, deadline: AbortController) {
             },
           },
     );
+  // Deliver the response only after the client has read all preceding stream events.
+  const afterStream = (release: () => void) => {
+    releaseRetry = () => {
+      releaseRetry = () => {};
+      release();
+    };
+    emitPayload({
+      type: "message.part.updated",
+      properties: {
+        part: {
+          type: "tool",
+          sessionID: "session",
+          tool: "read",
+          state: { status: "completed", title: "barrier" },
+        },
+      },
+    });
+  };
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path === "/global/event") {
@@ -375,43 +367,19 @@ async function startFixture(variant: string, deadline: AbortController) {
           emitFailure("session-error");
           emitFailure("quota");
           emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
-          emitPayload({
-            type: "message.part.updated",
-            properties: {
-              part: {
-                type: "tool",
-                sessionID: "session",
-                tool: "read",
-                state: { status: "completed", title: "barrier" },
-              },
-            },
-          });
-          releaseRetry = () => {
-            releaseRetry = () => {};
+          afterStream(() => {
             response.writeHead(204).end();
             emit("B", id, valid("CURRENT_PROMPT"));
-          };
+          });
           return;
         }
         if (variant === "late-idle" && prompts.length === 2) {
           emit("B", id, "partial response");
           emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
-          emitPayload({
-            type: "message.part.updated",
-            properties: {
-              part: {
-                type: "tool",
-                sessionID: "session",
-                tool: "read",
-                state: { status: "completed", title: "barrier" },
-              },
-            },
-          });
-          releaseRetry = () => {
-            releaseRetry = () => {};
+          afterStream(() => {
             response.writeHead(204).end();
             emit("B", id, valid("CURRENT_PROMPT"));
-          };
+          });
           return;
         }
         if (variant === "delayed-poll" && prompts.length === 2) {
@@ -422,6 +390,14 @@ async function startFixture(variant: string, deadline: AbortController) {
         if (prompts.length === 1 && variant.startsWith("first-")) {
           setImmediate(() => emitFailure(variant === "first-quota" ? "quota" : "session-error"));
         } else if (prompts.length === 1) setImmediate(() => emit("A", id, invalid));
+        if (prompts.length === 2 && (variant === "retry-error" || variant === "retry-quota")) {
+          emitFailure(variant === "retry-error" ? "session-error" : "quota");
+          afterStream(() => deadline.abort());
+        }
+        if (prompts.length === 2 && variant === "polled-completion") {
+          emit("B", id, "unstructured response");
+          emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
+        }
         if (prompts.length === 2 && variant === "owned-error") {
           setImmediate(() =>
             emitPayload({
@@ -466,6 +442,20 @@ async function startFixture(variant: string, deadline: AbortController) {
         return;
       }
       retryReads += 1;
+      if (variant === "retry-error" || variant === "retry-quota") return json(response, []);
+      if (variant === "polled-completion") {
+        const reply = assistant("B", retryId, "unstructured response");
+        return json(response, [
+          { ...reply, info: { ...reply.info, time: { created: 1, completed: 2 } } },
+        ]);
+      }
+      if (variant === "stale-usage") {
+        const reply = assistant("B", retryId, valid("CURRENT_PROMPT"));
+        emit("B", retryId, "partial");
+        return afterStream(() =>
+          json(response, [{ ...reply, info: { ...reply.info, tokens: tokens("A") } }]),
+        );
+      }
       if (variant === "delayed-poll") {
         json(response, [assistant("old", prompts[0] ?? "first", valid("OLD"))]);
         if (retryReads === 2) {

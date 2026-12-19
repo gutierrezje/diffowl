@@ -3,7 +3,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { z } from "zod";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { resolveReviewDocument, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
-import { ReviewCancelledError } from "../review/errors.js";
+import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import {
   createReviewSettlementCoordinator,
   type ReconciliationResult,
@@ -378,6 +378,7 @@ export async function runReview(
         rejectCandidate = reject;
       }),
     );
+    let sessionFailure: Error | undefined;
     const settlement = createReviewSettlementCoordinator({
       timeoutMs: remainingTimeoutMs(),
       reconcile: () =>
@@ -402,9 +403,29 @@ export async function runReview(
         effectiveModel = source?.model;
         resolveCandidate(text);
       },
-      reject: rejectCandidate,
+      reject: (error) => {
+        if (sessionFailure && error instanceof ReviewTimeoutError) {
+          rejectCandidate(
+            new ReviewTimeoutError(
+              `${error.message} Unattributed session failure: ${sessionFailure.message}`,
+              { cause: error },
+            ),
+          );
+        } else rejectCandidate(error);
+      },
     });
-    return { promptId, promise, settlement };
+    // Session events carry no prompt ID. On retries the active reply can still
+    // succeed, so keep an unowned error only as context for a timeout.
+    const onSessionFailure = (error: Error) => {
+      if (promptIds.size === 1) return settlement.reject(error);
+      sessionFailure = error;
+      onProgress?.({
+        type: "session",
+        sessionId,
+        message: `Unattributed session failure: ${error.message}`,
+      });
+    };
+    return { promptId, promise, settlement, onSessionFailure };
   };
 
   let attempt = createAttempt();
@@ -443,10 +464,7 @@ export async function runReview(
             });
             break;
           case "session-error":
-            // Session errors have no parent ID. After a retry, a late error
-            // may belong to the previous prompt. Owned assistant errors are
-            // still observed through the stream and reconciliation.
-            if (promptIds.size === 1) attempt.settlement.reject(normalized.error);
+            attempt.onSessionFailure(normalized.error);
             break;
           case "tool-part":
             onProgress?.({
@@ -481,6 +499,7 @@ export async function runReview(
             break;
           }
           case "session-status": {
+            if (normalized.status !== "idle") attempt.settlement.setSessionIdle(false);
             if (normalized.status === "retry") {
               const retryMessage = normalized.message ?? "unknown error";
               onProgress?.({
@@ -488,8 +507,8 @@ export async function runReview(
                 message: `OpenCode retrying: ${retryMessage}`,
                 sessionId,
               });
-              if (promptIds.size === 1 && isQuotaOrRateLimitError(retryMessage)) {
-                attempt.settlement.reject(
+              if (isQuotaOrRateLimitError(retryMessage)) {
+                attempt.onSessionFailure(
                   new Error(`Provider quota or rate limit reached: ${retryMessage}`),
                 );
               }
@@ -507,7 +526,8 @@ export async function runReview(
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
             // A delayed idle event from an earlier prompt cannot finish a
             // still-streaming reply to the retry.
-            attempt.settlement.finish({ requireCompleted: promptIds.size > 1 });
+            if (promptIds.size === 1) attempt.settlement.finish();
+            else attempt.settlement.setSessionIdle(true);
             break;
           default: {
             const _exhaustive: never = normalized;
@@ -701,6 +721,8 @@ async function reconcileSessionMessages(
   usageByMessageId: Map<string, ReviewUsage>,
 ): Promise<ReconciliationResult> {
   try {
+    // A stream update received during this request is fresher than the poll.
+    const usageAtRequest = new Map(usageByMessageId);
     const response = await client.session.messages({
       path: { id: sessionId },
       ...directoryOptions,
@@ -720,7 +742,9 @@ async function reconcileSessionMessages(
         if (!parentId || !promptIds.has(parentId)) continue;
         const id = nonEmptyString(info.id);
         const usage = parseAssistantUsage(info);
-        if (id && usage) usageByMessageId.set(id, usage);
+        if (id && usage && usageAtRequest.get(id) === usageByMessageId.get(id)) {
+          usageByMessageId.set(id, usage);
+        }
       }
     }
     return extractSessionMessageResult(response, { promptId });
