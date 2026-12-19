@@ -68,6 +68,24 @@ describe("resolveTargetCommit", () => {
 });
 
 describe("runReviewSkipChecks", () => {
+  it.each([{ files: [] }, { files: [docFile()] }])(
+    "does not skip a truncated diff with $files",
+    async ({ files }) => {
+      const snapshot = makeSnapshot(files);
+      snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+      const deps = makeDeps(snapshot);
+
+      const outcome = await runReviewSkipChecks(
+        skipInput(deps.executor, { persistEmptyDiff: true }),
+        deps,
+      );
+
+      expect(outcome.kind).toBe("continue");
+      expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+      expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
+    },
+  );
+
   it("returns a non-persisted empty-diff outcome when persistence is not requested", async () => {
     const deps = makeDeps(makeSnapshot([]));
     const inputTimings = [{ phase: "preflight", label: "Preflight", ms: 1 }];

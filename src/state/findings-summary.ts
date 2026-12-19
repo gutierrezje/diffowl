@@ -274,24 +274,36 @@ async function admitStagedRows(
   cwd: string | undefined,
   readStagedDiff: typeof getStagedDiff,
 ): Promise<SummaryRow[]> {
-  const stagedHash = await computeStagedDiffHash(diffOwlDir, cwd, readStagedDiff);
-  if (stagedHash === null) {
+  const stagedHashes = await computeStagedDiffHashes(diffOwlDir, cwd, readStagedDiff);
+  if (stagedHashes === null) {
     return [];
   }
-  return stagedRows.filter((row) => row.diffHash === stagedHash);
+  return stagedRows.filter((row) => stagedHashes.has(row.diffHash));
 }
 
-async function computeStagedDiffHash(
+async function computeStagedDiffHashes(
   diffOwlDir: string,
   cwd: string | undefined,
   readStagedDiff: typeof getStagedDiff,
-): Promise<string | null> {
+): Promise<Set<string> | null> {
   try {
     const staged = await readStagedDiff(cwd, { timeoutMs: STAGED_DIFF_TIMEOUT_MS });
-    // Must be computeDiffHash over DiffResult.raw — the same function over the same input that
-    // src/state/persist.ts hashed at review time. Any renormalization here would compare two
-    // different things and make the gate meaningless.
-    return computeDiffHash(staged.raw);
+    if (staged.diagnostics?.length) {
+      await logSummaryDegradation(
+        diffOwlDir,
+        "staged diff truncated",
+        staged.diagnostics.join(" "),
+      );
+      return null;
+    }
+    const hashes = new Set([computeDiffHash(staged.raw)]);
+    // Older reviews hashed Execa's default output, which removes one final LF or CRLF.
+    // Keep the exact hash for new reviews and also recognize that historical representation.
+    if (staged.raw.endsWith("\n")) {
+      const newlineLength = staged.raw.endsWith("\r\n") ? 2 : 1;
+      hashes.add(computeDiffHash(staged.raw.slice(0, -newlineLength)));
+    }
+    return hashes;
   } catch (error) {
     // Fail closed, not loud: D-03 states that if the staged diff cannot be produced inside the
     // budget, D-17 wins and nothing is injected. Excluding is the safe direction.

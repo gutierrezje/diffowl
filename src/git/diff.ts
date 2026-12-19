@@ -3,13 +3,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
+import { parseDiff, type DiffResult } from "./patch.js";
 
-export interface DiffResult {
-  files: DiffFile[];
-  raw: string;
-  summary: string;
-  diagnostics?: string[];
-}
+export {
+  parseDiff,
+  parseDiffPatches,
+  parseGitDiffLine,
+  parseCombinedDiffLine,
+  unescapePath,
+} from "./patch.js";
+export type { DiffFile, DiffPatch, DiffResult } from "./patch.js";
 
 export interface BranchDiffResult {
   baseRef: string;
@@ -30,23 +33,9 @@ export interface CommitComparison {
   scope: "first-parent" | "merge";
 }
 
-interface DiffFileBase {
-  path: string;
-  additions: number;
-  deletions: number;
-}
-
-export type DiffFile =
-  | (DiffFileBase & { status: "added" | "modified" | "deleted" })
-  | (DiffFileBase & { status: "renamed"; oldPath: string });
-
-type DiffFileDraft = DiffFileBase & {
-  sourcePath: string;
-  status: DiffFile["status"];
-};
-
 interface GitDiffSpawnOptions {
   maxBuffer: number;
+  stripFinalNewline: false;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeout?: number;
@@ -252,6 +241,7 @@ export async function getStagedDiff(
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
  * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
  * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(
   [subcommand, ...options]: [string, ...string[]],
@@ -266,9 +256,17 @@ async function collectGitDiff(
     subcommand,
     "--no-ext-diff",
     "--no-color",
+    "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--submodule=short",
+    "--ignore-submodules=none",
     ...options,
   ];
-  const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
+  const spawnOptions: GitDiffSpawnOptions = {
+    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    stripFinalNewline: false,
+  };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }
@@ -419,243 +417,9 @@ export async function hasCommits(): Promise<boolean> {
   }
 }
 
-export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
-  const drafts: DiffFileDraft[] = [];
-  const lines = raw.split(/\r?\n/).map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-  let combinedParentCount: number | undefined;
-
-  for (const line of lines) {
-    // Parse diff --git a/path b/path
-    const gitDiffPaths = parseGitDiffLine(line);
-    if (gitDiffPaths) {
-      combinedParentCount = undefined;
-      drafts.push({
-        sourcePath: gitDiffPaths.pathA,
-        path: gitDiffPaths.pathB,
-        status: "modified",
-        additions: 0,
-        deletions: 0,
-      });
-      continue;
-    }
-
-    // Parse diff --cc path / diff --combined path
-    const combinedPath = parseCombinedDiffLine(line);
-    if (combinedPath) {
-      combinedParentCount = undefined;
-      drafts.push({
-        sourcePath: combinedPath,
-        path: combinedPath,
-        status: "modified",
-        additions: 0,
-        deletions: 0,
-      });
-      continue;
-    }
-
-    const combinedHunk = line.match(/^(@{3,}) /);
-    if (combinedHunk) {
-      combinedParentCount = combinedHunk[1]!.length - 1;
-      continue;
-    }
-
-    const lastFile = drafts[drafts.length - 1];
-    if (lastFile) {
-      if (line.startsWith("rename to ")) {
-        lastFile.path = unescapePath(line.slice("rename to ".length));
-        lastFile.status = "renamed";
-        continue;
-      }
-
-      // Detect new files
-      if (line === "--- /dev/null") {
-        lastFile.status = "added";
-        continue;
-      }
-
-      // Detect deleted files
-      if (line === "+++ /dev/null") {
-        lastFile.status = "deleted";
-        continue;
-      }
-
-      if (combinedParentCount !== undefined) {
-        const prefix = line.slice(0, combinedParentCount);
-        if (prefix.length !== combinedParentCount || !/^[ +-]+$/.test(prefix)) continue;
-        if (prefix.includes("+")) {
-          lastFile.additions++;
-        } else if (prefix.includes("-")) {
-          lastFile.deletions++;
-        }
-      } else if (line.startsWith("+") && !line.startsWith("+++")) {
-        lastFile.additions++;
-      } else if (line.startsWith("-") && !line.startsWith("---")) {
-        lastFile.deletions++;
-      }
-    }
-  }
-
-  const files = drafts.map(finalizeDiffFile);
-  const summary = files
-    .map((file) => {
-      const path = file.status === "renamed" ? `${file.oldPath} -> ${file.path}` : file.path;
-      return `${statusSymbol(file.status)} ${path} (+${file.additions}/-${file.deletions})`;
-    })
-    .join("\n");
-
-  const result: DiffResult = { files, raw, summary };
-  if (diagnostics.length > 0) {
-    result.diagnostics = diagnostics;
-  }
-  return result;
-}
-
-function finalizeDiffFile(draft: DiffFileDraft): DiffFile {
-  const { sourcePath, path, status, additions, deletions } = draft;
-  if (status === "renamed") {
-    return { oldPath: sourcePath, path, status, additions, deletions };
-  }
-  return { path, status, additions, deletions };
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
-}
-
-export function parseGitDiffLine(line: string): { pathA: string; pathB: string } | null {
-  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-  if (!cleanLine.startsWith("diff --git ")) return null;
-  const content = cleanLine.slice("diff --git ".length);
-
-  const paths: string[] = [];
-  let i = 0;
-
-  while (i < content.length && paths.length < 2) {
-    // Skip whitespace
-    while (i < content.length && content[i] === " ") {
-      i++;
-    }
-    if (i >= content.length) break;
-
-    if (content[i] === '"') {
-      // Quoted/Escaped path
-      i++; // Skip open quote
-      const start = i;
-      while (i < content.length) {
-        if (content[i] === '"') {
-          break;
-        }
-        if (content[i] === "\\" && i + 1 < content.length) {
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      paths.push(decodeGitQuotedPath(content.slice(start, i)));
-      i++; // Skip close quote
-    } else {
-      // Unquoted path (extends to next space or end of string)
-      let start = i;
-      while (i < content.length && content[i] !== " ") {
-        i++;
-      }
-      paths.push(content.slice(start, i));
-    }
-  }
-
-  if (paths.length !== 2) return null;
-
-  let pathA = paths[0] ?? "";
-  let pathB = paths[1] ?? "";
-
-  // Robustly handle prefixes: check if both paths start with a prefix character in [abciow] followed by a slash
-  // and the prefix characters are different (since standard, mnemonic, etc. prefixes differ).
-  const matchA = pathA.match(/^([abciow])\//);
-  const matchB = pathB.match(/^([abciow])\//);
-
-  if (matchA && matchB && matchA[1] !== matchB[1]) {
-    pathA = pathA.slice(2);
-    pathB = pathB.slice(2);
-  } else if (pathA.startsWith("a/") && pathB.startsWith("b/")) {
-    pathA = pathA.slice(2);
-    pathB = pathB.slice(2);
-  }
-
-  return { pathA, pathB };
-}
-
-export function parseCombinedDiffLine(line: string): string | null {
-  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-  let content = "";
-  if (cleanLine.startsWith("diff --cc ")) {
-    content = cleanLine.slice("diff --cc ".length);
-  } else if (cleanLine.startsWith("diff --combined ")) {
-    content = cleanLine.slice("diff --combined ".length);
-  } else {
-    return null;
-  }
-
-  return unescapePath(content);
-}
-
-export function unescapePath(content: string): string {
-  if (content.startsWith('"') && content.endsWith('"')) {
-    return decodeGitQuotedPath(content.slice(1, -1));
-  }
-  return content;
-}
-
-function decodeGitQuotedPath(content: string): string {
-  const escapes = new Map([
-    ['"', '"'],
-    ["\\", "\\"],
-    ["a", "\x07"],
-    ["b", "\b"],
-    ["t", "\t"],
-    ["n", "\n"],
-    ["v", "\v"],
-    ["f", "\f"],
-    ["r", "\r"],
-  ]);
-  let path = "";
-  let i = 0;
-
-  while (i < content.length) {
-    if (content[i] !== "\\" || i + 1 >= content.length) {
-      path += content[i] ?? "";
-      i++;
-      continue;
-    }
-
-    const bytes: number[] = [];
-    while (content[i] === "\\" && /^[0-7]{3}/.test(content.slice(i + 1, i + 4))) {
-      bytes.push(Number.parseInt(content.slice(i + 1, i + 4), 8));
-      i += 4;
-    }
-    if (bytes.length > 0) {
-      path += Buffer.from(bytes).toString("utf-8");
-      continue;
-    }
-
-    path += escapes.get(content[i + 1] ?? "") ?? content[i + 1] ?? "";
-    i += 2;
-  }
-
-  return path;
-}
-
-function statusSymbol(status: DiffFile["status"]): string {
-  switch (status) {
-    case "added":
-      return "+";
-    case "deleted":
-      return "-";
-    case "renamed":
-      return ">";
-    default:
-      return "~";
-  }
 }
 
 const DOC_EXTENSIONS = new Set([".md", ".txt", ".rst", ".adoc"]);

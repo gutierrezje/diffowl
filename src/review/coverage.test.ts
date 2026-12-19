@@ -9,12 +9,12 @@ import { removeTempDir } from "../test/helpers.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 5 without focus when focus is unset", () => {
+  it("hashes version 6 without focus when focus is unset", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
     const legacy = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 5,
+          version: 6,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -28,12 +28,12 @@ describe("reviewPolicySha256", () => {
     expect(reviewPolicySha256(config, "default")).toBe(legacy);
   });
 
-  it("does not reuse version 3 checkpoints, which treated reference excerpts as required", () => {
+  it("does not reuse version 5 checkpoints, which could omit selected patches", () => {
     const config = DiffOwlConfigSchema.parse({});
-    const version3 = createHash("sha256")
+    const version5 = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 3,
+          version: 5,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -44,7 +44,7 @@ describe("reviewPolicySha256", () => {
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).not.toBe(version3);
+    expect(reviewPolicySha256(config, "default")).not.toBe(version5);
   });
 });
 

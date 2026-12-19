@@ -31,6 +31,7 @@ export const ReviewContextDegradationCodeSchema = z.enum([
   "render-ast-symbol-omitted",
   "render-ast-symbol-truncated",
   "render-diff-truncated",
+  "render-diff-missing",
   "render-reference-excerpt-omitted",
   "render-file-truncated",
   "related-file-truncated",
