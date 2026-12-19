@@ -23,7 +23,7 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
-  isGitlink?(path: string): Promise<boolean>;
+  fileModes?(paths: readonly string[]): Promise<ReadonlyMap<string, string>>;
   readModules(
     entries: ReadonlyMap<string, string>,
     maxBytes: number,
@@ -96,20 +96,7 @@ export function createGitContextSource(
   target: { kind: "staged" } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
-  const isGitlink = async (path: string): Promise<boolean> => {
-    const args =
-      target.kind === "staged"
-        ? ["ls-files", "--stage", "-z", "--", path]
-        : ["ls-tree", "-z", "--full-tree", target.sha, "--", path];
-    const { stdout } = await execa("git", ["--literal-pathspecs", ...args], {
-      cwd: root,
-      stripFinalNewline: false,
-    });
-    return stdout.split("\0").some((entry) => {
-      const separator = entry.indexOf("\t");
-      return entry.startsWith("160000 ") && separator !== -1 && entry.slice(separator + 1) === path;
-    });
-  };
+  const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths);
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
     const object = `${treeish}${path}`;
     try {
@@ -134,7 +121,7 @@ export function createGitContextSource(
     return {
       kind: "git-index",
       read,
-      isGitlink,
+      fileModes,
       readModules(entries, maxBytes, signal) {
         return readGitModules(root, entries, maxBytes, signal);
       },
@@ -148,7 +135,7 @@ export function createGitContextSource(
     kind: "git-commit",
     sha: target.sha,
     read,
-    isGitlink,
+    fileModes,
     readModules(entries, maxBytes, signal) {
       return readGitModules(root, entries, maxBytes, signal);
     },
@@ -156,6 +143,56 @@ export function createGitContextSource(
       return listCommitModules(root, target.sha, signal);
     },
   };
+}
+
+async function readGitFileModes(
+  root: string,
+  target: { kind: "staged" } | { kind: "commit"; sha: string },
+  paths: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+  const modes = new Map<string, string>();
+  const readBatch = async (batch: string[]) => {
+    if (batch.length === 0) return;
+    const args =
+      target.kind === "staged"
+        ? ["ls-files", "--stage", "--full-name", "-z"]
+        : ["ls-tree", "--full-tree", "-z", target.sha];
+    try {
+      const { stdout } = await execa(
+        "git",
+        ["--no-literal-pathspecs", ...args, "--", ...batch.map((path) => `:(top,literal)${path}`)],
+        { cwd: root, stripFinalNewline: false, maxBuffer: 2 * 1024 * 1024, timeout: 10_000 },
+      );
+      const requested = new Set(batch);
+      const pattern =
+        target.kind === "staged"
+          ? /^(\d{6}) [0-9a-f]+ 0\t(.*)$/s
+          : /^(\d{6}) (?:blob|tree|commit) [0-9a-f]+\t(.*)$/s;
+      for (const entry of stdout.split("\0")) {
+        const match = entry.match(pattern);
+        if (match && requested.has(match[2]!)) modes.set(match[2]!, match[1]!);
+      }
+    } catch {
+      // An unavailable batch must not prevent review of other paths.
+    }
+  };
+
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const path of new Set(paths)) {
+    const pathBytes = Buffer.byteLength(path) + 16;
+    if (pathBytes > 12_000) continue;
+    // Keep both process count and command-line length bounded, including on Windows.
+    if (batch.length >= 100 || bytes + pathBytes > 12_000) {
+      await readBatch(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(path);
+    bytes += pathBytes;
+  }
+  await readBatch(batch);
+  return modes;
 }
 
 function tooLarge(size: number, maxBytes: number): ContextSourceRead {

@@ -321,7 +321,7 @@ function fence(content: string, language = ""): string {
     longest = Math.max(longest, match[0].length);
   }
   const delimiter = "`".repeat(Math.max(3, longest + 1));
-  return `${delimiter}${language}\n${content}\n${delimiter}`;
+  return `${delimiter}${language}\n${content}${content.endsWith("\n") ? "" : "\n"}${delimiter}`;
 }
 
 function languageForPath(path: string): string {

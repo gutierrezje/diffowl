@@ -123,9 +123,8 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
-      if (
-        /^(?:index |old mode |new mode |new file mode |deleted file mode |--- |\+\+\+ )/.test(line)
-      ) {
+      // A mode change may precede rename headers and cannot establish the path by itself.
+      if (/^(?:index |new file mode |deleted file mode |--- |\+\+\+ )/.test(line)) {
         hasFileMetadata = true;
       }
       const mode =

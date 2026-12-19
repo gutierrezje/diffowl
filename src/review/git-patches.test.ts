@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
 import { getStagedDiff, parseDiff } from "../git/diff.js";
 import { buildReviewContextFromDiff, loadReviewSnapshot, renderReviewContext } from "./context.js";
+import { createGitContextSource } from "./context-source.js";
 
 const roots: string[] = [];
 
@@ -329,6 +330,93 @@ describe("Git patches in the default review context", () => {
       });
     },
   );
+
+  it("does not mistake mode headers for proof of a truncated rename path", async () => {
+    const { root, git, put } = await createRepository();
+    await put("x", "unchanged content\n");
+    await git("add", "-A");
+    await git("commit", "--quiet", "-m", "base");
+    await put("y b/x b/y", "unchanged content\n");
+    await rm(join(root, "x"));
+    await git("add", "-A");
+    await git("update-index", "--chmod=+x", "y b/x b/y");
+    const patch = await git("diff", "--cached", "--patch");
+    const cutoff = patch.indexOf("\nsimilarity index");
+    expect(cutoff).toBeGreaterThan(0);
+    const raw = patch.slice(0, cutoff + 1);
+    expect(raw).toContain("diff --git a/x b/y b/x b/y\nold mode 100644\nnew mode 100755\n");
+
+    const parsed = parseDiff(raw, ["Git diff output exceeded 2 MB"]);
+    expect(parsed.raw).toBe(raw);
+    expect(parsed.files).toEqual([]);
+  });
+
+  it("preserves Git's final newline so a complete rename destination survives truncation", async () => {
+    const { root, git, put } = await createRepository();
+    await put("old name", "content\n");
+    await git("add", "-A");
+    await git("commit", "--quiet", "-m", "base");
+    await rename(join(root, "old name"), join(root, "new name"));
+    await git("add", "-A");
+    const diff = await getStagedDiff(root);
+    expect(diff.raw.endsWith("\n")).toBe(true);
+    expect(diff.raw).toContain("rename to new name\n");
+    expect(parseDiff(diff.raw, ["Git diff output exceeded 2 MB"]).files).toEqual([
+      { path: "new name", oldPath: "old name", status: "renamed", additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it("keeps unrelated files when a moved file's Git mode lookup fails", async () => {
+    const { root, git, put } = await createRepository();
+    await put("old name", "content\n");
+    await put("kept.txt", "before\n");
+    await git("add", "-A");
+    await git("commit", "--quiet", "-m", "base");
+    await rename(join(root, "old name"), join(root, "new name"));
+    await put("kept.txt", "after\n");
+    await git("add", "-A");
+    await git("commit", "--quiet", "-m", "change");
+    const snapshot = await loadReviewSnapshot(root, { kind: "commit", ref: "HEAD" });
+    const badSource = createGitContextSource(root, { kind: "commit", sha: "0".repeat(40) });
+    snapshot.source = { ...snapshot.source, fileModes: badSource.fileModes! };
+
+    const context = await buildReviewContextFromDiff(
+      snapshot,
+      DiffOwlConfigSchema.parse({}),
+      "shallow",
+    );
+    expect(context.changedFiles.find((file) => file.file.path === "kept.txt")?.content.status).toBe(
+      "loaded",
+    );
+    expect(context.changedFiles.find((file) => file.file.path === "new name")?.content).toEqual({
+      status: "skipped",
+      reason: "Git file mode unavailable",
+    });
+    expect(context.degradations).toContainEqual({ code: "changed-file-unavailable", count: 1 });
+  });
+
+  it("looks up literal root-relative gitlink paths from a subdirectory and pinned tree", async () => {
+    const { root, git, put } = await createRepository();
+    await mkdir(join(root, "nested"));
+    const path = "sub[1]";
+    await put("sub1", "not a gitlink\n");
+    await git("add", "--", "sub1");
+    await git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},${path}`);
+    await git("commit", "--quiet", "-m", "base");
+    const commit = await git("rev-parse", "HEAD");
+    const index = createGitContextSource(join(root, "nested"), { kind: "staged" });
+    const pinned = createGitContextSource(join(root, "nested"), { kind: "commit", sha: commit });
+
+    expect(Object.fromEntries((await index.fileModes?.([path, "sub1"])) ?? [])).toEqual({
+      [path]: "160000",
+      sub1: "100644",
+    });
+    await git("update-index", "--force-remove", "--", path);
+    expect(Object.fromEntries((await pinned.fileModes?.([path, "sub1"])) ?? [])).toEqual({
+      [path]: "160000",
+      sub1: "100644",
+    });
+  });
 });
 
 async function createRepository() {

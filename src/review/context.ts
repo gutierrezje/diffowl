@@ -166,13 +166,24 @@ export async function buildReviewContextFromDiff(
       previous ? previous.concat(patch.changedLines) : patch.changedLines,
     );
   }
+  // Pure renames and copies have no index mode in the patch. Resolve their modes together
+  // against the same Git source as the diff before reading any file contents.
+  const movePaths = reviewableFiles
+    .filter((file) => modeLessMoves.has(file.path))
+    .map((file) => file.path);
+  const modes =
+    source.kind !== "worktree" && movePaths.length > 0 && source.fileModes
+      ? await source.fileModes(movePaths).catch(() => new Map<string, string>())
+      : new Map<string, string>();
   const changedFileResults = await Promise.all(
     reviewableFiles.map(async (file) => {
-      // Pure renames and copies have no index mode in the patch.
-      const isGitlink =
-        gitlinks.has(file.path) ||
-        (modeLessMoves.has(file.path) && (await source.isGitlink?.(file.path)) === true);
-      return buildChangedFileContext(source, file, changedLines.get(file.path) ?? [], isGitlink);
+      const mode =
+        gitlinks.has(file.path) || modes.get(file.path) === "160000"
+          ? "gitlink"
+          : source.kind !== "worktree" && modeLessMoves.has(file.path) && !modes.has(file.path)
+            ? "unavailable"
+            : "file";
+      return buildChangedFileContext(source, file, changedLines.get(file.path) ?? [], mode);
     }),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
@@ -222,13 +233,13 @@ async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
   changedLines: number[],
-  isGitlink: boolean,
+  mode: "file" | "gitlink" | "unavailable",
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
-  if (file.status === "deleted" || isGitlink) {
+  if (file.status === "deleted" || mode !== "file") {
     return {
       fileContext: {
         file,
@@ -239,11 +250,16 @@ async function buildChangedFileContext(
         // Gitlinks name commits in another repository, so there is no file to read here.
         content: {
           status: "skipped",
-          reason: file.status === "deleted" ? "deleted file" : "Git submodule",
+          reason:
+            file.status === "deleted"
+              ? "deleted file"
+              : mode === "gitlink"
+                ? "Git submodule"
+                : "Git file mode unavailable",
         },
       },
       diagnostics: [],
-      degradations: [],
+      degradations: mode === "unavailable" ? [{ code: "changed-file-unavailable", count: 1 }] : [],
     };
   }
 

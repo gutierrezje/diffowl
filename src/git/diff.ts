@@ -35,6 +35,7 @@ export interface CommitComparison {
 
 interface GitDiffSpawnOptions {
   maxBuffer: number;
+  stripFinalNewline: false;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeout?: number;
@@ -262,7 +263,10 @@ async function collectGitDiff(
     "--ignore-submodules=none",
     ...options,
   ];
-  const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
+  const spawnOptions: GitDiffSpawnOptions = {
+    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    stripFinalNewline: false,
+  };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }
