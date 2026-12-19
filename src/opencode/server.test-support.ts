@@ -77,7 +77,7 @@ export function useServerFixture() {
       execa: (command, args, options) => {
         const reply = (stdout: string) => Promise.resolve({ stdout });
         const pid = pidFile.read() ?? "11111";
-        if (command === "powershell" && args?.includes("-NonInteractive"))
+        if (command === "powershell" && args?.some((arg) => arg.includes("MSFT_NetTCPConnection")))
           return reply(pid + "\r\n" + windowsImage);
         if (command === "which" || command === "readlink") return reply("/bin/opencode");
         if (command === "lsof" && args?.includes("-d")) return reply("ftxt\nn/bin/opencode");

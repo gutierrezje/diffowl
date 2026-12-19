@@ -11,7 +11,7 @@ import { createVerifiedTransport } from "./connection.js";
 import { ensureServer, defaultServerDependencies } from "./server.js";
 import { createV2Client } from "./v2-server.js";
 
-it.each(["missing tool", "same process", "replacement", "unrelated image"])(
+it.each(["missing tool", "same process", "replacement", "unrelated image", "web"])(
   "only restarts a verified listener when health resets (%s)",
   async (scenario) => {
     const dir = await mkdtemp(join(tmpdir(), "diffowl-listener-"));
@@ -44,14 +44,17 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
         execa: async (command, args = []) => {
           if (scenario === "missing tool")
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
-          if (command === "powershell" && args.includes("-NonInteractive"))
+          if (args[0] === "--version") return { stdout: "1.19.6" };
+          const subcommand = scenario === "web" ? "web" : "serve";
+          if (command === "powershell" && args.some((arg) => arg.includes("MSFT_NetTCPConnection")))
             return { stdout: `11111\r\nC:\\bin\\${image}.exe` };
           if (command === "netstat")
             return { stdout: `TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING ${current}` };
           if (command === "which") return { stdout: "/bin/opencode" };
           if (command === "readlink") return { stdout: "/bin/" + image };
-          if (command !== "lsof")
-            return { stdout: image === "node" ? "node opencode-proxy.js" : "opencode serve" };
+          if (command === "cat") return { stdout: [image, subcommand, ""].join("\0") };
+          if (args.includes("comm=")) return { stdout: image };
+          if (command !== "lsof") return { stdout: image + " " + subcommand };
           if (args.includes("-d")) return { stdout: "ftxt\nn/bin/" + image };
           if (!args.includes("-Fpun")) return { stdout: String(current) };
           if (!clientPort) await once(server, "connection");
@@ -62,6 +65,9 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
       if (scenario === "missing tool") {
         await expect(result).rejects.toThrow(process.platform === "win32" ? "PowerShell" : "lsof");
         expect(requests).toEqual([]);
+      } else if (scenario === "web") {
+        await expect(result).rejects.toThrow(/already in use/);
+        expect(requests).toEqual(["/global/health"]);
       } else if (scenario === "unrelated image") {
         await expect(result).rejects.toThrow(/executable/);
         expect(requests).toEqual(["/global/health"]);

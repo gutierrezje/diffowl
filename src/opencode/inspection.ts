@@ -24,7 +24,7 @@ export class DeletedListenerImageError extends Error {
 // addition to an account-owned loopback socket.
 export async function listenerProcessId(
   port: number,
-  identity: "owner" | "installed" | "restart",
+  identity: "owner" | "installed" | { command: string },
   dependencies: ServerDependencies,
   signal: AbortSignal | undefined,
   { pid: expectedPid, clientPort }: { pid: number | undefined; clientPort?: number },
@@ -136,14 +136,16 @@ async function matchesOpenCodeImage(
   image: string,
   dependencies: ServerDependencies,
   signal: AbortSignal | undefined,
-  identity: "installed" | "restart",
+  identity: "installed" | { command: string },
 ): Promise<boolean> {
   const windows = process.platform === "win32";
   const paths = windows ? win32 : posix;
   if (!paths.isAbsolute(image)) return false;
   return withExecutableLookupDeadline(signal, async (check) => {
     let command: string | undefined;
-    if (windows) command = await dependencies.windowsOpenCode(check);
+    if (windows)
+      command =
+        identity === "installed" ? await dependencies.windowsOpenCode(check) : identity.command;
     else {
       try {
         command = (await inspectCommand("which", ["opencode"], dependencies, check))
@@ -160,11 +162,7 @@ async function matchesOpenCodeImage(
     let executable = command;
     if (windows && win32.extname(command).toLowerCase() !== ".exe") {
       // Before authentication we only accept the OpenCode 2 package.
-      const major =
-        identity === "restart"
-          ? supportedMajor(await readVersion(command, dependencies, check))
-          : 2;
-      executable = await windowsOpenCodeExecutable(command, major, dependencies.access);
+      executable = await windowsOpenCodeExecutable(command, 2, dependencies.access);
     }
     check.throwIfAborted();
     const [expected, actual] = await Promise.all([
@@ -195,7 +193,7 @@ export async function inspectServerArguments(
     if (image.endsWith(" (deleted)")) throw new DeletedListenerImageError("Process " + pid);
     if (
       !name.test(posix.basename(image)) &&
-      !(await matchesOpenCodeImage(image, dependencies, signal, "restart"))
+      !(await matchesOpenCodeImage(image, dependencies, signal, "installed"))
     )
       return [];
     // argv[0] is chosen by the caller. Only the kernel image identifies the process.

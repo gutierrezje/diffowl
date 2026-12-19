@@ -332,24 +332,26 @@ async function startServer(
 ) {
   record.prepare();
   signal?.throwIfAborted();
+  const { command, major } = await resolveServerCommand(dependencies, signal);
+  signal?.throwIfAborted();
+  const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
+  signal?.throwIfAborted();
+
   const expectedPid = health?.listenerPid;
   if (
     expectedPid !== undefined &&
-    (await stopListenerForRestart(port, expectedPid, dependencies, signal))
+    (await stopListenerForRestart(port, expectedPid, command, dependencies, signal))
   ) {
     await waitUntilPortFree(port, dependencies, signal);
     record.remove(String(expectedPid));
   } else if (health?.healthy) {
     throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
-  } else if (await isPortListening(port, dependencies, signal)) {
+  } else if (await findListenerPid(port, dependencies, signal)) {
     throw new Error(
       `Port ${port} is already in use by a non-OpenCode process. Stop that process or configure a different DiffOwl server port.`,
     );
   }
 
-  const { command, major } = await resolveServerCommand(dependencies, signal);
-  signal?.throwIfAborted();
-  const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
   signal?.throwIfAborted();
   const child = dependencies.execa(command, ["serve", "--port", String(port)], {
     detached: true,
@@ -437,12 +439,7 @@ async function stopLockedServer(
   signal?: AbortSignal,
 ) {
   const directory = dependencies.getDiffOwlDir();
-  const [listener, other] = new Set(await findListenerPids(port, dependencies, signal));
-  signal?.throwIfAborted();
-  if (other !== undefined)
-    throw new Error(
-      `Multiple processes are listening on port ${port}. Stop the intended server manually.`,
-    );
+  const listener = await findListenerPid(port, dependencies, signal);
 
   // Only consult the PID file for a child that has not started listening.
   const recorded = listener === undefined ? readServerPid(directory) : null;
@@ -462,13 +459,13 @@ async function stopLockedServer(
 async function stopListenerForRestart(
   port: number,
   expectedPid: number,
+  command: string,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const pids = await findListenerPids(port, dependencies, signal);
-  signal?.throwIfAborted();
-  if (!pids.length) return false;
-  if (!pids.includes(expectedPid)) {
+  const listener = await findListenerPid(port, dependencies, signal);
+  if (listener === undefined) return false;
+  if (listener !== expectedPid) {
     throw new Error(
       `The listener on port ${port} changed during the OpenCode health check. Retry the operation.`,
     );
@@ -476,7 +473,7 @@ async function stopListenerForRestart(
 
   // A reset is not an OpenCode handshake. A command line mentioning
   // "opencode" can belong to a proxy or a different application.
-  const installed = await listenerProcessId(port, "restart", dependencies, signal, {
+  const installed = await listenerProcessId(port, { command }, dependencies, signal, {
     pid: expectedPid,
   });
   signal?.throwIfAborted();
@@ -487,27 +484,28 @@ async function stopListenerForRestart(
   }
 
   try {
-    dependencies.kill(expectedPid, "SIGTERM");
+    return (await stopOpenCodeProcess(expectedPid, dependencies, signal)) === "stopped";
   } catch (error) {
-    if (isProcessMissingError(error)) {
-      return false;
-    }
+    signal?.throwIfAborted();
     throw new Error(
       `Could not stop unhealthy OpenCode server on port ${port}: ${describeError(error)}`,
     );
   }
-
-  return true;
 }
 
-async function isPortListening(
+async function findListenerPid(
   port: number,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
-): Promise<boolean> {
-  const pids = await findListenerPids(port, dependencies, signal);
+) {
+  const [listener, other] = new Set(await findListenerPids(port, dependencies, signal));
   signal?.throwIfAborted();
-  return pids.length > 0;
+  if (other !== undefined)
+    throw new Error(
+      `Multiple processes are listening on port ${port}. Stop the intended server manually.`,
+    );
+
+  return listener;
 }
 
 async function findListenerPids(
@@ -517,7 +515,7 @@ async function findListenerPids(
 ): Promise<number[]> {
   const windows = process.platform === "win32";
   const tool = windows ? "netstat" : "lsof";
-  const args = windows ? ["-ano"] : ["-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"];
+  const args = windows ? ["-ano"] : ["-w", "-nP", "-tiTCP:" + String(port), "-sTCP:LISTEN"];
   try {
     const stdout = await inspectCommand(tool, args, dependencies, signal);
     return windows ? parseWindowsListeners(stdout, port) : parsePids(stdout);
@@ -582,11 +580,11 @@ async function waitUntilPortFree(
 ): Promise<void> {
   const deadline = Date.now() + PORT_RELEASE_WAIT_MS;
   while (Date.now() < deadline) {
-    if (!(await isPortListening(port, dependencies, signal))) return;
+    if (!(await findListenerPid(port, dependencies, signal))) return;
     await sleep(PORT_RELEASE_POLL_MS, signal);
   }
 
-  if (await isPortListening(port, dependencies, signal)) {
+  if (await findListenerPid(port, dependencies, signal)) {
     throw new Error(
       `OpenCode server on port ${port} did not stop within ${PORT_RELEASE_WAIT_MS}ms. Retry: diffowl server stop && diffowl server start`,
     );
