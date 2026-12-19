@@ -1,6 +1,6 @@
 import { execa } from "execa";
-import { access, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { access, readFile, realpath } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
@@ -616,32 +616,26 @@ async function stopOpenCodeProcess(
             signal,
           )
         : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
-    const line = command.trim();
+    let line = command.trim();
     if (!line) throw new Error("No command line returned.");
-    // Only the exact invocation we launch can identify a child before it listens.
-    const serve =
-      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+(serve(?:\s.*)?)$/i;
-    const args = serve.exec(line)?.[1];
-    if (managedPort !== undefined) {
-      if (!args) return "stale";
-      if (args !== `serve --port ${managedPort}`) return "unrelated";
-    } else if (!args) {
-      // Unix ps prints paths with spaces unquoted. Check the listener's
-      // executable separately instead of treating arguments as part of the path.
-      if (
-        process.platform === "win32" ||
-        !line.startsWith("/") ||
-        !/\/opencode serve(?:\s|$)/.test(line)
-      )
-        return "stale";
-      const image = await inspectCommand(
-        "ps",
-        ["-p", String(pid), "-o", "comm="],
-        dependencies,
-        signal,
-      );
-      if (!/^(?:.*\/)?opencode$/.test(image.trim())) return "stale";
+    // ps flattens Unix paths and arguments. Recover the executable boundary
+    // before matching the subcommand, including when the path contains spaces.
+    if (process.platform !== "win32" && line.startsWith("/")) {
+      const image =
+        process.platform === "linux"
+          ? (await readFile(`/proc/${pid}/cmdline`, { encoding: "utf8", signal })).split("\0", 1)[0]
+          : (
+              await inspectCommand("ps", ["-p", String(pid), "-o", "comm="], dependencies, signal)
+            ).trim();
+      if (!image || !line.startsWith(image + " ")) return "stale";
+      line = basename(image) + line.slice(image.length);
     }
+    const args =
+      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+(serve(?:\s.*)?)$/i.exec(
+        line,
+      )?.[1];
+    if (!args) return "stale";
+    if (managedPort !== undefined && args !== `serve --port ${managedPort}`) return "unrelated";
   } catch (cause) {
     signal?.throwIfAborted();
     // Inspection can fail because the process has already exited.
