@@ -377,6 +377,29 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each([false, true])(
+    "checks the original poll cursor if the final read fails, stream advanced = %s",
+    async (advanced) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const poll = deferred<ReconciliationResult>();
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"saved","findings":[]}';
+      const reconcile = vi
+        .fn<() => Promise<ReconciliationResult>>()
+        .mockReturnValueOnce(poll.promise)
+        .mockResolvedValue({ kind: "transport-error", error: new Error("offline") });
+      const coordinator = createCoordinator(outcome, { timeoutMs: 1500, reconcile });
+      coordinator.acceptText("partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1500);
+      if (advanced) coordinator.acceptText("new partial", { messageId: "second" });
+      poll.resolve({ kind: "text", messageId: "untimed", text });
+      if (advanced)
+        await expect(outcome.promise).rejects.toThrow("Last session reconciliation error: offline");
+      else await expect(outcome.promise).resolves.toBe(text);
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("preserves a timeout that fires during in-flight reconciliation", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();

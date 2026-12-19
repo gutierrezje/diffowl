@@ -143,24 +143,32 @@ export function createReviewSettlementCoordinator(options: {
     return false;
   };
 
+  const readSnapshot = async () => {
+    const messageAtRequest = currentMessageId;
+    return { messageAtRequest, result: await options.reconcile() };
+  };
+
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
     try {
       const startedBeforeDeadline = !timeoutRequested;
-      let messageAtRequest = currentMessageId;
-      let result = await options.reconcile();
-      // A poll started before the deadline can miss a later saved review. Take one
-      // bounded snapshot after it finishes, unless the stream or user settled first.
-      if (startedBeforeDeadline && timeoutRequested && !settled) {
-        messageAtRequest = currentMessageId;
-        result = await options.reconcile();
-      }
+      const poll = await readSnapshot();
+      // A poll started before the deadline can miss a later saved review.
+      const latest =
+        startedBeforeDeadline && timeoutRequested && !settled ? await readSnapshot() : poll;
       if (settled) return;
+      // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
+      const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
+      const snapshot = cause ? poll : latest;
+      let result = snapshot.result;
       // A persisted snapshot may predate a newer message received over the stream.
       if (result.kind === "text" || result.kind === "review-error") {
         const order = messageOrder(result);
-        if (order === "stale" || (order === "unknown" && currentMessageId !== messageAtRequest)) {
+        if (
+          order === "stale" ||
+          (order === "unknown" && currentMessageId !== snapshot.messageAtRequest)
+        ) {
           result = { kind: "empty" };
         }
       }
@@ -171,7 +179,6 @@ export function createReviewSettlementCoordinator(options: {
       if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
         return;
       if (!timeoutRequested) return;
-      const cause = result.kind === "transport-error" ? result.error : undefined;
       const suffix = cause ? ` Last session reconciliation error: ${cause.message}` : "";
       settle({
         kind: "reject",
