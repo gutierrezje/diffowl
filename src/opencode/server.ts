@@ -14,6 +14,7 @@ const MAX_RETRIES = 10;
 const PORT_RELEASE_WAIT_MS = 5000;
 const PORT_RELEASE_POLL_MS = 200;
 
+const versionPattern = /\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?/;
 const ServerHealthResponseSchema = z.object({
   healthy: z.boolean(),
   version: z.string().optional(),
@@ -47,7 +48,7 @@ type ServerCommandResult = Promise<{ stdout: string | undefined }> & {
 
 const defaultDependencies: ServerDependencies = {
   fetch: async (input, init) => {
-    const response = await fetch(input, { ...init, redirect: "error" });
+    const response = await fetch(input, { ...init, redirect: "manual" });
     return {
       ok: response.ok,
       status: response.status,
@@ -98,7 +99,7 @@ export async function getServerHealth(
     });
     receivedResponse = true;
     if (!response.ok) {
-      return response.status !== undefined && [401, 403, 404].includes(response.status)
+      return response.status !== undefined && response.status >= 300 && response.status < 500
         ? denied
         : null;
     }
@@ -106,7 +107,11 @@ export async function getServerHealth(
     signal?.throwIfAborted();
     if (!parsed.success) return denied;
     const { healthy, version } = parsed.data;
-    if (version !== undefined && !/^1\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) return denied;
+    if (
+      version !== undefined &&
+      (!version.startsWith("1.") || version.match(versionPattern)?.[0] !== version)
+    )
+      return denied;
     return version === undefined ? { healthy } : { healthy, version };
   } catch {
     signal?.throwIfAborted();
@@ -132,7 +137,7 @@ export async function getInstalledOpencodeVersion(
 async function inspectInstallation(dependencies: ServerDependencies) {
   const command = process.platform === "win32" ? dependencies.windowsOpenCode() : "opencode";
   const { stdout } = await dependencies.execa(command, ["--version"], { timeout: 5000 });
-  const version = stdout?.match(/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/)?.[1] ?? null;
+  const version = stdout?.match(versionPattern)?.[0] ?? null;
   return { command, version };
 }
 
@@ -172,7 +177,7 @@ export async function ensureServer(
       throw new Error(`Unsupported OpenCode version ${cliVersion}. Use OpenCode 1.`);
     }
     if (health.version && cliVersion && health.version !== cliVersion) {
-      if (!(await stopServer(port, dependencies))) {
+      if (!(await stopServer(port, dependencies, signal))) {
         throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
       }
     } else {
@@ -181,7 +186,7 @@ export async function ensureServer(
   }
 
   signal?.throwIfAborted();
-  const stoppedUnhealthyListener = await stopUnhealthyServerListener(port, dependencies);
+  const stoppedUnhealthyListener = await stopUnhealthyServerListener(port, dependencies, signal);
   if (stoppedUnhealthyListener) {
     await waitUntilPortFree(port, dependencies, signal);
   } else if (await isPortListening(port, dependencies)) {
@@ -257,9 +262,10 @@ export async function readManagedServerPid(
 export async function stopServer(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  if (await stopManagedServer(dependencies)) {
-    await waitUntilPortFree(port, dependencies);
+  if (await stopManagedServer(dependencies, signal)) {
+    await waitUntilPortFree(port, dependencies, signal);
     return true;
   }
 
@@ -272,6 +278,7 @@ export async function stopServer(
     return false;
   }
 
+  signal?.throwIfAborted();
   try {
     dependencies.kill(listenerPid, "SIGTERM");
   } catch {
@@ -279,11 +286,14 @@ export async function stopServer(
   }
 
   await cleanupPidFile(dependencies);
-  await waitUntilPortFree(port, dependencies);
+  await waitUntilPortFree(port, dependencies, signal);
   return true;
 }
 
-async function stopManagedServer(dependencies: ServerDependencies): Promise<boolean> {
+async function stopManagedServer(
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const dir = dependencies.getDiffOwlDir();
   const pidFile = join(dir, "server.pid");
 
@@ -317,6 +327,7 @@ async function stopManagedServer(dependencies: ServerDependencies): Promise<bool
     return false;
   }
 
+  signal?.throwIfAborted();
   try {
     dependencies.kill(pid, "SIGTERM");
   } catch {
@@ -333,12 +344,14 @@ async function stopManagedServer(dependencies: ServerDependencies): Promise<bool
 async function stopUnhealthyServerListener(
   port: number,
   dependencies: ServerDependencies,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const listenerPid = await findOpencodeListenerPid(port, dependencies);
   if (listenerPid === null) {
     return false;
   }
 
+  signal?.throwIfAborted();
   try {
     dependencies.kill(listenerPid, "SIGTERM");
   } catch (error) {
@@ -468,12 +481,13 @@ async function waitUntilPortFree(
 }
 
 async function isOpencodeProcess(pid: number, dependencies: ServerDependencies): Promise<boolean> {
-  const isWin = process.platform === "win32";
+  const inspect = (command: string, args: string[]) =>
+    dependencies.execa(command, args, { timeout: 5000 });
 
   try {
-    if (isWin) {
+    if (process.platform === "win32") {
       try {
-        const { stdout } = await dependencies.execa("powershell", [
+        const { stdout } = await inspect("powershell", [
           "-NoProfile",
           "-Command",
           `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
@@ -484,7 +498,7 @@ async function isOpencodeProcess(pid: number, dependencies: ServerDependencies):
       } catch {}
 
       try {
-        const { stdout } = await dependencies.execa("wmic", [
+        const { stdout } = await inspect("wmic", [
           "process",
           "where",
           `ProcessId=${pid}`,
@@ -496,17 +510,11 @@ async function isOpencodeProcess(pid: number, dependencies: ServerDependencies):
         }
       } catch {}
 
-      const { stdout } = await dependencies.execa("tasklist", [
-        "/FI",
-        `PID eq ${pid}`,
-        "/FO",
-        "CSV",
-        "/NH",
-      ]);
+      const { stdout } = await inspect("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
       return (stdout ?? "").toLowerCase().includes("opencode");
     }
 
-    const { stdout } = await dependencies.execa("ps", ["-p", String(pid), "-o", "command="]);
+    const { stdout } = await inspect("ps", ["-p", String(pid), "-o", "command="]);
     return (stdout ?? "").toLowerCase().includes("opencode");
   } catch {
     return false;

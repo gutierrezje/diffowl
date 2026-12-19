@@ -264,11 +264,17 @@ export async function runReview(
   options: ReviewOptions,
   requestedModel: string,
   selectedReasoning: ReasoningSelection,
+  deadlineSignal?: AbortSignal,
 ): Promise<OpenCodeReviewResult> {
-  const { directory, config, depth, onProgress, signal } = options;
-  if (signal?.aborted) {
+  const { directory, config, depth, onProgress, signal: userSignal } = options;
+  if (userSignal?.aborted) {
     throw new ReviewCancelledError("Review cancelled by user.");
   }
+  const signal = deadlineSignal
+    ? userSignal
+      ? AbortSignal.any([userSignal, deadlineSignal])
+      : deadlineSignal
+    : userSignal;
 
   const port = config.server.port;
   const directoryOptions = opencodeDirectoryOptions(directory);
@@ -392,8 +398,15 @@ export async function runReview(
     attempt.settlement.reject(new ReviewCancelledError("Review cancelled by user."));
     eventsController.abort();
   };
-  signal?.addEventListener("abort", cancelReview, { once: true });
-  if (signal?.aborted) cancelReview();
+  const timeoutReview = () => {
+    // A deadline still permits the bounded final session read. User cancellation does not.
+    attempt.settlement.timeout();
+    eventsController.abort();
+  };
+  userSignal?.addEventListener("abort", cancelReview, { once: true });
+  deadlineSignal?.addEventListener("abort", timeoutReview, { once: true });
+  if (userSignal?.aborted) cancelReview();
+  else if (deadlineSignal?.aborted) timeoutReview();
 
   (async () => {
     try {
@@ -485,22 +498,33 @@ export async function runReview(
         }
       }
 
-      if (!attempt.settlement.isSettled()) {
+      if (!attempt.settlement.isSettled() && !eventSignal.aborted) {
         attempt.settlement.finish();
       }
     } catch (streamErr) {
-      if (attempt.settlement.isSettled()) {
-        return;
-      }
-      if (eventsController.signal.aborted) {
-        attempt.settlement.reject(new ReviewCancelledError("Review cancelled by user."));
-        return;
-      }
+      if (attempt.settlement.isSettled() || eventSignal.aborted) return;
       attempt.settlement.reject(
         describeOpenCodeError(streamErr, "event-stream-read", { port, sessionId }),
       );
     }
   })();
+
+  const sendPrompt = async (body: OpenCodePromptBody, phase: string) => {
+    try {
+      await withOpenCodeDiagnostics(phase, { port, sessionId }, () =>
+        client.session.promptAsync({
+          path: { id: sessionId },
+          ...directoryOptions,
+          body,
+          signal: eventSignal,
+        }),
+      );
+    } catch (error) {
+      // The request may have reached OpenCode before the deadline interrupted its response.
+      if (!deadlineSignal?.aborted || userSignal?.aborted) throw error;
+      attempt.settlement.timeout();
+    }
+  };
 
   try {
     onProgress?.({ type: "session", message: "Sending review prompt.", sessionId });
@@ -512,14 +536,7 @@ export async function runReview(
       parts: [{ type: "text", text: prompt }],
     };
     if (reasoning.variant) promptBody.variant = reasoning.variant;
-    await withOpenCodeDiagnostics("prompt-send", { port, sessionId }, () =>
-      client.session.promptAsync({
-        path: { id: sessionId },
-        ...directoryOptions,
-        body: promptBody,
-        signal: eventSignal,
-      }),
-    );
+    await sendPrompt(promptBody, "prompt-send");
     recordTiming(timings, onProgress, "prompt-send", "OpenCode prompt request", promptSendStart);
 
     const agentWaitStart = performance.now();
@@ -550,14 +567,7 @@ export async function runReview(
           parts: [{ type: "text", text: userMessage }],
         };
         if (reasoning.variant) retryBody.variant = reasoning.variant;
-        await withOpenCodeDiagnostics("schema-retry-send", { port, sessionId }, () =>
-          client.session.promptAsync({
-            path: { id: sessionId },
-            ...directoryOptions,
-            body: retryBody,
-            signal: eventSignal,
-          }),
-        );
+        await sendPrompt(retryBody, "schema-retry-send");
       },
     });
     recordTiming(timings, onProgress, "agent-wait", "OpenCode review generation", agentWaitStart);
@@ -585,12 +595,14 @@ export async function runReview(
         throwOnError: true,
       })
       .catch(() => {});
-    if (signal?.aborted) {
+    if (userSignal?.aborted) {
       throw new ReviewCancelledError("Review cancelled by user.");
     }
     throw err;
   } finally {
-    signal?.removeEventListener("abort", cancelReview);
+    attempt.settlement.release();
+    userSignal?.removeEventListener("abort", cancelReview);
+    deadlineSignal?.removeEventListener("abort", timeoutReview);
   }
 }
 
@@ -675,16 +687,13 @@ async function reconcileSessionMessages(
   },
 ): Promise<ReconciliationResult> {
   try {
-    const response = await Promise.race([
-      client.session.messages({
-        path: { id: sessionId },
-        ...directoryOptions,
-        query: { ...directoryOptions.query, limit: 10 },
-      }),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error("Session reconciliation timed out.")), 2000);
-      }),
-    ]);
+    const response = await client.session.messages({
+      path: { id: sessionId },
+      ...directoryOptions,
+      query: { ...directoryOptions.query, limit: 10 },
+      signal: AbortSignal.timeout(2000),
+      throwOnError: true,
+    });
     return extractSessionMessageResult(response, ignore);
   } catch (error) {
     return {

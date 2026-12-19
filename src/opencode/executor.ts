@@ -46,9 +46,10 @@ export function createOpenCodeReviewExecutor(
         options.onStatus?.("Reviewing changes...");
         reviewStarted = true;
         const { effectiveModel, ...review } = await dependencies.runReview(
-          { ...options.review, signal },
+          options.review,
           model,
           assignment.reasoning,
+          timeout,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 

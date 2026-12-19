@@ -74,11 +74,12 @@ describe("createOpenCodeReviewExecutor", () => {
     expect(isServerRunning).toHaveBeenCalledWith(4096, undefined, expect.any(AbortSignal));
     expect(ensureServer).not.toHaveBeenCalled();
     expect(runReview).toHaveBeenCalledWith(
-      { ...reviewOptions(), signal: expect.any(AbortSignal) },
+      reviewOptions(),
       "provider/model",
       {
         kind: "backend-default",
       },
+      expect.any(AbortSignal),
     );
     expect(execution.review.report.timings).toEqual([{ phase: "model", label: "Model", ms: 7 }]);
     expect(execution.timings).toEqual([

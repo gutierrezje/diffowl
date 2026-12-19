@@ -14,6 +14,7 @@ export interface ReviewSettlementCoordinator {
   hasResponse(): boolean;
   reject(error: Error): void;
   resolve(text: string): void;
+  timeout(): void;
   /**
    * Stop timers and ignore further events without resolve/reject.
    * Used when the driver already consumed this attempt and is replacing
@@ -188,10 +189,12 @@ export function createReviewSettlementCoordinator(options: {
     }
   };
 
-  const safetyTimeout = setTimeout(() => {
+  const requestTimeout = () => {
+    if (settled) return;
     timeoutRequested = true;
     void reconcile(true);
-  }, options.timeoutMs);
+  };
+  const safetyTimeout = setTimeout(requestTimeout, options.timeoutMs);
   const reconciliationInterval = setInterval(
     () => void reconcile(false),
     options.reconciliationIntervalMs ?? 1000,
@@ -225,6 +228,7 @@ export function createReviewSettlementCoordinator(options: {
     hasResponse: () => fullResponse.length > 0,
     reject: (error) => settle({ kind: "reject", error }),
     resolve: (text) => settle({ kind: "resolve", text }),
+    timeout: requestTimeout,
     release: () => {
       if (settled) return;
       settled = true;

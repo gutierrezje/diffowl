@@ -79,12 +79,15 @@ describe("getServerHealth", () => {
     });
   });
 
-  it.each([401, 403, 404])("does not replace a listener that returns HTTP %s", async (status) => {
-    mocks.fetch.mockResolvedValue({ ok: false, status, json: async () => ({}) });
-    await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
-    expect(mocks.kill).not.toHaveBeenCalled();
-    expect(mocks.execa).not.toHaveBeenCalled();
-  });
+  it.each([302, 401, 403, 404])(
+    "does not replace a listener that returns HTTP %s",
+    async (status) => {
+      mocks.fetch.mockResolvedValue({ ok: false, status, json: async () => ({}) });
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
+      expect(mocks.kill).not.toHaveBeenCalled();
+      expect(mocks.execa).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["2.5.1", "3.0.0", "unknown"])(
     "does not replace a listener reporting unsupported version %s",
@@ -427,27 +430,58 @@ describe("ensureServer", () => {
     );
   });
 
-  it("reuses a healthy server when versions match", async () => {
-    mocks.fetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ healthy: true, version: "1.17.7" }),
-    });
-    mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      if (command === installed && args?.[0] === "--version") {
-        return Promise.resolve({ stdout: "1.17.7\n" });
-      }
-      return Promise.resolve({ stdout: "" });
-    });
-    vi.stubGlobal("fetch", mocks.fetch);
+  it.each(["1.17.7", "1.17.7-rc.1+build.7"])(
+    "reuses a healthy server at matching version %s",
+    async (version) => {
+      mocks.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ healthy: true, version }),
+      });
+      mocks.execa.mockImplementation((command: string, args?: string[]) => {
+        if (command === installed && args?.[0] === "--version") {
+          return Promise.resolve({ stdout: version + "\n" });
+        }
+        return Promise.resolve({ stdout: "" });
+      });
+      vi.stubGlobal("fetch", mocks.fetch);
 
-    await expect(ensureServer(4096, dependencies)).resolves.toBe("http://127.0.0.1:4096");
-    expect(mocks.execa).toHaveBeenCalledWith(installed, ["--version"], { timeout: 5000 });
-    expect(mocks.execa).not.toHaveBeenCalledWith(
-      installed,
-      ["serve", "--port", "4096"],
-      expect.anything(),
-    );
-  });
+      await expect(ensureServer(4096, dependencies)).resolves.toBe("http://127.0.0.1:4096");
+      expect(mocks.execa).toHaveBeenCalledWith(installed, ["--version"], { timeout: 5000 });
+      expect(mocks.execa).not.toHaveBeenCalledWith(
+        installed,
+        ["serve", "--port", "4096"],
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each(["unhealthy", "stale", "managed"])(
+    "preserves the %s listener when cancelled during process inspection",
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      mocks.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ healthy: kind !== "unhealthy", version: "1.15.13" }),
+      });
+      mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+      mocks.existsSync.mockReturnValue(kind === "managed");
+      mocks.readFile.mockResolvedValue("11111");
+      mocks.execa.mockImplementation(async (command) => {
+        if (command === installed) return { stdout: "1.17.7" };
+        if (command === "lsof") return { stdout: "11111\n" };
+        if (command === "netstat") return { stdout: netstatLine(4096, 11111) };
+        controller.abort(reason);
+        return { stdout: "opencode serve --port 4096" };
+      });
+      mocks.kill.mockImplementation((_pid, signal) => {
+        if (signal === "SIGTERM") throw new Error("listener was terminated");
+        return true;
+      });
+      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      expect(mocks.kill).not.toHaveBeenCalledWith(11111, "SIGTERM");
+    },
+  );
 
   it("restarts a stale server when health and CLI versions differ", async () => {
     vi.useFakeTimers();
