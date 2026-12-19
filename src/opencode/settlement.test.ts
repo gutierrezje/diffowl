@@ -166,6 +166,31 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["stream", "poll"])(
+    "ignores a displaced untimed tool error from the %s",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const error = new Error("late tool failure");
+      const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({ kind: "review-error", messageId: "step", error }),
+      });
+      coordinator.acceptAssistantMessage({
+        messageId: "step",
+        intermediate: true,
+        text: undefined,
+        error: undefined,
+      });
+      coordinator.acceptText("partial", { messageId: "answer" });
+      if (channel === "stream")
+        coordinator.acceptAssistantMessage({ messageId: "step", text: undefined, error });
+      else await vi.advanceTimersByTimeAsync(1000);
+      coordinator.acceptText(final, { messageId: "answer" });
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {

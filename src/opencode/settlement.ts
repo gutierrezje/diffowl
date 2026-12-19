@@ -74,7 +74,10 @@ export function createReviewSettlementCoordinator(options: {
     if (superseded.has(source.messageId)) return "stale";
     if (source.messageId === currentMessageId) return "current";
     if (currentMessageId === undefined) return "newer";
-    if (currentCreatedAt === undefined) return "unknown";
+    // A known step cannot displace a different untimed reply, including
+    // with an error. Timed replies still use the normal cursor comparison.
+    if (currentCreatedAt === undefined)
+      return intermediateIds.has(source.messageId) ? "stale" : "unknown";
     // Once there is timestamped evidence, an unorderable ID cannot displace it.
     if (source.createdAt === undefined) return "stale";
     if (source.createdAt === currentCreatedAt)
