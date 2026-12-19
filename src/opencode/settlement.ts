@@ -73,17 +73,10 @@ export function createReviewSettlementCoordinator(options: {
     if (!source?.messageId) return currentCreatedAt === undefined ? "unknown" : "stale";
     if (source.messageId === currentMessageId) return "current";
     if (currentMessageId === undefined) return "newer";
-    // Tool identity alone says nothing about order. Only a previously
-    // displaced ID is stale by default. For a step with late timestamps,
-    // use the two comparable cursors instead of arrival order.
-    if (
-      superseded.has(source.messageId) &&
-      (!intermediateIds.has(source.messageId) ||
-        currentCreatedAt === undefined ||
-        source.createdAt === undefined)
-    )
-      return "stale";
-    if (currentCreatedAt === undefined) return "unknown";
+    // Use arrival history only when the two timestamps cannot be compared.
+    // The ordering rule is identical for text, tool metadata and failures.
+    if (currentCreatedAt === undefined)
+      return superseded.has(source.messageId) ? "stale" : "unknown";
     // Once there is timestamped evidence, an unorderable ID cannot displace it.
     if (source.createdAt === undefined) return "stale";
     if (source.createdAt === currentCreatedAt)

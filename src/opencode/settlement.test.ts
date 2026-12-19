@@ -235,6 +235,56 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(final);
   });
 
+  it.each(["stream", "poll"])(
+    "uses comparable timestamps for displaced %s errors regardless of step metadata",
+    async (channel) => {
+      vi.useFakeTimers();
+      for (const intermediate of [true, false]) {
+        for (const createdAt of [1, 3]) {
+          const outcome = deferred<string>();
+          const error = new Error("late failure");
+          const coordinator = createCoordinator(outcome, {
+            reconcile: async () =>
+              extractSessionMessageResult(
+                {
+                  data: [
+                    {
+                      info: {
+                        role: "assistant",
+                        parentID: "prompt",
+                        id: "late",
+                        finish: intermediate ? "tool-calls" : "stop",
+                        time: { created: createdAt },
+                        error: { message: error.message },
+                      },
+                      parts: [],
+                    },
+                  ],
+                },
+                { promptId: "prompt" },
+              ),
+          });
+          coordinator.acceptText("partial", { messageId: "late" });
+          coordinator.acceptText("reply", { messageId: "answer", createdAt: 2 });
+          const observed = outcome.promise.catch((cause: Error) => cause.message);
+          if (channel === "stream")
+            coordinator.acceptAssistantMessage({
+              messageId: "late",
+              createdAt,
+              intermediate,
+              text: undefined,
+              error,
+            });
+          else await vi.advanceTimersByTimeAsync(1000);
+          const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+          coordinator.acceptText(final, { messageId: "answer", createdAt: 2 });
+          if (createdAt > 2) expect(await observed).toContain(error.message);
+          else expect(await observed).toBe(final);
+        }
+      }
+    },
+  );
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {
