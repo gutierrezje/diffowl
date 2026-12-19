@@ -94,6 +94,31 @@ describe("resolveEvalRunnerConfig", () => {
     expect(resolved.executor.assignment.reasoning).toEqual({ kind: "variant", value: "low" });
   });
 
+  it("selects the requested backend and requires a model it accepts", () => {
+    const previous = process.env["DIFFOWL_EVAL_MODEL"];
+    delete process.env["DIFFOWL_EVAL_MODEL"];
+    try {
+      expect(
+        resolveEvalRunnerConfig(baseConfig, { backend: "codex", model: "gpt-5.4" }).executor
+          .assignment.selection,
+      ).toMatchObject({ backend: "codex", requestedModel: "gpt-5.4" });
+      // The default eval model is an OpenCode ID, so it cannot stand in for another backend.
+      expect(() => resolveEvalRunnerConfig(baseConfig, { backend: "codex" })).toThrow(
+        "Eval backend codex needs a model",
+      );
+      expect(() =>
+        resolveEvalRunnerConfig(baseConfig, { backend: "codex", model: "openai/gpt-5.4" }),
+      ).toThrow("bare model id");
+      expect(resolveEvalRunnerConfig(baseConfig, {}).executor.assignment.selection.backend).toBe(
+        "opencode",
+      );
+    } finally {
+      if (previous !== undefined) {
+        process.env["DIFFOWL_EVAL_MODEL"] = previous;
+      }
+    }
+  });
+
   it("reads DIFFOWL_EVAL_MODEL when no explicit model is provided", () => {
     const previous = process.env["DIFFOWL_EVAL_MODEL"];
     process.env["DIFFOWL_EVAL_MODEL"] = "env/model";

@@ -1,5 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import type { ReviewConfidence, ReviewContextDepth, ReviewFocus } from "../config.js";
+import type { ReviewBackend } from "../review/backend-selection.js";
 import type { ReasoningVariant } from "../review/reasoning.js";
 import type { EvalReportMode } from "./manifest-types.js";
 
@@ -10,6 +11,7 @@ export interface RawEvalCliOptions {
   case?: string | string[];
   trials?: string;
   mode?: string;
+  backend?: string;
   model?: string;
   depth?: string;
   reasoning?: string;
@@ -27,6 +29,7 @@ export interface ParsedEvalCliOptions {
   caseIds: string[];
   trials: number;
   mode: EvalReportMode;
+  backend?: ReviewBackend;
   model?: string;
   depth?: ReviewContextDepth;
   reasoning?: ReasoningVariant;

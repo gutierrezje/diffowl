@@ -53,7 +53,7 @@ describe("buildEvalManifest", () => {
       versions: {
         diffowlVersion: "0.3.1",
         nodeVersion: "v22.14.0",
-        opencodeVersion: "1.2.3",
+        backendVersion: "1.2.3",
       },
     } satisfies Parameters<typeof buildEvalManifest>[0];
     const manifest = await buildEvalManifest(input);
@@ -78,7 +78,31 @@ describe("buildEvalManifest", () => {
     expect(manifest.trials).toBe(3);
     expect(manifest.mode).toBe("both");
     expect(manifest.diffowl_version).toBe("0.3.1");
-    expect(manifest.opencode_version).toBe("1.2.3");
+    expect(manifest.backend).toBe("opencode");
+    expect(manifest.backend_version).toBe("1.2.3");
+    expect(manifest).not.toHaveProperty("opencode_version");
+
+    const codex = await buildEvalManifest({
+      ...input,
+      options: { ...input.options, backend: "codex", model: "gpt-5.4" },
+    });
+    expect(codex).toMatchObject({ backend: "codex", model: "gpt-5.4" });
+  });
+
+  it("reads checked-in baselines recorded before the backend was selectable", async () => {
+    const raw = JSON.parse(
+      await readFile(
+        join(import.meta.dirname, "../../eval/baselines/v3/eval-results.json"),
+        "utf8",
+      ),
+    ).manifest;
+
+    expect(raw).not.toHaveProperty("backend");
+    expect(EvalRunManifestSchema.parse(raw)).toMatchObject({
+      backend: "opencode",
+      backend_version: null,
+      opencode_version: raw.opencode_version,
+    });
   });
 
   it("reads checked-in baselines recorded before review focus existed", async () => {

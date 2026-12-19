@@ -8,8 +8,12 @@ import {
   ReviewConfidenceSchema,
   ReviewFocusListSchema,
 } from "../config.js";
+import {
+  parseReviewBackend,
+  reviewBackends,
+  type ReviewBackend,
+} from "../review/backend-selection.js";
 import { parseReasoningVariant } from "../review/reasoning.js";
-import { getInstalledOpencodeVersion } from "../opencode/server.js";
 import type { EvalCase, EvalCorpus } from "./case-types.js";
 import {
   normalizeCaseIds,
@@ -36,7 +40,7 @@ import {
 import { compareEvalResults, renderEvalComparisonSummary } from "./compare.js";
 import type { EvalResultsComparison } from "./compare-types.js";
 import { parseEvalResultsDocument } from "./report-types.js";
-import { runEvalCase, runEvalCaseBoth } from "./runner.js";
+import { resolveEvalRunnerConfig, runEvalCase, runEvalCaseBoth } from "./runner.js";
 import type { EvalRunnerOptions } from "./runner-types.js";
 
 export type { ParsedEvalCliOptions } from "./command-types.js";
@@ -56,7 +60,7 @@ export interface EvalCommandDependencies {
   runCase: typeof runEvalCase;
   runCaseBoth: typeof runEvalCaseBoth;
   readDiffOwlVersion: typeof readDiffOwlVersion;
-  getOpencodeVersion: typeof getInstalledOpencodeVersion;
+  getBackendVersion: (backend: ReviewBackend) => Promise<string | null>;
   writeResults: typeof writeEvalResults;
   stdoutWrite: (chunk: string) => void;
   stderrWrite: (chunk: string) => void;
@@ -71,7 +75,7 @@ const defaultDependencies: EvalCommandDependencies = {
   runCase: runEvalCase,
   runCaseBoth: runEvalCaseBoth,
   readDiffOwlVersion,
-  getOpencodeVersion: getInstalledOpencodeVersion,
+  getBackendVersion: (backend) => reviewBackends[backend].version(),
   writeResults: writeEvalResults,
   stdoutWrite: (chunk) => {
     process.stdout.write(chunk);
@@ -109,6 +113,9 @@ export function parseEvalCliOptions(cwd: string, raw: RawEvalCliOptions): Parsed
     failOnRegression: raw.failOnRegression === true,
   };
 
+  if (raw.backend) {
+    options.backend = parseReviewBackend(raw.backend);
+  }
   if (raw.model) {
     options.model = raw.model;
   }
@@ -177,6 +184,9 @@ export async function runEvalCommand(
     const cases = selectEvalCases(corpus, options.caseIds);
     const config = await deps.loadConfig(cwd);
     const runnerOptions: EvalRunnerOptions = { trials: options.trials };
+    if (options.backend) {
+      runnerOptions.backend = options.backend;
+    }
     if (options.model) {
       runnerOptions.model = options.model;
     }
@@ -193,6 +203,10 @@ export async function runEvalCommand(
       runnerOptions.focus = options.focus;
     }
 
+    // Reject an unusable backend and model before any case spends a review.
+    const { backend } = resolveEvalRunnerConfig(config, runnerOptions).executor.assignment
+      .selection;
+
     const bundles = await runEvalCases(cases, options, runnerOptions, deps, spinner);
     const finishedAt = deps.now();
     const reportInput: BuildEvalReportInput = {
@@ -206,7 +220,7 @@ export async function runEvalCommand(
       versions: {
         diffowlVersion: await deps.readDiffOwlVersion(cwd),
         nodeVersion: process.version,
-        opencodeVersion: await deps.getOpencodeVersion(),
+        backendVersion: await deps.getBackendVersion(backend),
       },
       trials: options.trials,
     };

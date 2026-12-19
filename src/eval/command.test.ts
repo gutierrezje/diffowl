@@ -106,6 +106,12 @@ describe("eval command parsing", () => {
     );
   });
 
+  it("parses the backend and rejects an unknown one", () => {
+    expect(parseEvalCliOptions("/repo", {})).not.toHaveProperty("backend");
+    expect(parseEvalCliOptions("/repo", { backend: "codex" }).backend).toBe("codex");
+    expect(() => parseEvalCliOptions("/repo", { backend: "copilot" })).toThrow();
+  });
+
   it("resolves corpus and output directories", () => {
     // Resolved directories are platform-native filesystem paths; build the
     // expected values with join() so Windows separators compare equal.
@@ -193,7 +199,7 @@ describe("runEvalCommand", () => {
       runCase: async (evalCase) =>
         makeRun(evalCase.id, [makeFinding("src/user.ts", 4, "Empty id accepted")]),
       readDiffOwlVersion: async () => "0.3.1",
-      getOpencodeVersion: async () => null,
+      getBackendVersion: async () => null,
       writeResults,
       stdoutWrite: (chunk) => {
         stdout.push(chunk);
@@ -217,6 +223,78 @@ describe("runEvalCommand", () => {
     expect(stdout.join("")).toContain("eval-results.json");
   });
 
+  it("records the selected backend and its version", async () => {
+    const corpus = await loadEvalCorpus(corpusDir);
+    const stdout: string[] = [];
+    const getBackendVersion = vi.fn(async () => "0.177.3");
+
+    const exitCode = await runEvalCommand(
+      {
+        corpus: corpusDir,
+        case: ["missing-validation"],
+        backend: "codex",
+        model: "gpt-5.4",
+        format: "json",
+      },
+      {
+        cwd: () => "/repo",
+        now: () => new Date("2026-06-29T12:00:00.000Z"),
+        loadCorpus: async () => corpus,
+        loadConfig: async () => baseConfig,
+        runCase: async (evalCase, options) => {
+          expect(options?.backend).toBe("codex");
+          return makeRun(evalCase.id, []);
+        },
+        readDiffOwlVersion: async () => "0.3.1",
+        getBackendVersion,
+        stdoutWrite: (chunk) => {
+          stdout.push(chunk);
+        },
+        stderrWrite: () => {},
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(getBackendVersion).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(parseEvalResultsDocument(parseEvalJson(stdout.join(""))).manifest).toMatchObject({
+      backend: "codex",
+      backend_version: "0.177.3",
+      model: "gpt-5.4",
+    });
+  });
+
+  it("rejects a backend without a model before running any case", async () => {
+    const previous = process.env["DIFFOWL_EVAL_MODEL"];
+    delete process.env["DIFFOWL_EVAL_MODEL"];
+    const corpus = await loadEvalCorpus(corpusDir);
+    const runCase = vi.fn();
+    const stderr: string[] = [];
+
+    try {
+      const exitCode = await runEvalCommand(
+        { corpus: corpusDir, case: ["missing-validation"], backend: "codex", format: "json" },
+        {
+          cwd: () => "/repo",
+          loadCorpus: async () => corpus,
+          loadConfig: async () => baseConfig,
+          runCase,
+          stdoutWrite: () => {},
+          stderrWrite: (chunk) => {
+            stderr.push(chunk);
+          },
+        },
+      );
+
+      expect(exitCode).toBe(1);
+      expect(runCase).not.toHaveBeenCalled();
+      expect(stderr.join("")).toContain("Eval backend codex needs a model");
+    } finally {
+      if (previous !== undefined) {
+        process.env["DIFFOWL_EVAL_MODEL"] = previous;
+      }
+    }
+  });
+
   it("prints json to stdout without writing files", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
     const cleanCase = corpus.cases.find((entry) => entry.id === "harmless-trim");
@@ -238,7 +316,7 @@ describe("runEvalCommand", () => {
         loadConfig: async () => baseConfig,
         runCase: async (evalCase) => makeRun(evalCase.id, []),
         readDiffOwlVersion: async () => "0.3.1",
-        getOpencodeVersion: async () => null,
+        getBackendVersion: async () => null,
         writeResults,
         stdoutWrite: (chunk) => {
           stdout.push(chunk);
@@ -276,7 +354,7 @@ describe("runEvalCommand", () => {
         loadConfig: async () => baseConfig,
         runCase: async (evalCase) => makeRun(evalCase.id, []),
         readDiffOwlVersion: async () => "0.3.1",
-        getOpencodeVersion: async () => null,
+        getBackendVersion: async () => null,
         writeResults: async (targetDir) => {
           await mkdir(targetDir, { recursive: true });
           return {
@@ -345,7 +423,7 @@ describe("runEvalCommand", () => {
         return referenceRuns.get(evalCase.id)!;
       },
       readDiffOwlVersion: async () => "0.3.1",
-      getOpencodeVersion: async () => null,
+      getBackendVersion: async () => null,
       writeResults,
       stdoutWrite: () => {},
       stderrWrite: (chunk) => {

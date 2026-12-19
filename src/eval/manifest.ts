@@ -53,6 +53,7 @@ export async function buildEvalManifest(input: BuildEvalManifestInput): Promise<
   return {
     corpus_version: input.corpus.version,
     cases: await buildEvalManifestCaseHashes(input.cases),
+    backend: assignment.selection.backend,
     model: assignment.selection.requestedModel,
     reasoning: reasoningVariant(assignment.reasoning) ?? null,
     depth: effectiveConfig.context.depth,
@@ -62,7 +63,7 @@ export async function buildEvalManifest(input: BuildEvalManifestInput): Promise<
     mode: input.mode,
     diffowl_version: input.versions.diffowlVersion,
     node_version: input.versions.nodeVersion,
-    opencode_version: input.versions.opencodeVersion,
+    backend_version: input.versions.backendVersion,
     started_at: input.startedAt,
     finished_at: input.finishedAt,
   };
