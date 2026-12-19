@@ -9,10 +9,11 @@ const ProviderResponseSchema = z.object({}).passthrough();
 type ProviderResponse = z.input<typeof ProviderResponseSchema>;
 
 function useServerState(running: boolean) {
-  const health = {
+  const health: server.RunningServer = {
+    protocol: "v1",
     healthy: true,
     version: "1.19.6",
-    verifiedV1: createVerifiedTransport(4096, async () => false),
+    transport: createVerifiedTransport(4096, async () => false),
   };
   vi.spyOn(server, "getRunningServer").mockResolvedValue(running ? health : null);
   return health;
@@ -90,7 +91,7 @@ describe("getAvailableModels", () => {
       "provider/missing-status",
     ]);
 
-    expect(server.ensureServer).toHaveBeenCalledWith(4096, server.pinnedServerDependencies);
+    expect(server.ensureServer).toHaveBeenCalledWith(4096);
   });
 
   it.each([true, false])(
@@ -99,7 +100,7 @@ describe("getAvailableModels", () => {
       const health = useServerState(running);
       if (!running) vi.spyOn(server, "ensureServer").mockResolvedValue(health);
       const verifiedFetch = vi
-        .spyOn(health.verifiedV1, "fetch")
+        .spyOn(health.transport, "fetch")
         .mockRejectedValue(new Error("OpenCode listener changed"));
       useProviderResponse({
         connected: ["other"],
@@ -107,25 +108,8 @@ describe("getAvailableModels", () => {
       });
 
       await expect(getAvailableModels(4096)).rejects.toThrow("OpenCode listener changed");
-      expect(server.getRunningServer).toHaveBeenCalledWith(4096, server.pinnedServerDependencies);
+      expect(server.getRunningServer).toHaveBeenCalledWith(4096);
       expect(verifiedFetch).toHaveBeenCalledOnce();
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([true, false])(
-    "rejects unverified v1 health when initially running is %s",
-    async (running) => {
-      vi.spyOn(server, "getRunningServer").mockResolvedValue(
-        running ? { healthy: true, version: "1.19.6" } : null,
-      );
-      if (!running)
-        vi.spyOn(server, "ensureServer").mockResolvedValue({ healthy: true, version: "1.19.6" });
-      useProviderResponse({ connected: [], all: [] });
-
-      await expect(getAvailableModels(4096)).rejects.toThrow(
-        "Could not verify the OpenCode listener",
-      );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );

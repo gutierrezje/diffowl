@@ -1,4 +1,4 @@
-import { access, realpath } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { win32 } from "node:path";
 
 // Windows command lookup implicitly searches the checkout first. Only consider
@@ -32,77 +32,24 @@ export async function windowsOpenCode(
 // and PID belong to the server itself, including on failed startup.
 export async function windowsOpenCodeExecutable(
   command: string,
-  canAccess: (file: string) => Promise<void> = access,
-  signal?: AbortSignal,
-  version: "v1" | "v2" = "v2",
-  resolvePath: (path: string) => Promise<string> = realpath,
+  major: 1 | 2,
+  canAccess: (file: string) => Promise<void>,
 ): Promise<string> {
-  signal?.throwIfAborted();
   if (win32.basename(command).toLowerCase() === "opencode.exe") return command;
 
+  // Local npm shims live in node_modules/.bin, global shims in the prefix.
   const directory = win32.dirname(command);
-  // A local npm shim lives in node_modules/.bin; a global one lives in the prefix.
   const modules = directory.toLowerCase().endsWith("\\node_modules\\.bin")
     ? win32.dirname(directory)
     : win32.join(directory, "node_modules");
-  const packageDir =
-    version === "v1" ? win32.join(modules, "opencode-ai") : win32.join(modules, "@opencode", "cli");
-  const executable = win32.join(packageDir, "bin", "opencode.exe");
-  const available = async (path: string) => {
-    signal?.throwIfAborted();
-    const found = await canAccess(path).then(
-      () => true,
-      () => false,
-    );
-    signal?.throwIfAborted();
-    return found;
-  };
-  if (await available(executable)) return executable;
-  if (version === "v2") {
-    throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
-  }
-
-  // Older v1 launchers resolve from their real directory, including inside
-  // pnpm's virtual store. They prefer the nearest package before CPU variants.
-  const launcher = win32.join(packageDir, "bin", "opencode");
-  if (await available(launcher)) {
-    let directory = win32.dirname(await resolvePath(launcher));
-    signal?.throwIfAborted();
-    const name = "opencode-windows-" + process.arch;
-    while (true) {
-      const root = win32.join(directory, "node_modules");
-      const standard = win32.join(root, name, "bin", "opencode.exe");
-      const baseline = win32.join(root, name + "-baseline", "bin", "opencode.exe");
-      const hasStandard = await available(standard);
-      if (process.arch === "x64" && (await available(baseline))) {
-        if (!hasStandard || !(await supportsAvx2(signal))) return baseline;
-      }
-      if (hasStandard) return standard;
-      const parent = win32.dirname(directory);
-      if (parent === directory) break;
-      directory = parent;
-    }
-  }
-  throw new Error("Could not locate the OpenCode 1 executable. Reinstall opencode-ai.");
-}
-
-// Match the legacy launcher's CPU choice when both x64 packages are present.
-async function supportsAvx2(signal?: AbortSignal) {
-  const { execa } = await import("execa");
-  const script = `$cpu = Add-Type -Name CPU -Namespace Win32 -PassThru -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(int feature);'
-    $cpu::IsProcessorFeaturePresent(40)`;
+  const pkg = major === 1 ? "opencode-ai" : "@opencode/cli";
+  const executable = win32.join(modules, pkg, "bin", "opencode.exe");
   try {
-    const { stdout } = await execa(
-      windowsSystemTool("powershell"),
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      { timeout: 3000, ...(signal && { cancelSignal: signal }) },
-    );
-    signal?.throwIfAborted();
-    return stdout.trim().toLowerCase() === "true";
+    await canAccess(executable);
   } catch {
-    signal?.throwIfAborted();
-    return false;
+    throw new Error(`Could not locate the OpenCode ${major} executable. Reinstall ${pkg}.`);
   }
+  return executable;
 }
 
 export function windowsSystemTool(command: string): string {
@@ -113,10 +60,7 @@ export function windowsSystemTool(command: string): string {
   switch (command) {
     case "powershell":
       return win32.join(dir, "WindowsPowerShell", "v1.0", "powershell.exe");
-    case "wmic":
-      return win32.join(dir, "wbem", "wmic.exe");
     case "netstat":
-    case "tasklist":
       return win32.join(dir, command + ".exe");
     default:
       throw new Error("Expected an absolute OpenCode command.");

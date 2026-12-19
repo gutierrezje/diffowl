@@ -5,7 +5,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createVerifiedTransport } from "./connection.js";
-import { ensureServer, pinnedServerDependencies } from "./server.js";
+import { ensureServer, defaultServerDependencies } from "./server.js";
 import { createV2Client } from "./v2-server.js";
 
 it.each(["missing tool", "same process", "replacement", "unrelated image"])(
@@ -30,7 +30,7 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
         throw new Error("restart attempted");
       });
       const result = ensureServer(port, {
-        ...pinnedServerDependencies,
+        ...defaultServerDependencies,
         windowsOpenCode: async () => "C:\\bin\\opencode.exe",
         realpath: async (path) => path,
         kill,
@@ -131,7 +131,11 @@ it("sends credentials only on verified sockets, including after an SDK reconnect
     const client = await createV2Client(port, {
       healthy: true,
       version: "2.5.1",
-      verifiedV2: { port, pid: process.pid, authenticated: true, transport: transport.fetch },
+      protocol: "v2",
+      port,
+      listenerPid: process.pid,
+      authenticated: true,
+      transport,
     });
 
     await client.model.list({ types: ["chat"] });

@@ -1,13 +1,9 @@
+import type { RunningServer } from "./server.js";
 import { parseBackendModel } from "../review/backend-selection.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewAssignment } from "../review/provenance.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import {
-  prepareReviewServer,
-  releaseOpenCodeDirectory,
-  runOpenCodeReview,
-  type ReviewServer,
-} from "./review.js";
+import { prepareReviewServer, releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
 
 interface OpenCodeExecutorDependencies {
   prepareServer: typeof prepareReviewServer;
@@ -36,7 +32,7 @@ export function createOpenCodeReviewExecutor(
         ? AbortSignal.any([options.review.signal, timeout])
         : timeout;
       const serverStart = performance.now();
-      let reviewServer: ReviewServer | undefined;
+      let reviewServer: RunningServer | undefined;
       const unreportedWarnings: string[] = [];
       const onWarning =
         options.onWarning ?? ((message: string) => unreportedWarnings.push(message));

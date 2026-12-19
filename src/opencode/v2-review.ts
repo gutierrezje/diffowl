@@ -23,8 +23,8 @@ import type { OpenCodeReviewResult } from "./client.js";
 import { splitOpenCodeModel } from "./model-catalog.js";
 import { loadV2Catalog, resolveV2Model } from "./v2-models.js";
 import { waitForV2Value } from "./v2-readiness.js";
-import { createV2Client, reviewAgent, reviewAgentSystem, reviewPermissions } from "./v2-server.js";
-import type { ServerHealth } from "./server.js";
+import { createV2Client, reviewAgent, reviewPermissions } from "./v2-server.js";
+import type { V2Server } from "./server.js";
 
 const EVENT_TYPES = [
   "session.execution.failed",
@@ -39,13 +39,13 @@ export async function runV2Review(
   options: ReviewOptions,
   requestedModel: string,
   reasoning: ReasoningSelection,
-  health: ServerHealth,
+  server: V2Server,
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, onProgress } = options;
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const client = await createV2Client(config.server.port, health);
+  const client = await createV2Client(config.server.port, server);
   let sessionId: string | undefined;
   let promptMayBeRunning = false;
   let stream: AsyncIterator<unknown> | undefined;
@@ -64,7 +64,7 @@ export async function runV2Review(
     if (
       !agent ||
       agent.mode !== "primary" ||
-      agent.system !== reviewAgentSystem(agentId) ||
+      agent.system !== system ||
       !hasReadOnlyAgentPermissions(agent.permissions)
     ) {
       throw new Error(
@@ -80,17 +80,17 @@ export async function runV2Review(
     );
     const { providerID, modelID } = splitOpenCodeModel(model);
     const diagnostics: string[] = [];
-    const supported =
-      variant === undefined || !metadata?.variants || metadata.variants.includes(variant);
-    if (!supported && variant !== undefined) {
+    const variants = metadata?.variants;
+    const unsupported = variant !== undefined && variants && !variants.includes(variant);
+    if (unsupported) {
       diagnostics.push(
-        `Reasoning variant "${variant}" was requested, but ${model} does not advertise that variant; continuing with provider default. ${formatReasoningVariantGuidance(metadata!.variants!)}`,
+        `Reasoning variant "${variant}" was requested, but ${model} does not advertise that variant; continuing with provider default. ${formatReasoningVariantGuidance(variants)}`,
       );
     }
 
     const permissions = reviewPermissions(options.depth);
     const sessionModel =
-      variant !== undefined && supported
+      variant !== undefined && !unsupported
         ? { id: modelID, providerID, variant }
         : { id: modelID, providerID };
     const session = await client.session.create(
@@ -410,9 +410,9 @@ export async function stopV2Session(
 export async function releaseV2Directory(
   directory: string,
   port: number,
-  health: ServerHealth,
+  server: V2Server,
 ): Promise<void> {
-  const client = await createV2Client(port, health);
+  const client = await createV2Client(port, server);
   const target = await realpath(directory);
   const signal = AbortSignal.timeout(5000);
   const locations = await client.debug.location.list({ signal });

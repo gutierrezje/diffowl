@@ -8,7 +8,7 @@ import { z } from "zod";
 import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
 import type { ReviewContextDepth } from "../config.js";
-import type { ServerHealth } from "./server.js";
+import type { V2Server } from "./server.js";
 
 export const REVIEW_AGENT_ID = "diffowl-review";
 const BASELINE_AGENT_ID = "diffowl-baseline";
@@ -22,12 +22,6 @@ export function reviewAgent(system: string): string {
   if (system === REVIEW_AGENT_PROMPT) return REVIEW_AGENT_ID;
   if (system === BASELINE_AGENT_PROMPT) return BASELINE_AGENT_ID;
   throw new Error("OpenCode 2 does not support custom review system prompts.");
-}
-
-export function reviewAgentSystem(id: string): string {
-  if (id === REVIEW_AGENT_ID) return REVIEW_AGENT_PROMPT;
-  if (id === BASELINE_AGENT_ID) return BASELINE_AGENT_PROMPT;
-  throw new Error("Unknown OpenCode review agent.");
 }
 
 export function reviewPermissions(depth: ReviewContextDepth) {
@@ -120,9 +114,8 @@ async function readGeneratedPassword(port: number): Promise<string | undefined> 
 }
 
 export async function createV2ServerEnvironment(port: number): Promise<NodeJS.ProcessEnv> {
-  const configured = process.env["OPENCODE_PASSWORD"] || process.env["OPENCODE_SERVER_PASSWORD"];
   const content = v2ConfigContent();
-  let password = configured || (await readGeneratedPassword(port));
+  let password = await serverPassword(port);
   if (!password) {
     await verifyAuthDirectory(true);
     // Publish a fully written password atomically. Concurrent launches must use the
@@ -142,28 +135,30 @@ export async function createV2ServerEnvironment(port: number): Promise<NodeJS.Pr
   return { OPENCODE_PASSWORD: password, OPENCODE_CONFIG_CONTENT: content };
 }
 
-export async function v2Headers(port: number): Promise<Record<string, string>> {
-  const password =
+async function serverPassword(port: number) {
+  return (
     process.env["OPENCODE_PASSWORD"] ||
     process.env["OPENCODE_SERVER_PASSWORD"] ||
-    (await readGeneratedPassword(port));
+    readGeneratedPassword(port)
+  );
+}
+
+export async function v2Headers(port: number): Promise<Record<string, string>> {
+  const password = await serverPassword(port);
   return password
     ? { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` }
     : {};
 }
 
-export async function createV2Client(
-  port: number,
-  health: ServerHealth | null,
-): Promise<OpenCodeClient> {
-  if (!health?.healthy || health.verifiedV2?.port !== port || !health.version?.startsWith("2.")) {
+export async function createV2Client(port: number, server: V2Server): Promise<OpenCodeClient> {
+  if (server.port !== port) {
     throw new Error("Could not verify the OpenCode 2 server.");
   }
   const { OpenCode } = await import("@opencode/client");
-  const headers = health.verifiedV2.authenticated ? await v2Headers(port) : {};
+  const headers = server.authenticated ? await v2Headers(port) : {};
   return OpenCode.make({
     baseUrl: `http://127.0.0.1:${port}`,
     headers,
-    fetch: health.verifiedV2.transport,
+    fetch: server.transport.fetch,
   });
 }

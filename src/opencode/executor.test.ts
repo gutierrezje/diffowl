@@ -7,7 +7,7 @@ import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
 import type { ReviewOptions, ReviewResult } from "../review/types.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
-import { prepareReviewServer, type ReviewServer } from "./review.js";
+import { prepareReviewServer } from "./review.js";
 import * as servers from "./server.js";
 import { createVerifiedTransport } from "./connection.js";
 
@@ -57,7 +57,8 @@ const assignment = createSingleReviewAssignment(
   { kind: "backend-default" },
 );
 
-const server: ReviewServer = {
+const server: servers.RunningServer = {
+  healthy: true,
   protocol: "v1",
   transport: createVerifiedTransport(4096, async () => false),
 };
@@ -86,18 +87,17 @@ describe("createOpenCodeReviewExecutor", () => {
         const { port } = z.object({ port: z.number() }).parse(replacement.address());
         const verify = vi.fn(async () => false);
         const transport = createVerifiedTransport(port, verify);
-        const prepared = version.startsWith("2.")
+        const prepared: servers.RunningServer = version.startsWith("2.")
           ? {
               healthy: true,
+              protocol: "v2",
               version,
-              verifiedV2: {
-                port,
-                pid: process.pid,
-                authenticated: false,
-                transport: transport.fetch,
-              },
+              port,
+              listenerPid: process.pid,
+              authenticated: false,
+              transport,
             }
-          : { healthy: true, version, verifiedV1: transport };
+          : { healthy: true, protocol: "v1", version, transport };
         vi.spyOn(servers, autoStart ? "ensureServer" : "getRunningServer").mockResolvedValue(
           prepared,
         );

@@ -9,7 +9,7 @@ import {
   validateV2Session,
   validateAttemptModels,
 } from "./v2-review.js";
-import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
+import { reviewAgent, reviewPermissions, v2ConfigContent } from "./v2-server.js";
 
 const messages: SessionMessageInfo[] = [
   { type: "user", id: "prompt", text: "review", time: { created: 1 } },
@@ -300,8 +300,6 @@ describe("OpenCode 2 agents", () => {
     const review = reviewAgent(REVIEW_AGENT_PROMPT);
     const baseline = reviewAgent(BASELINE_AGENT_PROMPT);
     expect(review).not.toBe(baseline);
-    expect(reviewAgentSystem(review)).toBe(REVIEW_AGENT_PROMPT);
-    expect(reviewAgentSystem(baseline)).toBe(BASELINE_AGENT_PROMPT);
     expect(() => reviewAgent("custom system")).toThrow("does not support custom");
     expect(reviewPermissions("shallow")).toEqual([{ action: "*", resource: "*", effect: "deny" }]);
     expect(

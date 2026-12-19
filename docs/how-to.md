@@ -26,7 +26,7 @@ OpenCode model IDs have the form `provider/model`. When a review needs the local
 
 Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
-For reviews and automatic restarts, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell.
+For status, model discovery and reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. Use a native `opencode.exe` or a current npm install of `opencode-ai` or `@opencode/cli`. Older Windows launchers that look up a separate CPU-specific package need an upgrade.
 
 Before restarting either version or sending OpenCode 2 credentials, DiffOwl also verifies that the executable matches the installation on `PATH`. If you replaced the executable or use a wrapper that launches a different binary, stop the previous server manually and run `diffowl server start`.
 
