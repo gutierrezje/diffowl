@@ -27,8 +27,8 @@ Requires a model via `DIFFOWL_EVAL_MODEL` or `--model`.
 Reviews run on OpenCode unless you pass `--backend codex`, `cursor`, or
 `claude`. Those backends have no default model, so name one. They support
 `--mode diffowl` only, because the baseline prompt carries OpenCode's output
-contract. The results manifest records the backend, and `--compare` warns when
-two runs used different backends.
+contract. The results manifest records the backend and its installed version,
+and `--compare` warns when two runs used different backends.
 
 ```bash
 export DIFFOWL_EVAL_MODEL="provider/model"

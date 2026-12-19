@@ -8,9 +8,12 @@ import {
   ReviewConfidenceSchema,
   ReviewFocusListSchema,
 } from "../config.js";
-import { parseReviewBackend } from "../review/backend-selection.js";
+import {
+  parseReviewBackend,
+  reviewBackends,
+  type ReviewBackend,
+} from "../review/backend-selection.js";
 import { parseReasoningVariant } from "../review/reasoning.js";
-import { getInstalledOpencodeVersion } from "../opencode/server.js";
 import type { EvalCase, EvalCorpus } from "./case-types.js";
 import {
   normalizeCaseIds,
@@ -57,7 +60,7 @@ export interface EvalCommandDependencies {
   runCase: typeof runEvalCase;
   runCaseBoth: typeof runEvalCaseBoth;
   readDiffOwlVersion: typeof readDiffOwlVersion;
-  getOpencodeVersion: typeof getInstalledOpencodeVersion;
+  getBackendVersion: (backend: ReviewBackend) => Promise<string | null>;
   writeResults: typeof writeEvalResults;
   stdoutWrite: (chunk: string) => void;
   stderrWrite: (chunk: string) => void;
@@ -72,7 +75,7 @@ const defaultDependencies: EvalCommandDependencies = {
   runCase: runEvalCase,
   runCaseBoth: runEvalCaseBoth,
   readDiffOwlVersion,
-  getOpencodeVersion: getInstalledOpencodeVersion,
+  getBackendVersion: (backend) => reviewBackends[backend].version(),
   writeResults: writeEvalResults,
   stdoutWrite: (chunk) => {
     process.stdout.write(chunk);
@@ -229,7 +232,7 @@ export async function runEvalCommand(
       versions: {
         diffowlVersion: await deps.readDiffOwlVersion(cwd),
         nodeVersion: process.version,
-        opencodeVersion: backend === "opencode" ? await deps.getOpencodeVersion() : null,
+        backendVersion: await deps.getBackendVersion(backend),
       },
       trials: options.trials,
     };

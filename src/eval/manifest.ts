@@ -63,7 +63,9 @@ export async function buildEvalManifest(input: BuildEvalManifestInput): Promise<
     mode: input.mode,
     diffowl_version: input.versions.diffowlVersion,
     node_version: input.versions.nodeVersion,
-    opencode_version: input.versions.opencodeVersion,
+    backend_version: input.versions.backendVersion,
+    opencode_version:
+      assignment.selection.backend === "opencode" ? input.versions.backendVersion : null,
     started_at: input.startedAt,
     finished_at: input.finishedAt,
   };

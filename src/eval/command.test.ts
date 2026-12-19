@@ -211,7 +211,7 @@ describe("runEvalCommand", () => {
       runCase: async (evalCase) =>
         makeRun(evalCase.id, [makeFinding("src/user.ts", 4, "Empty id accepted")]),
       readDiffOwlVersion: async () => "0.3.1",
-      getOpencodeVersion: async () => null,
+      getBackendVersion: async () => null,
       writeResults,
       stdoutWrite: (chunk) => {
         stdout.push(chunk);
@@ -235,10 +235,10 @@ describe("runEvalCommand", () => {
     expect(stdout.join("")).toContain("eval-results.json");
   });
 
-  it("records the selected backend", async () => {
+  it("records the selected backend and its version", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
     const stdout: string[] = [];
-    const getOpencodeVersion = vi.fn(async () => "1.19.6");
+    const getBackendVersion = vi.fn(async () => "0.177.3");
 
     const exitCode = await runEvalCommand(
       {
@@ -258,7 +258,7 @@ describe("runEvalCommand", () => {
           return makeRun(evalCase.id, []);
         },
         readDiffOwlVersion: async () => "0.3.1",
-        getOpencodeVersion,
+        getBackendVersion,
         stdoutWrite: (chunk) => {
           stdout.push(chunk);
         },
@@ -267,10 +267,10 @@ describe("runEvalCommand", () => {
     );
 
     expect(exitCode).toBe(0);
-    // The OpenCode version describes a runtime this run did not use.
-    expect(getOpencodeVersion).not.toHaveBeenCalled();
+    expect(getBackendVersion).toHaveBeenCalledExactlyOnceWith("codex");
     expect(parseEvalResultsDocument(parseEvalJson(stdout.join(""))).manifest).toMatchObject({
       backend: "codex",
+      backend_version: "0.177.3",
       opencode_version: null,
       model: "gpt-5.4",
     });
@@ -329,7 +329,7 @@ describe("runEvalCommand", () => {
         loadConfig: async () => baseConfig,
         runCase: async (evalCase) => makeRun(evalCase.id, []),
         readDiffOwlVersion: async () => "0.3.1",
-        getOpencodeVersion: async () => null,
+        getBackendVersion: async () => null,
         writeResults,
         stdoutWrite: (chunk) => {
           stdout.push(chunk);
@@ -367,7 +367,7 @@ describe("runEvalCommand", () => {
         loadConfig: async () => baseConfig,
         runCase: async (evalCase) => makeRun(evalCase.id, []),
         readDiffOwlVersion: async () => "0.3.1",
-        getOpencodeVersion: async () => null,
+        getBackendVersion: async () => null,
         writeResults: async (targetDir) => {
           await mkdir(targetDir, { recursive: true });
           return {
@@ -436,7 +436,7 @@ describe("runEvalCommand", () => {
         return referenceRuns.get(evalCase.id)!;
       },
       readDiffOwlVersion: async () => "0.3.1",
-      getOpencodeVersion: async () => null,
+      getBackendVersion: async () => null,
       writeResults,
       stdoutWrite: () => {},
       stderrWrite: (chunk) => {
