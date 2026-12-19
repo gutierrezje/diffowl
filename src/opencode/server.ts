@@ -616,14 +616,32 @@ async function stopOpenCodeProcess(
             signal,
           )
         : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
-    if (!command.trim()) throw new Error("No command line returned.");
-    // The checkout PID may belong to a previous server.port. Only the exact
-    // command we launch is sufficient evidence before a child starts listening.
+    const line = command.trim();
+    if (!line) throw new Error("No command line returned.");
+    // Only the exact invocation we launch can identify a child before it listens.
     const serve =
-      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+serve(?:\s|$)/i;
-    if (!serve.test(command.trim())) return "stale";
-    if (managedPort !== undefined && !command.trim().endsWith(` serve --port ${managedPort}`))
-      return "unrelated";
+      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+(serve(?:\s.*)?)$/i;
+    const args = serve.exec(line)?.[1];
+    if (managedPort !== undefined) {
+      if (!args) return "stale";
+      if (args !== `serve --port ${managedPort}`) return "unrelated";
+    } else if (!args) {
+      // Unix ps prints paths with spaces unquoted. Check the listener's
+      // executable separately instead of treating arguments as part of the path.
+      if (
+        process.platform === "win32" ||
+        !line.startsWith("/") ||
+        !/\/opencode serve(?:\s|$)/.test(line)
+      )
+        return "stale";
+      const image = await inspectCommand(
+        "ps",
+        ["-p", String(pid), "-o", "comm="],
+        dependencies,
+        signal,
+      );
+      if (!/^(?:.*\/)?opencode$/.test(image.trim())) return "stale";
+    }
   } catch (cause) {
     signal?.throwIfAborted();
     // Inspection can fail because the process has already exited.
