@@ -225,11 +225,29 @@ Use a model ID supported by each account. The preview never starts a provider. W
 
 The post-commit hook saves the author family and any `DIFFOWL_MODEL` override when it queues the commit. The worker uses those values even on retry and reads the current reviewer list at review time. Older queue entries have an unknown author. To identify a writer in a regular shell, run `DIFFOWL_AUTHOR=opus git commit` or set the variable for that session. If your hook points to an older CLI, run `diffowl hook install` with the updated build.
 
+### Model names and versions
+
+Use the same name in `diffowl model`, `--model`, or the model part of a reviewer entry. You can mix pinned IDs and short names.
+
+```sh
+diffowl reviewers codex:luna claude:haiku
+diffowl reviewers codex:gpt-6-luna claude:fable
+```
+
+The preview shows your saved choice. Each review resolves a short name once, after skip checks, and reuses the result for any output repairs. A later hook retry can pick up a new release. In JSON, `requested_model` keeps your choice and `effective_model` records the ID the provider reported, or `null` when unknown.
+
+- **Codex** checks the visible account catalog for a native name or the newest stable version in that line. A newer Sol release cannot change `luna`. Explicit IDs such as `gpt-6-luna` stay pinned.
+- **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
+- **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
+- **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
+
+If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a failed selection through a different reviewer. Upgrade older hook installations before saving an alias.
+
 ### Reasoning variants
 
 Reasoning variants are backend-native names, not a shared DiffOwl scale. A model can offer `low` and `high`, `thinking`, one value, or none. DiffOwl never translates one backend's names into another's. With no preference saved, the backend default applies.
 
-A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When the model's metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
+A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode or Codex metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
 
 When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl prints a warning before the review starts. It does not lower the reasoning or extend the deadline. To give a slow review more time, raise `timeout` in `.diffowl.yml`.
 

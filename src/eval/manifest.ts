@@ -45,13 +45,16 @@ export async function buildEvalManifestCaseHashes(cases: EvalCase[]): Promise<Ev
 }
 
 export async function buildEvalManifest(input: BuildEvalManifestInput): Promise<EvalRunManifest> {
-  const effectiveConfig = resolveEvalRunnerConfig(input.config, input.options);
+  const {
+    config: effectiveConfig,
+    executor: { assignment },
+  } = resolveEvalRunnerConfig(input.config, input.options);
 
   return {
     corpus_version: input.corpus.version,
     cases: await buildEvalManifestCaseHashes(input.cases),
-    model: effectiveConfig.model,
-    reasoning: reasoningVariant(effectiveConfig.reasoning) ?? null,
+    model: assignment.selection.requestedModel,
+    reasoning: reasoningVariant(assignment.reasoning) ?? null,
     depth: effectiveConfig.context.depth,
     min_confidence: effectiveConfig.min_confidence,
     focus: effectiveConfig.focus,

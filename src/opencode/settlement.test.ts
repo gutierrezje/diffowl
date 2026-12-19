@@ -1,11 +1,52 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createReviewSettlementCoordinator } from "./settlement.js";
+import { extractSessionMessageResult, normalizeOpenCodeEvent } from "./client.js";
+import { createReviewSettlementCoordinator, type ReconciliationResult } from "./settlement.js";
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
 describe("createReviewSettlementCoordinator", () => {
+  it.each([{ messageId: "repair", model: "new/model" }, { messageId: "repair" }])(
+    "attributes a reconciled repair only to its accepted message %j",
+    async (source) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const resolve = vi.fn(outcome.resolve);
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"repair","findings":[]}';
+      const coordinator = createCoordinator(outcome, {
+        resolve,
+        reconcile: async () => ({ kind: "text", text, ...source }),
+      });
+      coordinator.acceptAssistantMessage({
+        text: "earlier partial response",
+        error: undefined,
+        messageId: "old",
+        model: "old/model",
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(outcome.promise).resolves.toBe(text);
+      expect(resolve).toHaveBeenCalledWith(text, source);
+    },
+  );
+
+  it("uses the model of the streamed message whose text completes", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const resolve = vi.fn(outcome.resolve);
+    const coordinator = createCoordinator(outcome, { resolve });
+    const text = 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}';
+    coordinator.acceptAssistantMessage({
+      text: undefined,
+      error: undefined,
+      messageId: "msg",
+      model: "provider/model",
+    });
+    coordinator.acceptText(text, { messageId: "msg" });
+    await expect(outcome.promise).resolves.toBe(text);
+    expect(resolve).toHaveBeenCalledWith(text, { messageId: "msg", model: "provider/model" });
+  });
+
   it("rejects immediately when SSE reports an error", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
@@ -147,6 +188,107 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(sseText);
   });
 
+  it.each([
+    { id: "late", time: { created: 10 } },
+    { id: "before", time: { created: 20 } },
+    { id: "untimed", time: null },
+  ])("keeps the newer polled response through delayed events from $id", async ({ id, time }) => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
+    const info = {
+      role: "assistant",
+      sessionID: "s",
+      providerID: "provider",
+      id: "current",
+      modelID: "new",
+      time: { created: 20 },
+    };
+    let text = "in progress";
+    const resolve = vi.fn(outcome.resolve);
+    const coordinator = createCoordinator(outcome, {
+      resolve,
+      reconcile: async () =>
+        extractSessionMessageResult({
+          data: [{ info, parts: [{ type: "text", text }] }],
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const event = normalizeOpenCodeEvent({
+      payload: {
+        type: "message.updated",
+        properties: { info: { ...info, id, time, modelID: "old" } },
+      },
+    });
+    if (event?.type !== "assistant-message") throw new Error("Expected assistant metadata.");
+    coordinator.acceptAssistantMessage({ ...event, text: undefined, error: undefined });
+    expect(coordinator.hasResponse()).toBe(true);
+    coordinator.acceptText(latest.replace("new", "old"), event);
+    coordinator.acceptAssistantMessage({
+      ...event,
+      text: undefined,
+      error: new Error("old failure"),
+    });
+    expect(coordinator.isSettled()).toBe(false);
+    text = latest;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(resolve).toHaveBeenCalledWith(latest, { messageId: "current", model: "provider/new" });
+    await expect(outcome.promise).resolves.toBe(latest);
+  });
+
+  it.each(["text", "error"] as const)(
+    "keeps superseded %s out of every later poll and stream update",
+    async (kind) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => snapshot.promise });
+      void outcome.promise.catch(() => {});
+      const obsolete = 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}';
+      coordinator.acceptText("first partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1000);
+      coordinator.acceptText("second partial", { messageId: "second" });
+      snapshot.resolve(
+        kind === "text"
+          ? { kind: "text", messageId: "first", model: "old/model", text: obsolete }
+          : persistedFailure("first"),
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(coordinator.isSettled()).toBe(false);
+      expect(coordinator.acceptText(obsolete, { messageId: "first" })).toBe(false);
+      const latest = 'FINAL_REVIEW_JSON\n{"summary":"new","findings":[]}';
+      expect(coordinator.acceptText(latest, { messageId: "second" })).toBe(true);
+      await expect(outcome.promise).resolves.toBe(latest);
+    },
+  );
+
+  it.each(["assistant", "transport"] as const)(
+    "retains a current %s failure when the stream advances during the last poll",
+    async (kind) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const snapshot = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, {
+        timeoutMs: 1500,
+        reconcile: () => snapshot.promise,
+      });
+      coordinator.acceptText("first partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1500);
+      coordinator.acceptText("second partial", { messageId: "second" });
+      const assertion = expect(outcome.promise).rejects.toThrow(
+        kind === "assistant"
+          ? "OpenCode session failed: second failed"
+          : "Last session reconciliation error: offline",
+      );
+      snapshot.resolve(
+        kind === "assistant"
+          ? persistedFailure("second")
+          : { kind: "transport-error", error: new Error("offline") },
+      );
+      await assertion;
+    },
+  );
+
   it("prefers same-length canonical reconciled text over provisional SSE text", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
@@ -209,6 +351,54 @@ describe("createReviewSettlementCoordinator", () => {
 
     await assertion;
   });
+
+  it.each([
+    { kind: "empty" },
+    persistedFailure("old"),
+    { kind: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"old","findings":[]}' },
+  ] satisfies ReconciliationResult[])(
+    "refreshes a late pre-deadline $kind snapshot",
+    async (stale) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const poll = deferred<ReconciliationResult>();
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"saved","findings":[]}';
+      const reconcile = vi
+        .fn<() => Promise<ReconciliationResult>>()
+        .mockReturnValueOnce(poll.promise)
+        .mockResolvedValue({ kind: "text", text });
+      createCoordinator(outcome, { timeoutMs: 1500, reconcile });
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      poll.resolve(stale);
+      await expect(outcome.promise).resolves.toBe(text);
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([false, true])(
+    "checks the original poll cursor if the final read fails, stream advanced = %s",
+    async (advanced) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const poll = deferred<ReconciliationResult>();
+      const text = 'FINAL_REVIEW_JSON\n{"summary":"saved","findings":[]}';
+      const reconcile = vi
+        .fn<() => Promise<ReconciliationResult>>()
+        .mockReturnValueOnce(poll.promise)
+        .mockResolvedValue({ kind: "transport-error", error: new Error("offline") });
+      const coordinator = createCoordinator(outcome, { timeoutMs: 1500, reconcile });
+      coordinator.acceptText("partial", { messageId: "first" });
+      await vi.advanceTimersByTimeAsync(1500);
+      if (advanced) coordinator.acceptText("new partial", { messageId: "second" });
+      poll.resolve({ kind: "text", messageId: "untimed", text });
+      if (advanced)
+        await expect(outcome.promise).rejects.toThrow("Last session reconciliation error: offline");
+      else await expect(outcome.promise).resolves.toBe(text);
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("preserves a timeout that fires during in-flight reconciliation", async () => {
     vi.useFakeTimers();
@@ -397,6 +587,11 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).rejects.toThrow("SSE failed");
   });
 });
+
+function persistedFailure(id: string) {
+  const error = { data: { message: `${id} failed` } };
+  return extractSessionMessageResult({ data: [{ info: { role: "assistant", id, error } }] });
+}
 
 function createCoordinator(
   outcome: ReturnType<typeof deferred<string>>,

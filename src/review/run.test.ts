@@ -72,7 +72,10 @@ describe("runReviewSkipChecks", () => {
     const deps = makeDeps(makeSnapshot([]));
     const inputTimings = [{ phase: "preflight", label: "Preflight", ms: 1 }];
 
-    const outcome = await runReviewSkipChecks(skipInput({ timings: inputTimings }), deps);
+    const outcome = await runReviewSkipChecks(
+      skipInput(deps.executor, { timings: inputTimings }),
+      deps,
+    );
 
     expect(outcome).toEqual({ kind: "empty-diff", timings: inputTimings });
     expect(outcome.kind === "empty-diff" ? outcome.timings : null).not.toBe(inputTimings);
@@ -84,7 +87,10 @@ describe("runReviewSkipChecks", () => {
   it("persists empty-diff skipped outcomes when requested", async () => {
     const deps = makeDeps(makeSnapshot([]));
 
-    const outcome = await runReviewSkipChecks(skipInput({ persistEmptyDiff: true }), deps);
+    const outcome = await runReviewSkipChecks(
+      skipInput(deps.executor, { persistEmptyDiff: true }),
+      deps,
+    );
 
     expect(outcome).toMatchObject({ kind: "skipped", reason: "empty-diff", reportPath: null });
     expect(deps.persistSkippedReview).toHaveBeenCalledWith(
@@ -114,7 +120,7 @@ describe("runReviewSkipChecks", () => {
     vi.mocked(deps.mapReviewTarget).mockReturnValue({ targetRef: "main" });
 
     const outcome = await runReviewSkipChecks(
-      { ...skipInput({ persistEmptyDiff: true }), target },
+      { ...skipInput(deps.executor, { persistEmptyDiff: true }), target },
       deps,
     );
 
@@ -139,7 +145,10 @@ describe("runReviewSkipChecks", () => {
     const deps = makeDeps(makeSnapshot([docFile()]));
     const inputTimings = [{ phase: "preflight", label: "Preflight", ms: 1 }];
 
-    const outcome = await runReviewSkipChecks(skipInput({ timings: inputTimings }), deps);
+    const outcome = await runReviewSkipChecks(
+      skipInput(deps.executor, { timings: inputTimings }),
+      deps,
+    );
 
     expect(outcome).toMatchObject({
       kind: "skipped",
@@ -162,7 +171,7 @@ describe("runReviewSkipChecks", () => {
     const deps = makeDeps(snapshot);
     vi.mocked(deps.mapReviewTarget).mockReturnValue({ targetRef: "HEAD~1" });
 
-    await runReviewSkipChecks({ ...skipInput(), target }, deps);
+    await runReviewSkipChecks({ ...skipInput(deps.executor), target }, deps);
 
     expect(deps.resolveTargetCommit).not.toHaveBeenCalled();
     expect(deps.persistSkippedReview).toHaveBeenCalledWith(
@@ -192,7 +201,7 @@ describe("runReviewSkipChecks", () => {
     const deps = makeDeps(makeSnapshot([docFile()]));
     vi.mocked(deps.writeMarkdownReport).mockRejectedValue(new Error("disk full"));
 
-    await expect(runReviewSkipChecks(skipInput(), deps)).rejects.toThrow("disk full");
+    await expect(runReviewSkipChecks(skipInput(deps.executor), deps)).rejects.toThrow("disk full");
     expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
       reportPath: null,
       diagnostics: ["Report write failed: disk full"],
@@ -210,37 +219,19 @@ describe("runReviewPipeline", () => {
       expected: { kind: "skipped", reason: "documentation-only" },
     },
   ])(
-    "skips without constructing an executor: $expected",
+    "skips without executing a provider: $expected",
     async ({ files, persistEmptyDiff, expected }) => {
       const deps = makeDeps(makeSnapshot(files));
-      vi.mocked(deps.createExecutor).mockImplementation(() => {
-        throw new Error("Skipped reviews must not need a runtime");
-      });
 
-      await expect(runReviewPipeline(skipInput({ persistEmptyDiff }), deps)).resolves.toMatchObject(
-        expected,
-      );
+      await expect(
+        runReviewPipeline(skipInput(deps.executor, { persistEmptyDiff }), deps),
+      ).resolves.toMatchObject(expected);
 
-      expect(deps.createExecutor).not.toHaveBeenCalled();
+      expect(deps.executor.execute).not.toHaveBeenCalled();
       expect(deps.startReviewExecutionJournal).not.toHaveBeenCalled();
       expect(deps.buildReviewContextFromDiff).not.toHaveBeenCalled();
     },
   );
-
-  it("preserves executor construction failures before opening a journal or building context", async () => {
-    const deps = makeDeps(makeSnapshot([codeFile()]));
-    const error = new TypeError("Invalid executor configuration");
-    vi.mocked(deps.createExecutor).mockImplementation(() => {
-      throw error;
-    });
-
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toBe(error);
-
-    expect(deps.createExecutor).toHaveBeenCalledExactlyOnceWith(config);
-    expect(deps.startReviewExecutionJournal).not.toHaveBeenCalled();
-    expect(deps.buildReviewContextFromDiff).not.toHaveBeenCalled();
-    expect(deps.executor.execute).not.toHaveBeenCalled();
-  });
 
   it("persists the resolved base ref and reviewed HEAD from the loaded snapshot", async () => {
     const snapshot = Object.assign(
@@ -254,7 +245,11 @@ describe("runReviewPipeline", () => {
     vi.mocked(deps.resolveTargetCommit).mockResolvedValue("moved-head");
 
     await runReviewPipeline(
-      { ...skipInput(), target: { kind: "base" }, config: { ...config, skip_doc_only: false } },
+      {
+        ...skipInput(deps.executor),
+        target: { kind: "base" },
+        config: { ...config, skip_doc_only: false },
+      },
       deps,
     );
 
@@ -349,7 +344,10 @@ describe("runReviewPipeline", () => {
       })),
     );
 
-    const outcome = await runReviewPipeline(skipInput({ timings: inputTimings }), deps);
+    const outcome = await runReviewPipeline(
+      skipInput(deps.executor, { timings: inputTimings }),
+      deps,
+    );
 
     expect(outcome).toMatchObject({
       kind: "completed",
@@ -428,7 +426,7 @@ describe("runReviewPipeline", () => {
       actionableFindings: [kept],
     });
 
-    const outcome = await runReviewPipeline(skipInput({ verbose: false }), deps);
+    const outcome = await runReviewPipeline(skipInput(deps.executor, { verbose: false }), deps);
 
     expect(outcome.kind === "completed" ? outcome.suppressed.outsideChangedFiles : []).toEqual([
       stale,
@@ -478,10 +476,7 @@ describe("runReviewPipeline", () => {
       })),
     };
 
-    const outcome = await runReviewPipeline(skipInput(), {
-      ...deps,
-      createExecutor: () => selectedExecutor,
-    });
+    const outcome = await runReviewPipeline(skipInput(selectedExecutor), deps);
 
     expect(deps.executor.execute).not.toHaveBeenCalled();
     expect(selectedExecutor.execute).toHaveBeenCalledOnce();
@@ -517,7 +512,7 @@ describe("runReviewPipeline", () => {
     };
     const deps = makeDeps(snapshot);
 
-    await runReviewPipeline(skipInput(), deps);
+    await runReviewPipeline(skipInput(deps.executor), deps);
 
     expect(deps.writeMarkdownReport).toHaveBeenCalledWith("markdown", {
       schema_version: 2,
@@ -539,7 +534,7 @@ describe("runReviewPipeline", () => {
     const signal = new AbortController().signal;
     const onStatus = vi.fn();
 
-    await runReviewPipeline(skipInput({ signal, onStatus }), deps);
+    await runReviewPipeline(skipInput(deps.executor, { signal, onStatus }), deps);
 
     expect(deps.executor.execute).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -552,7 +547,7 @@ describe("runReviewPipeline", () => {
   it("passes the reviewed changed files, not the raw diff, to its executor", async () => {
     const deps = makeDeps(makeSnapshot([docFile(), codeFile()]));
 
-    await runReviewPipeline(skipInput(), deps);
+    await runReviewPipeline(skipInput(deps.executor), deps);
 
     expect(deps.executor.execute).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -581,7 +576,7 @@ describe("runReviewPipeline", () => {
         execute: vi.fn(async () => Promise.reject(error)),
       };
 
-      await expect(runReviewPipeline(skipInput(), deps)).rejects.toBe(error);
+      await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toBe(error);
 
       expect(deps.journal.finish).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -614,7 +609,7 @@ describe("runReviewPipeline", () => {
       execute: vi.fn(async () => Promise.reject(thrownValue)),
     };
 
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toBe(thrownValue);
+    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toBe(thrownValue);
 
     expect(deps.journal.finish).toHaveBeenCalledWith(
       expect.objectContaining({ terminalOutcome: "failed" }),
@@ -640,7 +635,9 @@ describe("runReviewPipeline", () => {
       throw new Error("database is locked");
     });
 
-    await expect(runReviewPipeline(skipInput({ onWarning }), deps)).rejects.toBe(reviewError);
+    await expect(runReviewPipeline(skipInput(deps.executor, { onWarning }), deps)).rejects.toBe(
+      reviewError,
+    );
     expect(onWarning).toHaveBeenCalledWith(
       "Review failed, and its terminal outcome could not be persisted.",
     );
@@ -667,7 +664,7 @@ describe("runReviewPipeline", () => {
     const warnings: string[] = [];
 
     await runReviewPipeline(
-      { ...skipInput(), onWarning: (message) => warnings.push(message) },
+      { ...skipInput(deps.executor), onWarning: (message) => warnings.push(message) },
       deps,
     );
 
@@ -690,7 +687,7 @@ describe("runReviewPipeline", () => {
       runtimeProvenance: completedRuntimeProvenance("session-timing"),
     });
 
-    const outcome = await runReviewPipeline(skipInput(), deps);
+    const outcome = await runReviewPipeline(skipInput(deps.executor), deps);
 
     expect(outcome.kind).toBe("completed");
     if (outcome.kind !== "completed") return;
@@ -717,7 +714,7 @@ describe("runReviewPipeline", () => {
     const deps = makeDeps(makeSnapshot([codeFile()]));
     vi.mocked(deps.writeMarkdownReport).mockRejectedValue(new Error("disk full"));
 
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toThrow("disk full");
+    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toThrow("disk full");
     expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
       reportPath: null,
       diagnostics: ["Report write failed: disk full"],
@@ -766,7 +763,7 @@ describe("runReviewPipeline", () => {
       ],
     });
 
-    await runReviewPipeline(skipInput(), deps);
+    await runReviewPipeline(skipInput(deps.executor), deps);
 
     const persistInput = vi.mocked(deps.persistCanonicalReview).mock.calls.at(-1)?.[1];
     expect(persistInput).toEqual(
@@ -815,7 +812,7 @@ describe("runReviewPipeline", () => {
       ],
     });
 
-    await runReviewPipeline(skipInput(), deps);
+    await runReviewPipeline(skipInput(deps.executor), deps);
 
     const persistInput = vi.mocked(deps.persistCanonicalReview).mock.calls.at(-1)?.[1];
     expect(persistInput).toEqual(
@@ -842,7 +839,7 @@ describe("runReviewPipeline", () => {
       ],
     });
 
-    await runReviewPipeline(skipInput(), deps);
+    await runReviewPipeline(skipInput(deps.executor), deps);
 
     const review = vi.mocked(deps.executor.execute).mock.calls[0]![0].review;
     expect(review.localContext).toContain("DIFF_LINE");
@@ -869,8 +866,10 @@ describe("runReviewPipeline", () => {
       },
     });
 
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toThrow(ReviewInputTooLargeError);
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toMatchObject({
+    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toThrow(
+      ReviewInputTooLargeError,
+    );
+    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toMatchObject({
       kind: "input-too-large",
       maxChars: 1_048_576,
       message: expect.stringMatching(/limit is 1,048,576.*smaller commits/),

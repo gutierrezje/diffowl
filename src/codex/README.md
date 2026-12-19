@@ -1,8 +1,7 @@
 # Codex App Server adapter
 
 This module owns DiffOwl's production Codex App Server implementation. Users
-select it with `diffowl backend codex`. OpenCode remains the default for existing
-installations and preferences.
+can select a Codex reviewer with `diffowl reviewers codex:luna claude:haiku`.
 
 ## Execution contract
 
@@ -27,6 +26,11 @@ The compatibility check and App Server review share the configured review
 timeout. `protocolTimeoutMs` is an additional cap on the compatibility phase,
 not a separate extension to the review budget.
 
+Shutdown has a separate 30-second default budget. Codex can take several
+seconds to drain a loaded thread after stdin closes. DiffOwl allows 26 seconds
+for a clean exit, then reserves two seconds each for SIGTERM and SIGKILL.
+A forced exit invalidates the review even if the report passed validation.
+
 Cancellation interrupts the active turn and requires an acknowledged interrupt,
 terminal `interrupted` state, clean EOF, process exit, and a final unchanged
 repository snapshot.
@@ -34,6 +38,19 @@ repository snapshot.
 The child environment uses an allowlist. API-key, token, secret, password,
 credential, and SSH-agent variables do not cross the process boundary. The
 adapter accepts ChatGPT authentication only.
+
+## Model selection
+
+Bare lowercase names such as `luna`, `sol`, and `astra` follow the selected
+model line. At execution, the adapter checks every visible catalog page and
+selects the newest stable `gpt-<version>-<line>` model. A catalog entry with
+the exact name takes precedence as a native alias. Missing or equally recent
+matches stop the review and explain how to choose an explicit ID.
+
+An explicit ID such as `gpt-6-luna` stays pinned. Reasoning checks and save-time
+availability checks include hidden models for exact IDs. The review journal
+retains the requested name and records the effective model only when Codex
+reports it.
 
 ## Compatibility
 

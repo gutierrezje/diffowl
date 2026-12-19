@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execa } from "execa";
 
 const mode = process.env.MOCK_APP_SERVER_MODE ?? "basic";
@@ -15,6 +15,7 @@ const reasoningModes = [
   "reasoning-model-list-timeout",
   "model-not-advertised",
 ];
+const catalogModes = ["catalog-review", "catalog-review-retry", "catalog-inspect"];
 if (
   [
     "marker",
@@ -33,6 +34,7 @@ if (
     "output-schema-retry",
     "output-schema-three-invalid",
     ...reasoningModes,
+    ...catalogModes,
     "auth-null",
     "auth-apikey",
     "policy-approval",
@@ -69,9 +71,24 @@ if (
   process.exit(2);
 }
 process.stderr.write(`${process.env.MOCK_APP_SERVER_SECRET ?? ""}${"s".repeat(256)}`);
-if (["hung", "cancel-active-hung", "ignores-sigterm", "stdout-eof-hung"].includes(mode))
+if (
+  [
+    "hung",
+    "cancel-active-hung",
+    "ignores-sigterm",
+    "malformed-ignore-term",
+    "stdout-eof-hung",
+  ].includes(mode)
+)
   setInterval(() => {}, 1_000);
 if (mode === "ignores-sigterm") process.on("SIGTERM", () => {});
+if (mode === "malformed-ignore-term") {
+  let receivedTerm = false;
+  process.on("SIGTERM", () => {
+    if (receivedTerm) process.exit(0);
+    receivedTerm = true;
+  });
+}
 if (mode === "cancel-active-close-rejects") {
   const descendant = execa(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
     detached: true,
@@ -141,6 +158,7 @@ const markerModes = [
   "output-schema-retry",
   "output-schema-three-invalid",
   ...reasoningModes,
+  ...catalogModes,
   "auth-null",
   "auth-apikey",
   "policy-approval",
@@ -180,6 +198,7 @@ const retryModes = [
   "marker-three-invalid",
   "output-schema-retry",
   "output-schema-three-invalid",
+  "catalog-review-retry",
   "spike-three-invalid",
 ].includes(mode);
 function send(message) {
@@ -282,6 +301,32 @@ function handleMarker(message) {
         ? null
         : { type: mode === "auth-apikey" ? "apiKey" : "chatgpt", email: null, planType: "plus" };
     send({ id: message.id, result: { account, requiresOpenaiAuth: true } });
+    return;
+  }
+  if (
+    catalogModes.includes(mode) &&
+    (markerStep === 3 || markerStep === 3.5) &&
+    message.method === "model/list" &&
+    isNumber(message.id)
+  ) {
+    if (
+      !isRecord(params) ||
+      (params.includeHidden !== true && params.includeHidden !== false) ||
+      params.limit !== 100
+    )
+      return markerError(message);
+    const pages = JSON.parse(process.env.MOCK_APP_SERVER_CATALOG ?? "[]");
+    const index = params.cursor === undefined ? 0 : Number(params.cursor.replace("page-", ""));
+    const page = pages[index];
+    if (!Array.isArray(page)) return markerError(message);
+    markerStep = 3.5;
+    send({
+      id: message.id,
+      result: {
+        data: params.includeHidden ? page : page.filter((entry) => !entry.hidden),
+        nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null,
+      },
+    });
     return;
   }
   if (
@@ -648,7 +693,7 @@ function handleMarker(message) {
       ["marker-three-invalid", "spike-three-invalid", "output-schema-three-invalid"].includes(
         mode,
       ) ||
-      (mode === "output-schema-retry" && attempt === 1);
+      (["output-schema-retry", "catalog-review-retry"].includes(mode) && attempt === 1);
     const finalText = invalid
       ? JSON.stringify({ summary: "invalid", findings: "not-an-array" })
       : mode === "spike-marker"
@@ -853,12 +898,28 @@ function handleMarker(message) {
 
 input.on("line", (line) => {
   const message = JSON.parse(line);
+  if (process.env.MOCK_APP_SERVER_REQUEST_LOG) {
+    const { method, params } = message;
+    let details = {};
+    if (method === "model/list") details = params;
+    if (method === "thread/start" || method === "turn/start") {
+      details = { model: params.model };
+      if (params.effort !== undefined) details.effort = params.effort;
+    }
+    appendFileSync(
+      process.env.MOCK_APP_SERVER_REQUEST_LOG,
+      `${JSON.stringify({ method, params: details })}\n`,
+    );
+  }
   if (markerModes) {
     handleMarker(message);
     return;
   }
-  if (["malformed-json", "malformed-envelope"].includes(mode) && isNumber(message.id)) {
-    if (mode === "malformed-json") process.stdout.write("{not-json}\n");
+  if (
+    ["malformed-json", "malformed-envelope", "malformed-ignore-term"].includes(mode) &&
+    isNumber(message.id)
+  ) {
+    if (mode !== "malformed-envelope") process.stdout.write("{not-json}\n");
     else send({ id: message.id });
     return;
   }
@@ -874,7 +935,11 @@ input.on("line", (line) => {
     send({ id: "server-request-1", method: "server.ask", params: { question: "?" } });
     return;
   }
-  if (["immediate", "ignores-sigterm"].includes(mode) && isNumber(message.id)) {
+  if (
+    (["immediate", "ignores-sigterm"].includes(mode) ||
+      (mode === "hung" && message.method === "ready")) &&
+    isNumber(message.id)
+  ) {
     send({ id: message.id, result: { request: message.method } });
     return;
   }
@@ -901,6 +966,10 @@ input.on("line", (line) => {
 });
 
 input.on("close", () => {
+  if (process.env.MOCK_CLI_MODE === "slow-shutdown") {
+    setTimeout(() => process.exit(0), 2_000);
+    return;
+  }
   if (mode === "timeout-active-mutates-restores") rmSync("codex-mutated.txt", { force: true });
   if (mode === "teardown-mutates")
     writeFileSync("codex-mutated-on-close.txt", "teardown mutation\n");
@@ -922,6 +991,7 @@ input.on("close", () => {
       "output-schema-retry",
       "output-schema-three-invalid",
       ...reasoningModes,
+      ...catalogModes,
       "auth-null",
       "auth-apikey",
       "policy-approval",

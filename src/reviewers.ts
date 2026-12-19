@@ -3,23 +3,40 @@ import { dirname, resolve } from "node:path";
 import { execa } from "execa";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
+import { isModelLine } from "./review/model-lines.js";
 import {
   BackendModelSelectionSchema,
+  reviewBackends,
   type BackendModelSelection,
 } from "./review/backend-selection.js";
 
 const ReviewersSchema = z.array(BackendModelSelectionSchema).nonempty();
 
 function family(id: string): string {
-  const [provider, ...parts] = id.toLowerCase().split("/");
+  const [provider, ...parts] = id
+    .toLowerCase()
+    .replace(/\[1m\]$/, "")
+    .split("/");
   const name = parts.at(-1) ?? provider ?? "";
-  if (/^(gpt|o\d+|codex|astra|openai)(?:[.:-]|$)/.test(name)) return "openai";
-  if (/^(claude|opus|sonnet|haiku|anthropic)(?:[.:-]|$)/.test(name)) return "anthropic";
+  if (/^(gpt|o\d+|codex|astra|luna|sol|terra|openai)(?:[.:-]|$)/.test(name)) return "openai";
+  if (/^(claude|opus|sonnet|haiku|fable|opusplan|anthropic)(?:[.:-]|$)/.test(name))
+    return "anthropic";
   if (/^(kimi|moonshot)(?:[.:-]|$)/.test(name)) return "moonshot";
   if (/^deepseek(?:[.:-]|$)/.test(name)) return "deepseek";
-  if (/^(gemini|google)(?:[.:-]|$)/.test(name)) return "google";
+  if (/^(gemini|google|neon|carbon|hydrogen|argon)(?:[.:-]|$)/.test(name)) return "google";
+  if (/^(grok|xai)(?:[.:-]|$)/.test(name)) return "xai";
+  if (/^composer(?:[.:-]|$)/.test(name)) return "composer";
   if (parts.length && provider) return family(provider);
   return "unknown";
+}
+
+function reviewerFamily({ backend, model }: BackendModelSelection): string {
+  const { lineFamily } = reviewBackends[backend];
+  return lineFamily && isModelLine(model) ? lineFamily : family(model);
+}
+
+export function canRouteReviewer(backend: string | undefined, model: string | undefined) {
+  return backend === undefined && model === undefined;
 }
 
 export function authorFamily(env: NodeJS.ProcessEnv, author?: string): string {
@@ -43,15 +60,15 @@ export function selectReviewer(reviewers: BackendModelSelection[], author: strin
       "Unrecognized author. Use a known family such as openai or anthropic, or use unknown for the first reviewer.",
     );
   if (author === "unknown") return { candidate: first, author, reason: "author-unknown" };
-  const different = reviewers.find(({ model }) => {
-    const candidate = family(model);
+  const different = reviewers.find((reviewer) => {
+    const candidate = reviewerFamily(reviewer);
     return candidate !== "unknown" && candidate !== author;
   });
   if (different) return { candidate: different, author, reason: "cross-family" };
   return {
     candidate: first,
     author,
-    reason: family(first.model) === author ? "same-family" : "family-unknown",
+    reason: reviewerFamily(first) === author ? "same-family" : "family-unknown",
   };
 }
 

@@ -1,7 +1,8 @@
-import { Agent, JsonlLocalAgentStore, type Run, type SDKAgent } from "@cursor/sdk";
+import { Agent, Cursor, JsonlLocalAgentStore, type Run, type SDKAgent } from "@cursor/sdk";
 import { getEachMessage, sendMessage } from "execa";
 import { decideReviewAttempt, inspectReviewText } from "../review/document.js";
 import { aggregateReviewUsage, type ReviewUsage } from "../review/usage.js";
+import { isModelLine, selectModelLine } from "../review/model-lines.js";
 import { CursorReviewError, cursorFailure } from "./errors.js";
 import {
   CURSOR_READ_ONLY_TOOLS,
@@ -9,6 +10,16 @@ import {
   CursorStartSchema,
   type CursorMessage,
 } from "./protocol.js";
+
+async function resolveModel(requested: string): Promise<string> {
+  if (!isModelLine(requested)) return requested;
+  const selected = selectModelLine(requested, await Cursor.models.list());
+  if (selected.kind === "selected") return selected.model;
+  throw new CursorReviewError(
+    "provider",
+    `Cursor model "${requested}" is ${selected.kind}. Choose an explicit ID from diffowl cursor models.`,
+  );
+}
 
 async function main(): Promise<void> {
   const messages = getEachMessage();
@@ -39,8 +50,10 @@ async function main(): Promise<void> {
   const usages: ReviewUsage[] = [];
   let effectiveModel: string | null = null;
   try {
+    const model = await resolveModel(request.model);
+    if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
     agent = await Agent.create({
-      model: { id: request.model },
+      model: { id: model },
       tools: CURSOR_READ_ONLY_TOOLS,
       disallowedTools: ["shell", "mcp", "task"],
       local: {

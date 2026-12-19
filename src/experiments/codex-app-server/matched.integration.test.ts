@@ -2,11 +2,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { releaseDirectory, runReview } from "../../opencode/client.js";
 import { createOpenCodeReviewExecutor } from "../../opencode/executor.js";
-import { assignReviewExecutor } from "../../review/executor.js";
+import { createSelectedReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
 import { ensureServer, isServerRunning } from "../../opencode/server.js";
 import { resolveReviewPrompts } from "../../review/prompt.js";
-import { defaultReviewPipelineDeps, runReviewPipeline } from "../../review/run.js";
+import { runReviewPipeline } from "../../review/run.js";
 import { scoreEvalTrial } from "../../eval/score.js";
 import { hashCase, loadEvalCase } from "../../eval/corpus.js";
 import { withMaterializedEvalCase } from "../../eval/repo.js";
@@ -172,7 +172,7 @@ async function runMatchedCase(
   return withMaterializedEvalCase(evalCase, async (codexRepo) =>
     withMaterializedEvalCase(evalCase, async (opencodeRepo) => {
       const hashes = await hashCase(evalCase.dir);
-      const config = { ...liveConfig, model: opencodeModel };
+      const config = liveConfig;
       const codexStarted = performance.now();
       const codex = await runCodexAppServerSpike({
         review: reviewInput(codexRepo.workDir, codexRepo.target, config),
@@ -198,45 +198,42 @@ async function runMatchedCase(
       let opencodeContextSha256 = "";
       let opencodeBefore: OpenCodeProvenance | undefined;
       const opencodeStarted = performance.now();
-      const outcome = await runReviewPipeline(
-        reviewInput(opencodeRepo.workDir, opencodeRepo.target, config),
+      const assignment = createSingleReviewAssignment(
         {
-          ...defaultReviewPipelineDeps,
-          createExecutor: () =>
-            assignReviewExecutor(
-              createSingleReviewAssignment(
-                {
-                  backend: "opencode",
-                  requestedModel: config.model,
-                  source: { backend: "legacy", model: "legacy" },
-                },
-                config.reasoning,
-              ),
-              createOpenCodeReviewExecutor({
-                ensureServer: async (port) => {
-                  const baseUrl = await ensureServer(port);
-                  opencodeBefore = await captureOpenCodeProvenance(port, baseUrl);
-                  return baseUrl;
-                },
-                isServerRunning,
-                releaseDirectory,
-                runReview: async (options) => {
-                  const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {
-                    target: options.target,
-                    config: options.config,
-                    depth: options.depth,
-                  };
-                  if (options.localContext !== undefined)
-                    promptOptions.localContext = options.localContext;
-                  const prompts = resolveReviewPrompts(promptOptions);
-                  opencodePromptSha256 = hashText(prompts.user);
-                  opencodeContextSha256 = hashText(options.localContext ?? "");
-                  return runReview(options);
-                },
-              }),
-            ),
+          backend: "opencode",
+          requestedModel: opencodeModel,
+          source: { backend: "command", model: "command" },
         },
+        { kind: "backend-default" },
       );
+      const outcome = await runReviewPipeline({
+        ...reviewInput(opencodeRepo.workDir, opencodeRepo.target, config),
+        executor: createSelectedReviewExecutor(
+          assignment,
+          createOpenCodeReviewExecutor(assignment, {
+            ensureServer: async (port) => {
+              const baseUrl = await ensureServer(port);
+              opencodeBefore = await captureOpenCodeProvenance(port, baseUrl);
+              return baseUrl;
+            },
+            isServerRunning,
+            releaseDirectory,
+            runReview: async (options, model, reasoning) => {
+              const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {
+                target: options.target,
+                config: options.config,
+                depth: options.depth,
+              };
+              if (options.localContext !== undefined)
+                promptOptions.localContext = options.localContext;
+              const prompts = resolveReviewPrompts(promptOptions);
+              opencodePromptSha256 = hashText(prompts.user);
+              opencodeContextSha256 = hashText(options.localContext ?? "");
+              return runReview(options, model, reasoning);
+            },
+          }),
+        ),
+      });
       const opencodeDurationMs = performance.now() - opencodeStarted;
       if (outcome.kind !== "completed")
         throw new Error(`OpenCode case ${evalCase.id} did not complete.`);

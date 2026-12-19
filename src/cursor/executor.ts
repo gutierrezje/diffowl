@@ -15,6 +15,7 @@ import { CURSOR_READ_ONLY_TOOLS, CursorMessageSchema, type CursorMessage } from 
 
 export type CursorReviewExecutorOptions = {
   model: string;
+  reasoningVariant?: string | undefined;
   command?: { executable: string; prefixArgs?: readonly string[]; env?: NodeJS.ProcessEnv };
   closeTimeoutMs?: number;
 };
@@ -29,7 +30,7 @@ async function execute(
   input: Parameters<ReviewExecutor["execute"]>[0],
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-  if (input.review.config.reasoning.kind === "variant") {
+  if (options.reasoningVariant !== undefined) {
     throw new CursorReviewError(
       "protocol",
       "Cursor reasoning overrides are not supported. Omit --reasoning, select Cursor with `diffowl backend cursor`, then clear its local override with `diffowl reasoning --reset`, and remove deprecated reasoning.effort from .diffowl.yml.",

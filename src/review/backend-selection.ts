@@ -1,7 +1,83 @@
 import { z } from "zod";
-import { ReasoningVariantSchema } from "./reasoning.js";
+import { OpenCodeModelSchema } from "../config.js";
+import type { ReviewAssignment } from "./provenance.js";
+import type { ReviewExecutor } from "./types.js";
+import { reasoningVariant, ReasoningVariantSchema } from "./reasoning.js";
 
-export const ReviewBackendSchema = z.enum(["opencode", "codex", "cursor", "claude"]);
+function bareModel(label: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, `${label} model must not be empty`)
+    .regex(/^[^/\s]+$/, `${label} model must be a bare model id`);
+}
+
+interface Backend {
+  label: string;
+  example: string;
+  lineFamily: string | null;
+  model: z.ZodString;
+  version(): Promise<string | null>;
+  create(assignment: ReviewAssignment): Promise<ReviewExecutor>;
+}
+
+function modelOptions({ selection, reasoning }: ReviewAssignment) {
+  return { model: selection.requestedModel, reasoningVariant: reasoningVariant(reasoning) };
+}
+
+// Declaration order is only for display and saving preferences. Reviewer order belongs to the user.
+export const reviewBackends = {
+  opencode: {
+    lineFamily: null,
+    label: "OpenCode",
+    example: "provider/model",
+    model: OpenCodeModelSchema,
+    version: async () => (await import("../opencode/server.js")).getInstalledOpencodeVersion(),
+    async create(assignment) {
+      const { createOpenCodeReviewExecutor } = await import("../opencode/executor.js");
+      return createOpenCodeReviewExecutor(assignment);
+    },
+  },
+  codex: {
+    lineFamily: "openai",
+    label: "Codex",
+    example: "gpt-5.4",
+    model: bareModel("Codex"),
+    version: async () => (await import("../codex/runtime.js")).getInstalledCodexVersion(),
+    async create(assignment) {
+      const { createCodexReviewExecutor } = await import("../codex/executor.js");
+      return createCodexReviewExecutor(modelOptions(assignment));
+    },
+  },
+  cursor: {
+    lineFamily: null,
+    label: "Cursor",
+    example: "composer-2.5",
+    model: bareModel("Cursor"),
+    version: async () => (await import("../cursor/runtime.js")).getInstalledCursorVersion(),
+    async create(assignment) {
+      const { createCursorReviewExecutor } = await import("../cursor/executor.js");
+      return createCursorReviewExecutor(modelOptions(assignment));
+    },
+  },
+  claude: {
+    lineFamily: "anthropic",
+    label: "Claude",
+    example: "sonnet",
+    model: bareModel("Claude"),
+    version: async () => (await import("../claude/runtime.js")).getInstalledClaudeVersion(),
+    async create(assignment) {
+      const { createClaudeReviewExecutor } = await import("../claude/executor.js");
+      return createClaudeReviewExecutor(modelOptions(assignment));
+    },
+  },
+} satisfies Record<string, Backend>;
+
+export type ReviewBackend = keyof typeof reviewBackends;
+export const backendNames =
+  // SAFETY: The registry is a closed object literal whose enumerable keys are exactly ReviewBackend.
+  Object.keys(reviewBackends) as ReviewBackend[];
+export const ReviewBackendSchema = z.enum(backendNames);
 export const BackendPreferenceSourceSchema = z.enum(["command", "local", "legacy", "default"]);
 export const ModelPreferenceSourceSchema = z.enum(["command", "environment", "local", "legacy"]);
 export const ReviewPreferenceSourceSchema = z
@@ -10,60 +86,22 @@ export const ReviewPreferenceSourceSchema = z
     model: ModelPreferenceSourceSchema,
   })
   .strict();
-export const OpenCodeModelSchema = z
-  .string()
-  .trim()
-  .min(1, "OpenCode model must not be empty")
-  .regex(/^[^/\s]+\/\S+$/, "OpenCode model must use provider/model format");
-export const CodexModelSchema = z
-  .string()
-  .trim()
-  .min(1, "Codex model must not be empty")
-  .regex(/^[^/\s]+$/, "Codex model must be a bare model id");
-const BackendModelReasoningSchema = z.object({ variant: ReasoningVariantSchema }).strict();
-export const CursorModelSchema = z
-  .string()
-  .trim()
-  .min(1, "Cursor model must not be empty")
-  .regex(/^[^/\s]+$/, "Cursor model must be a bare model id");
-export const ClaudeModelSchema = z
-  .string()
-  .trim()
-  .min(1, "Claude model must not be empty")
-  .regex(/^[^/\s]+$/, "Claude model must be a bare model id");
 
-export const BackendModelSelectionSchema = z.discriminatedUnion("backend", [
-  z
-    .object({
-      backend: z.literal("cursor"),
-      model: CursorModelSchema,
-      reasoning: BackendModelReasoningSchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      backend: z.literal("opencode"),
-      model: OpenCodeModelSchema,
-      reasoning: BackendModelReasoningSchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      backend: z.literal("codex"),
-      model: CodexModelSchema,
-      reasoning: BackendModelReasoningSchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      backend: z.literal("claude"),
-      model: ClaudeModelSchema,
-      reasoning: BackendModelReasoningSchema.optional(),
-    })
-    .strict(),
-]);
+export const BackendModelSelectionSchema = z
+  .strictObject({
+    backend: ReviewBackendSchema,
+    model: z.string().trim(),
+    reasoning: z.strictObject({ variant: ReasoningVariantSchema }).optional(),
+  })
+  .superRefine(({ backend, model }, context) => {
+    const result = reviewBackends[backend].model.safeParse(model);
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        context.addIssue({ code: "custom", path: ["model"], message: issue.message });
+      }
+    }
+  });
 
-export type ReviewBackend = z.output<typeof ReviewBackendSchema>;
 export type BackendModelSelection = z.output<typeof BackendModelSelectionSchema>;
 export type BackendPreferenceSource = z.output<typeof BackendPreferenceSourceSchema>;
 export type ModelPreferenceSource = z.output<typeof ModelPreferenceSourceSchema>;
@@ -71,10 +109,7 @@ export type ModelPreferenceSource = z.output<typeof ModelPreferenceSourceSchema>
 export type ReviewSelection = {
   backend: ReviewBackend;
   requestedModel: string;
-  source: {
-    backend: BackendPreferenceSource;
-    model: ModelPreferenceSource;
-  };
+  source: z.output<typeof ReviewPreferenceSourceSchema>;
 };
 
 export function parseReviewBackend(value: string): ReviewBackend {
@@ -82,27 +117,9 @@ export function parseReviewBackend(value: string): ReviewBackend {
 }
 
 export function parseBackendModel(backend: ReviewBackend, value: string): string {
-  switch (backend) {
-    case "opencode":
-      return OpenCodeModelSchema.parse(value);
-    case "codex":
-      return CodexModelSchema.parse(value);
-    case "cursor":
-      return CursorModelSchema.parse(value);
-    case "claude":
-      return ClaudeModelSchema.parse(value);
-  }
+  return reviewBackends[backend].model.parse(value);
 }
 
 export function formatReviewBackend(backend: ReviewBackend): string {
-  switch (backend) {
-    case "opencode":
-      return "OpenCode";
-    case "codex":
-      return "Codex";
-    case "cursor":
-      return "Cursor";
-    case "claude":
-      return "Claude";
-  }
+  return reviewBackends[backend].label;
 }

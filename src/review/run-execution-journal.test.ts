@@ -6,7 +6,7 @@ describe("runReviewPipeline execution journal", () => {
   it("starts a running execution before provider work and publishes that execution atomically", async () => {
     const deps = makeDeps(makeSnapshot([codeFile()]));
 
-    const input = skipInput();
+    const input = skipInput(deps.executor);
     input.config.retention.failed_execution_limit = 3;
     await runReviewPipeline(input, deps);
 
@@ -41,14 +41,6 @@ describe("runReviewPipeline execution journal", () => {
     expect(vi.mocked(deps.startReviewExecutionJournal).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.executor.execute).mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
     );
-    expect(deps.createExecutor).toHaveBeenCalledExactlyOnceWith(input.config);
-    expect(vi.mocked(deps.loadReviewSnapshot).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(deps.createExecutor).mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
-    );
-    expect(vi.mocked(deps.createExecutor).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(deps.startReviewExecutionJournal).mock.invocationCallOrder[0] ??
-        Number.MAX_SAFE_INTEGER,
-    );
     expect(deps.journal.finish).toHaveBeenCalledWith(
       expect.objectContaining({ terminalOutcome: "completed" }),
     );
@@ -60,7 +52,7 @@ describe("runReviewPipeline execution journal", () => {
     const contextError = new Error("context build failed");
     deps.buildReviewContextFromDiff = vi.fn(async () => Promise.reject(contextError));
 
-    await expect(runReviewPipeline(skipInput(), deps)).rejects.toBe(contextError);
+    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toBe(contextError);
 
     expect(deps.startReviewExecutionJournal).toHaveBeenCalledWith(
       "/repo/.diffowl",

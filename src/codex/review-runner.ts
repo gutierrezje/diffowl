@@ -47,6 +47,8 @@ import {
 } from "./types.js";
 import packageJson from "../../package.json" with { type: "json" };
 
+const REPOSITORY_CHECK_TIMEOUT_MS = 5_000;
+
 export type CodexReviewInput = ReviewOptions & {
   executable: string;
   args?: readonly string[];
@@ -316,8 +318,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   validateInput(input);
   if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   const deadline = performance.now() + input.timeoutMs;
-  const directory = await withDeadline(realpath(input.directory), deadline, "repository-directory");
-  const executionInput = { ...input, directory } satisfies CodexReviewInput;
+  const directory = await withDeadline(
+    () => realpath(input.directory),
+    deadline,
+    "repository-directory",
+    input.signal,
+  );
   const prompts = resolveReviewPrompts({ ...input, documentMode: "native-json" });
   const developerInstructions = prompts.system;
   const peerEnv = buildCodexEnvironment(input.env);
@@ -380,18 +386,39 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       timings.push({ phase, ms: finiteMs(performance.now() - started) });
     }
   };
-  const checkRepositoryAfterTurn = async (primary?: ThrownValue): Promise<void> => {
-    if (repositoryBefore === undefined) return;
-    try {
-      const now = performance.now();
-      const repositoryDeadline = deadline > now ? deadline : now + input.closeTimeoutMs;
-      repositoryAfter = await withDeadline(
+  const captureRepository = (
+    phase: "repository-before-turn" | "repository-after-turn" | "repository-after-close",
+    mode: "review" | "cleanup" = "review",
+  ): Promise<RepositoryState> => {
+    const now = performance.now();
+    // Healthy reviews may spend their remaining budget on large repositories.
+    // Failure and cancellation get only the bounded cleanup allowance.
+    // collectTurn may have already reconciled an abort with a queued completion.
+    // Finish its mutation checks. The caller checks cancellation before publication.
+    const cancellable =
+      mode === "review" && (phase === "repository-before-turn" || !input.signal?.aborted);
+    const repositoryDeadline =
+      phase === "repository-before-turn"
+        ? deadline
+        : (cancellable ? Math.max(deadline, now) : now) + REPOSITORY_CHECK_TIMEOUT_MS;
+    return withDeadline(
+      (signal) =>
         captureRepositoryState(directory, {
           includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
           disposable: input.disposableDirectory,
+          signal,
         }),
-        repositoryDeadline,
+      repositoryDeadline,
+      phase,
+      cancellable ? input.signal : undefined,
+    );
+  };
+  const checkRepositoryAfterTurn = async (primary?: ThrownValue): Promise<void> => {
+    if (repositoryBefore === undefined) return;
+    try {
+      repositoryAfter = await captureRepository(
         "repository-after-turn",
+        primary === undefined ? "review" : "cleanup",
       );
       repositoryCheckedAfterTurn = true;
       const comparison = compareRepositoryStates(repositoryBefore, repositoryAfter);
@@ -481,23 +508,22 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     const email = accountValue["email"];
     if (email !== null && !isText(email)) throw protocolError("account/read.account.email");
 
-    // The catalog is queried only to validate a requested effort; a missing model then
-    // warns for free. Reviews without an effort leave model rejection to the provider.
-    let validatedReasoningVariant = input.reasoningVariant;
-    if (input.reasoningVariant !== undefined) {
-      const capabilityInput: ResolveCodexModelInput = {
-        model: input.model,
-        variant: input.reasoningVariant,
-        deadline,
-        events,
-        requestModelList: (params, requestDeadline, signal) =>
-          requestWithin(peer, "model/list", params, requestDeadline, "model/list", signal),
-      };
-      if (input.signal !== undefined) capabilityInput.signal = input.signal;
-      const capabilities = await resolveCodexModelCapabilities(capabilityInput);
-      validatedReasoningVariant = capabilities.variant;
-      if (capabilities.warning !== undefined) addRuntimeDiagnostic(capabilities.warning);
-    }
+    const capabilityInput: ResolveCodexModelInput = {
+      model: input.model,
+      deadline,
+      events,
+      requestModelList: (params, requestDeadline, signal) =>
+        requestWithin(peer, "model/list", params, requestDeadline, "model/list", signal),
+    };
+    if (input.reasoningVariant !== undefined) capabilityInput.variant = input.reasoningVariant;
+    if (input.signal !== undefined) capabilityInput.signal = input.signal;
+    const capabilities = await resolveCodexModelCapabilities(capabilityInput);
+    if (capabilities.warning !== undefined) addRuntimeDiagnostic(capabilities.warning);
+    const executionInput = {
+      ...input,
+      directory,
+      model: capabilities.model,
+    } satisfies CodexReviewInput;
 
     events.push("sent:thread/start");
     const thread = asRecord(
@@ -507,7 +533,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
           "thread/start",
           {
             cwd: directory,
-            model: input.model,
+            model: capabilities.model,
             approvalPolicy: "never",
             sandbox: "read-only",
             ephemeral: true,
@@ -548,11 +574,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     modelProvider = requiredString(thread, "modelProvider", "thread/start.modelProvider");
     const reportedDirectory = requiredString(thread, "cwd", "thread/start.cwd");
     const canonicalReportedDirectory = await withDeadline(
-      realpath(reportedDirectory),
+      () => realpath(reportedDirectory),
       deadline,
       "thread/start.cwd",
+      input.signal,
     ).catch((cause: unknown) => {
-      if (cause instanceof CodexTimeoutError) throw cause;
+      if (cause instanceof CodexTimeoutError || cause instanceof ReviewCancelledError) throw cause;
       return null;
     });
     if (canonicalReportedDirectory !== directory) {
@@ -572,14 +599,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     input.onProgress?.({ type: "session", message: "Started Codex thread.", sessionId: threadId });
 
     repositoryBefore = await timed("repository-before", () =>
-      withDeadline(
-        captureRepositoryState(directory, {
-          includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
-          disposable: input.disposableDirectory,
-        }),
-        deadline,
-        "repository-before-turn",
-      ),
+      captureRepository("repository-before-turn"),
     );
     let prompt = prompts.user;
     while (report === undefined) {
@@ -590,15 +610,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       try {
         input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turnNumber });
         turnId = await timed("turn-start", () =>
-          startTurn(
-            peer,
-            executionInput,
-            threadId,
-            prompt,
-            deadline,
-            events,
-            validatedReasoningVariant,
-          ),
+          startTurn(peer, executionInput, threadId, prompt, deadline, events, capabilities.variant),
         );
       } catch (error) {
         await checkRepositoryAfterTurn(ensureThrownValue(error));
@@ -738,16 +750,18 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   }
   if (repositoryBefore !== undefined) {
     try {
-      repositoryAfterClose = await timed("repository-after-close", () =>
-        withDeadline(
-          captureRepositoryState(directory, {
-            includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
-            disposable: input.disposableDirectory,
-          }),
-          performance.now() + input.closeTimeoutMs,
-          "repository-after-close",
-        ),
-      );
+      repositoryAfterClose = await timed("repository-after-close", async () => {
+        if (failure === undefined && cancelled === undefined) {
+          try {
+            return await captureRepository("repository-after-close");
+          } catch (error) {
+            if (!(error instanceof ReviewCancelledError)) throw error;
+            failure = error;
+          }
+        }
+        // A cancelled scan still needs a bounded final mutation check.
+        return captureRepository("repository-after-close", "cleanup");
+      });
       const comparison = compareRepositoryStates(repositoryBefore, repositoryAfterClose);
       if (comparison.kind === "changed") {
         repositoryStatus = "changed";
@@ -1144,22 +1158,31 @@ function requestWithin(
   });
 }
 
-function withDeadline<T>(promise: Promise<T>, deadline: number, phase: string): Promise<T> {
+async function withDeadline<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  deadline: number,
+  phase: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   const remaining = deadline - performance.now();
-  if (remaining <= 0) return Promise.reject(new CodexTimeoutError(phase));
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new CodexTimeoutError(phase)), remaining);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (cause: unknown) => {
-        clearTimeout(timer);
-        reject(cause);
-      },
-    );
-  });
+  if (remaining <= 0) throw new CodexTimeoutError(phase);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new CodexTimeoutError(phase)), remaining);
+  const cancel = () => controller.abort(new ReviewCancelledError("Review cancelled by user."));
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    // Git and file streams can abort. Filesystem metadata calls may still be pending.
+    const stopped = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+        once: true,
+      });
+    });
+    return await Promise.race([stopped, start(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 function validateInput(input: CodexReviewInput): void {
@@ -1413,7 +1436,8 @@ function isActiveCancellation(cause: unknown): cause is ActiveCancellation {
 }
 
 function attachErrorCause(cause: unknown, details: { readonly diagnostic: unknown }): void {
-  if (cause instanceof Error)
+  // A later repository check can time out during teardown. Preserve the original failure.
+  if (cause instanceof Error && cause.cause === undefined)
     Object.defineProperty(cause, "cause", { value: details.diagnostic, configurable: true });
 }
 

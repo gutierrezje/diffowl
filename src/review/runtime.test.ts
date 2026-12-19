@@ -1,28 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { inspectReviewRuntimes } from "./runtime.js";
 
-describe("inspectReviewRuntimes", () => {
-  it("reports installed runtimes without provider or authentication work", async () => {
-    const getOpenCodeVersion = vi.fn(async () => "1.2.3");
-    const getCodexVersion = vi.fn(async () => null);
-    const getCursorVersion = vi.fn(async () => "1.0.31");
-    const getClaudeVersion = vi.fn(async () => "2.1.3");
-
-    await expect(
-      inspectReviewRuntimes({
-        getOpenCodeVersion,
-        getCodexVersion,
-        getCursorVersion,
-        getClaudeVersion,
-      }),
-    ).resolves.toEqual({
-      opencode: { available: true, version: "1.2.3" },
-      codex: { available: false, version: null },
-      cursor: { available: true, version: "1.0.31" },
-      claude: { available: true, version: "2.1.3" },
-    });
-    expect(getOpenCodeVersion).toHaveBeenCalledOnce();
-    expect(getCodexVersion).toHaveBeenCalledOnce();
-    expect(getClaudeVersion).toHaveBeenCalledOnce();
-  });
+it("reports installed and missing backends in preference display order", async () => {
+  const versions = {
+    opencode: "2.5.1",
+    codex: null,
+    cursor: "1.0.31",
+    claude: "2.1.3",
+  };
+  expect(await inspectReviewRuntimes(async (backend) => versions[backend])).toEqual(
+    Object.entries(versions).map(([backend, version]) => ({ backend, version })),
+  );
 });

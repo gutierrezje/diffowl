@@ -1,6 +1,5 @@
-import type { ReviewContextDepth } from "../config.js";
+import type { DiffOwlConfig, ReviewContextDepth } from "../config.js";
 import { isDocOnlyDiff, resolveCommitRef } from "../git/diff.js";
-import { createSelectedReviewExecutor } from "./executor.js";
 import type {
   AssignedReviewExecutor,
   ReviewExecutorOptions,
@@ -10,11 +9,7 @@ import type {
   ReviewTiming,
   ReviewUsage,
 } from "./types.js";
-import {
-  createFailedReviewExecutionProvenance,
-  createReviewInputIdentity,
-  createSingleReviewAssignment,
-} from "./provenance.js";
+import { createFailedReviewExecutionProvenance, createReviewInputIdentity } from "./provenance.js";
 import {
   computeDiffHash,
   enrichReviewFindingsWithDurableMetadata,
@@ -54,6 +49,7 @@ import {
   type ReviewOperation,
 } from "./operation.js";
 import {
+  ReviewCancelledError,
   ReviewExecutionFailureSchema,
   ReviewInputTooLargeError,
   ReviewTimeoutError,
@@ -61,7 +57,6 @@ import {
 } from "./errors.js";
 import { REVIEW_INPUT_LIMIT_CHARS, reviewPromptFrameChars } from "./prompt.js";
 import { reasoningVariant } from "./reasoning.js";
-import type { EffectiveReviewConfig } from "./runtime-config.js";
 import { createReviewExecutionTelemetry } from "./execution-telemetry.js";
 import type { ReviewExecutionRecord } from "../state/types.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
@@ -108,7 +103,8 @@ export type ReviewSkipCheckOutcome = ReviewPipelineOutcome | ContinuedReview;
 
 export interface ReviewPipelineInput {
   target: ReviewTarget;
-  config: EffectiveReviewConfig;
+  config: DiffOwlConfig;
+  executor: AssignedReviewExecutor;
   depth: ReviewContextDepth;
   verbose: boolean;
   projectRoot: string;
@@ -129,8 +125,6 @@ export interface ReviewPipelineDeps {
   loadReviewSnapshot: typeof loadReviewSnapshot;
   buildReviewContextFromDiff: typeof buildReviewContextFromDiff;
   renderReviewContextDocument: typeof renderReviewContextDocument;
-  /** Resolves the assigned executor after skip checks and before opening the execution journal. */
-  createExecutor: (config: EffectiveReviewConfig) => AssignedReviewExecutor;
   filterFindingsByConfidence: typeof filterFindingsByConfidence;
   filterFindingsByChangedFiles: typeof filterFindingsByChangedFiles;
   formatExcludedCandidateSummary: typeof formatExcludedCandidateSummary;
@@ -158,17 +152,6 @@ export const defaultReviewPipelineDeps: ReviewPipelineDeps = {
   createUnavailableContextReviewOperation,
   computeDiffHash,
   enrichReviewFindingsWithDurableMetadata,
-  createExecutor: (config) =>
-    createSelectedReviewExecutor(
-      createSingleReviewAssignment(
-        {
-          backend: "opencode",
-          requestedModel: config.model,
-          source: { backend: "legacy", model: "legacy" },
-        },
-        config.reasoning,
-      ),
-    ),
   filterFindingsByChangedFiles,
   filterFindingsByConfidence,
   formatExcludedCandidateSummary,
@@ -220,7 +203,7 @@ async function runReviewInCheckout(
       : await deps.readReviewCheckout(directory, { disposable });
   const executionTelemetry = createReviewExecutionTelemetry();
   executionTelemetry.record({ type: "phase", phase: "context-build" });
-  const executor = deps.createExecutor(input.config);
+  const { executor } = input;
   const executionJournal = await deps.startReviewExecutionJournal(input.diffOwlDir, {
     operation: pendingOperation,
     assignment: executor.assignment,
@@ -299,7 +282,9 @@ async function runReviewInCheckout(
   }
   let execution: Awaited<ReturnType<AssignedReviewExecutor["execute"]>>;
   try {
+    if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
     execution = await executor.execute(executorOptions);
+    if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   } catch (error) {
     const parsedFailure = ReviewExecutionFailureSchema.safeParse(error);
     finishFailedExecutionJournal(
@@ -352,6 +337,7 @@ async function runReviewInCheckout(
     operation,
     source: {
       kind: "running-execution",
+      ...(input.signal && { signal: input.signal }),
       executionId: executionJournal.executionId,
       execution: execution.runtimeProvenance,
       telemetry: executionJournal.snapshot(),
@@ -553,8 +539,8 @@ export async function runReviewSkipChecks(
   });
   const skippedReview = {
     operation,
-    model: input.config.model,
-    reasoning: reasoningVariant(input.config.reasoning) ?? null,
+    model: input.executor.assignment.selection.requestedModel,
+    reasoning: reasoningVariant(input.executor.assignment.reasoning) ?? null,
     depth: input.depth,
     sessionId: "",
     diagnostics: [...(input.initialDiagnostics ?? [])],

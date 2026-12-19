@@ -39,6 +39,7 @@ const ScriptedTurnSchema = z
 export const ScriptSchema = z
   .object({
     logPath: z.string().min(1),
+    catalog: z.array(z.string()).optional(),
     turns: z.array(ScriptedTurnSchema),
     createError: z.string().optional(),
     sendError: z.string().optional(),
@@ -58,6 +59,7 @@ export const SdkLogEntrySchema = z.discriminatedUnion("op", [
       enableAgentRetries: z.boolean().optional(),
     })
     .strict(),
+  z.object({ op: z.literal("list") }).strict(),
   z.object({ op: z.literal("send"), prompt: z.string() }).strict(),
   z.object({ op: z.literal("cancel") }).strict(),
   z.object({ op: z.literal("dispose") }).strict(),
@@ -84,6 +86,15 @@ function script(): z.output<typeof ScriptSchema> {
 function record(entry: z.input<typeof SdkLogEntrySchema>): void {
   appendFileSync(script().logPath, `${JSON.stringify(entry)}\n`);
 }
+
+export const Cursor = {
+  models: {
+    async list() {
+      record({ op: "list" });
+      return (script().catalog ?? []).map((id) => ({ id }));
+    },
+  },
+};
 
 export class JsonlLocalAgentStore {
   constructor(readonly directory: string) {}

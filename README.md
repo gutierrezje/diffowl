@@ -46,7 +46,7 @@ The review loop and its state live in your checkout. Reports and findings are fi
 
 ## Run your first review
 
-This walkthrough uses OpenCode, the default backend. To use Codex, Claude Code, or Cursor instead, follow [Set up a review backend](docs/how-to.md#set-up-a-review-backend) and then continue from step 2.
+This walkthrough uses OpenCode, the default backend. To use Codex, Claude Code, or Cursor, follow [Set up a review backend](docs/how-to.md#set-up-a-review-backend) and then continue from step 2.
 
 You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
@@ -109,14 +109,14 @@ diffowl findings fix fnd_abc --note "Added a null guard." --verified-by "pnpm ru
 If you write some PRs in Codex and others in Claude Code, sign in to both CLIs and set the pair once per repository.
 
 ```sh
-diffowl reviewers codex:gpt-6.2-astra claude:opus
-diffowl reviewers --author astra  # preview Opus
-diffowl reviewers --author opus   # preview Astra
+diffowl reviewers codex:luna claude:haiku
+diffowl reviewers --author luna   # preview Haiku
+diffowl reviewers --author haiku  # preview Luna
 ```
 
-Run `diffowl review` as usual inside either client. Opus reviews Codex work and Astra reviews Claude Code work. Installed post-commit hooks remember which client queued each commit, even when a different session retries it. In a plain terminal, use `diffowl review --author opus` to identify the writer. With no author signal, the first reviewer wins.
+Run `diffowl review` as usual inside either client. Haiku reviews Codex work and Luna reviews Claude Code work. Installed post-commit hooks remember which client queued each commit, even when a different session retries it. In a plain terminal, use `diffowl review --author opus` to identify the writer. With no author signal, the first reviewer wins.
 
-Choose model IDs available to your accounts. Run `diffowl reviewers --reset` to return to your saved manual settings. See [automatic reviewer selection](docs/reference.md#automatic-reviewer-selection) for detection and overrides.
+Use a short name like `codex:luna` to follow the latest available Luna release or an ID like `codex:gpt-6-luna` to pin a version. Run `diffowl reviewers --reset` to return to your saved manual settings. See [automatic reviewer selection](docs/reference.md#automatic-reviewer-selection) for detection and overrides.
 
 ## Next steps
 

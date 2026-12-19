@@ -5,12 +5,11 @@ import type { ReviewProgressEvent } from "../../review/types.js";
 import { ReviewCancelledError as ReviewCancelledErrorClass } from "../../review/errors.js";
 import { isBoolean, isText } from "../../codex/types.js";
 import {
-  defaultReviewPipelineDeps,
   runReviewPipeline,
   type ReviewPipelineInput,
   type ReviewPipelineOutcome,
 } from "../../review/run.js";
-import { assignReviewExecutor } from "../../review/executor.js";
+import { createSelectedReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
 import type { ReviewTiming } from "../../review/types.js";
 import type { ReviewUsage } from "../../review/usage.js";
@@ -31,7 +30,7 @@ import {
 } from "../../codex/protocol-evidence.js";
 
 export type SpikeInput = {
-  review: Omit<ReviewPipelineInput, "onStatus">;
+  review: Omit<ReviewPipelineInput, "onStatus" | "executor">;
   signal?: AbortSignal;
   onProgress?: (event: ReviewProgressEvent) => void;
   onStatus?: (message: string) => void;
@@ -135,60 +134,51 @@ export async function runCodexAppServerSpike(input: SpikeInput): Promise<SpikeOu
     };
     if (input.signal !== undefined) protocolInput.signal = input.signal;
     protocol = await inspectCodexProtocol(protocolInput);
-    const deps = {
-      ...defaultReviewPipelineDeps,
-      createExecutor: () =>
-        assignReviewExecutor(
-          createSingleReviewAssignment(
-            {
-              backend: "codex",
-              requestedModel: input.codex.model,
-              source: { backend: "command", model: "command" },
-            },
-            input.review.config.reasoning,
-          ),
-          {
-            execute: async (
-              options: Parameters<
-                ReturnType<typeof defaultReviewPipelineDeps.createExecutor>["execute"]
-              >[0],
-            ) => {
-              const reviewStart = performance.now();
-              options.onStatus?.("Reviewing changes...");
-              const reviewInput: Parameters<typeof executeCodexReview>[0] = {
-                ...options.review,
-                executable: input.codex.appServer.executable,
-                model: input.codex.model,
-                timeoutMs: input.codex.timeoutMs,
-                interruptTimeoutMs: input.codex.interruptDeadlineMs,
-                closeTimeoutMs: input.codex.teardownDeadlineMs,
-                includeIgnoredRepositoryPaths: input.codex.includeIgnoredRepositoryPaths,
-              };
-              if (input.codex.appServer.args !== undefined)
-                reviewInput.args = input.codex.appServer.args;
-              if (input.codex.appServer.env !== undefined)
-                reviewInput.env = input.codex.appServer.env;
-              const result = await executeCodexReview(reviewInput);
-              codex = result.evidence;
-              return {
-                review: result.reviewResult,
-                timings: [
-                  {
-                    phase: "review-run",
-                    label: "Codex review run",
-                    ms: Math.max(0, Math.round(performance.now() - reviewStart)),
-                  },
-                ],
-              };
-            },
-          },
-        ),
-    };
-    const reviewPipelineInput: ReviewPipelineInput = { ...input.review };
+    const executor = createSelectedReviewExecutor(
+      createSingleReviewAssignment(
+        {
+          backend: "codex",
+          requestedModel: input.codex.model,
+          source: { backend: "command", model: "command" },
+        },
+        { kind: "backend-default" },
+      ),
+      {
+        execute: async (options) => {
+          const reviewStart = performance.now();
+          options.onStatus?.("Reviewing changes...");
+          const reviewInput: Parameters<typeof executeCodexReview>[0] = {
+            ...options.review,
+            executable: input.codex.appServer.executable,
+            model: input.codex.model,
+            timeoutMs: input.codex.timeoutMs,
+            interruptTimeoutMs: input.codex.interruptDeadlineMs,
+            closeTimeoutMs: input.codex.teardownDeadlineMs,
+            includeIgnoredRepositoryPaths: input.codex.includeIgnoredRepositoryPaths,
+          };
+          if (input.codex.appServer.args !== undefined)
+            reviewInput.args = input.codex.appServer.args;
+          if (input.codex.appServer.env !== undefined) reviewInput.env = input.codex.appServer.env;
+          const result = await executeCodexReview(reviewInput);
+          codex = result.evidence;
+          return {
+            review: result.reviewResult,
+            timings: [
+              {
+                phase: "review-run",
+                label: "Codex review run",
+                ms: Math.max(0, Math.round(performance.now() - reviewStart)),
+              },
+            ],
+          };
+        },
+      },
+    );
+    const reviewPipelineInput: ReviewPipelineInput = { ...input.review, executor };
     if (input.signal !== undefined) reviewPipelineInput.signal = input.signal;
     if (input.onProgress !== undefined) reviewPipelineInput.onProgress = input.onProgress;
     if (input.onStatus !== undefined) reviewPipelineInput.onStatus = input.onStatus;
-    const result = await runReviewPipeline(reviewPipelineInput, deps);
+    const result = await runReviewPipeline(reviewPipelineInput);
     pipeline = result;
     const outcome =
       result.kind === "completed"
@@ -313,7 +303,7 @@ async function writeArtifact(input: SpikeInput, outcome: SpikeOutcome): Promise<
     pipeline: outcome.pipeline === null ? null : summarizePipeline(outcome.pipeline),
     failure: outcome.kind === "failed" ? outcome.failure : null,
     legacyPersistence: {
-      requestedConfigModel: input.review.config.model,
+      requestedConfigModel: input.codex.model,
       sessionId: outcome.pipeline === null ? null : summarizePipeline(outcome.pipeline).sessionId,
     },
   };

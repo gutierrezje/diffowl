@@ -30,11 +30,7 @@ describe("Claude review executor", () => {
         review: {
           target: { kind: "staged" },
           directory,
-          config: {
-            ...DiffOwlConfigSchema.parse({}),
-            model: "sonnet",
-            reasoning: { kind: "backend-default" },
-          },
+          config: DiffOwlConfigSchema.parse({}),
           depth: "default",
         },
       }),
@@ -370,8 +366,6 @@ function execute(
     directory,
     config: {
       ...DiffOwlConfigSchema.parse({}),
-      model: "sonnet",
-      reasoning: effort ? { kind: "variant", value: effort } : { kind: "backend-default" },
       timeout,
     },
     localContext: "Synthetic local context",
@@ -380,6 +374,7 @@ function execute(
   if (signal !== undefined) review.signal = signal;
   return createClaudeReviewExecutor({
     model: "sonnet",
+    reasoningVariant: effort,
     command: {
       executable: process.execPath,
       prefixArgs: [fixture],

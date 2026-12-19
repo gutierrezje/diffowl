@@ -1,5 +1,5 @@
-import { loadReviewers, selectReviewer } from "./reviewers.js";
-import { loadConfigWithDiagnostics } from "./config.js";
+import { canRouteReviewer, loadReviewers, selectReviewer } from "./reviewers.js";
+import { loadConfigWithDiagnostics, type DiffOwlConfig } from "./config.js";
 import { loadReviewPreferences, type ReviewPreferences } from "./review-preference.js";
 import {
   formatReviewBackend,
@@ -14,7 +14,6 @@ import {
   type ReasoningSelection,
   type ReasoningVariant,
 } from "./review/reasoning.js";
-import type { EffectiveReviewConfig } from "./review/runtime-config.js";
 
 const MAX_REASONING_TIMEOUT_WARNING_SECONDS = 300;
 
@@ -36,7 +35,8 @@ export class MissingModelError extends Error {
 }
 
 export type EffectiveConfig = {
-  config: EffectiveReviewConfig;
+  config: DiffOwlConfig;
+  reasoning: ReasoningSelection;
   selection: ReviewSelection;
   warnings: string[];
   route?: ReturnType<typeof selectReviewer>;
@@ -83,9 +83,7 @@ export async function loadEffectiveReviewConfig(
   const { preferences } = loadedPreferences;
   const route =
     overrides.author !== undefined &&
-    directBackend === undefined &&
-    overrides.model === undefined &&
-    environmentModel === undefined
+    canRouteReviewer(directBackend, overrides.model ?? environmentModel)
       ? selectReviewer(await loadReviewers(), overrides.author)
       : undefined;
   const { backend, source: backendSource } = route
@@ -141,7 +139,8 @@ export async function loadEffectiveReviewConfig(
     );
   }
   return {
-    config: { ...loaded.config, model: model.requestedModel, reasoning },
+    config: loaded.config,
+    reasoning,
     selection,
     route,
     warnings,

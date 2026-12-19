@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureServer, getServerHealth, stopServer, type ServerDependencies } from "./server.js";
+import {
+  ensureServer,
+  getServerHealth,
+  isServerRunning,
+  stopServer,
+  type ServerDependencies,
+} from "./server.js";
+import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 
 const mocks = {
   execa: vi.fn<ServerDependencies["execa"]>(),
@@ -13,6 +20,7 @@ const mocks = {
   kill: vi.fn<ServerDependencies["kill"]>(),
 };
 
+const installed = process.platform === "win32" ? "C:\\bin\\opencode.exe" : "opencode";
 const dependencies: ServerDependencies = {
   execa: mocks.execa,
   fetch: mocks.fetch,
@@ -20,6 +28,7 @@ const dependencies: ServerDependencies = {
   readFile: mocks.readFile,
   unlink: mocks.unlink,
   existsSync: mocks.existsSync,
+  windowsOpenCode: () => installed,
   ensureDiffOwlDir: mocks.ensureDiffOwlDir,
   getDiffOwlDir: mocks.getDiffOwlDir,
   kill: mocks.kill,
@@ -45,8 +54,15 @@ function fakeServeChild(
 }
 
 describe("getServerHealth", () => {
+  beforeEach(() => {
+    mocks.fetch.mockReset();
+    mocks.execa.mockReset();
+    mocks.kill.mockReset();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
     Reflect.deleteProperty(globalThis, "fetch");
   });
 
@@ -61,6 +77,80 @@ describe("getServerHealth", () => {
       healthy: true,
       version: "1.17.7",
     });
+  });
+
+  it.each([302, 401, 403, 404])(
+    "does not replace a listener that returns HTTP %s",
+    async (status) => {
+      mocks.fetch.mockResolvedValue({ ok: false, status, json: async () => ({}) });
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
+      expect(mocks.kill).not.toHaveBeenCalled();
+      expect(mocks.execa).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["2.5.1", "3.0.0", "unknown"])(
+    "does not replace a listener reporting unsupported version %s",
+    async (version) => {
+      mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ healthy: true, version }) });
+      await expect(isServerRunning(4096, dependencies)).rejects.toThrow(
+        "Could not verify or access",
+      );
+      await expect(ensureServer(4096, dependencies)).rejects.toThrow("Could not verify or access");
+      expect(mocks.kill).not.toHaveBeenCalled();
+    },
+  );
+
+  it("times out while reading the health response body", async () => {
+    vi.useFakeTimers();
+    mocks.fetch.mockImplementation(async (_url, init) => ({
+      ok: true,
+      json: () =>
+        new Promise<never>((_resolve, reject) => {
+          init?.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+        }),
+    }));
+    const health = getServerHealth(4096, dependencies);
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
+  });
+
+  it("propagates cancellation without stopping or starting a server", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    mocks.fetch.mockImplementation(async (_url, init) => ({
+      ok: true,
+      json: () =>
+        new Promise<never>((_resolve, reject) => {
+          if (init?.signal.aborted) reject(init.signal.reason);
+          else
+            init?.signal.addEventListener("abort", () => reject(init.signal.reason), {
+              once: true,
+            });
+        }),
+    }));
+    const result = ensureServer(4096, dependencies, controller.signal);
+    controller.abort(reason);
+    await expect(result).rejects.toBe(reason);
+    await expect(isServerRunning(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(mocks.kill).not.toHaveBeenCalled();
+    expect(mocks.execa).not.toHaveBeenCalled();
+  });
+
+  it("excludes implicit and relative Windows checkout paths from command lookup", () => {
+    const files = new Set(["opencode.exe", "repo\\opencode.exe", "C:\\bin\\opencode.cmd"]);
+    const exists = (path: string) => files.has(path);
+    expect(windowsOpenCode(';.;repo;"C:\\bin"', exists)).toBe("C:\\bin\\opencode.cmd");
+    expect(() => windowsOpenCode(".;repo", exists)).toThrow("opencode not found");
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    try {
+      expect(windowsSystemTool("powershell")).toBe(
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      );
+      expect(() => windowsSystemTool("opencode")).toThrow("absolute");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -95,11 +185,9 @@ describe("ensureServer", () => {
     mocks.writeFile.mockResolvedValue(undefined);
     mocks.existsSync.mockReturnValue(false);
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      // checkOpencodeInstalled: Unix `which`, Windows `where`
-      if (command === "which" || command === "where") {
-        return Promise.resolve({ stdout: "/usr/local/bin/opencode" });
-      }
-      if (command === "opencode" && args?.[0] === "serve") {
+      if (command === installed && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
+      if (command === installed && args?.[0] === "serve") {
         return child;
       }
       return Promise.resolve({ stdout: "" });
@@ -142,6 +230,8 @@ describe("ensureServer", () => {
     let lsofCalls = 0;
     let netstatCalls = 0;
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
+      if (command === installed && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
       if (command === "lsof") {
         lsofCalls += 1;
         return Promise.resolve({ stdout: lsofCalls === 1 ? "11111\n" : "" });
@@ -156,10 +246,7 @@ describe("ensureServer", () => {
       if (command === "powershell" || command === "wmic" || command === "tasklist") {
         return Promise.resolve({ stdout: "opencode serve --port 4096" });
       }
-      if (command === "which" || command === "where") {
-        return Promise.resolve({ stdout: "/usr/local/bin/opencode" });
-      }
-      if (command === "opencode" && args?.[0] === "serve") {
+      if (command === installed && args?.[0] === "serve") {
         return child;
       }
       return Promise.resolve({ stdout: "" });
@@ -181,13 +268,13 @@ describe("ensureServer", () => {
     expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
     expect(mocks.unlink).toHaveBeenCalled();
     expect(mocks.execa).toHaveBeenCalledWith(
-      "opencode",
+      installed,
       ["serve", "--port", "4096"],
       expect.objectContaining({ detached: true, extendEnv: false }),
     );
     // The server outlives this review and serves every later one, in any directory.
     const spawn = mocks.execa.mock.calls.find(
-      ([command, args]) => command === "opencode" && args?.[0] === "serve",
+      ([command, args]) => command === installed && args?.[0] === "serve",
     );
     expect(spawn?.[2]?.env).toMatchObject({ PATH: process.env["PATH"] });
     expect(spawn?.[2]?.env).not.toHaveProperty("GIT_DIR");
@@ -222,7 +309,23 @@ describe("ensureServer", () => {
       "Port 4096 is already in use by a non-OpenCode process.",
     );
     expect(mocks.execa).not.toHaveBeenCalledWith(
-      "opencode",
+      installed,
+      ["serve", "--port", "4096"],
+      expect.anything(),
+    );
+  });
+
+  it("does not start an unverified OpenCode version", async () => {
+    mocks.fetch.mockRejectedValue(new Error("not running"));
+    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.execa.mockImplementation(async (command) => ({
+      stdout: command === installed ? "unknown" : "",
+    }));
+    await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+      "Could not determine the installed OpenCode version",
+    );
+    expect(mocks.execa).not.toHaveBeenCalledWith(
+      installed,
       ["serve", "--port", "4096"],
       expect.anything(),
     );
@@ -258,7 +361,7 @@ describe("ensureServer", () => {
       "Could not stop unhealthy OpenCode server on port 4096: operation not permitted",
     );
     expect(mocks.execa).not.toHaveBeenCalledWith(
-      "opencode",
+      installed,
       ["serve", "--port", "4096"],
       expect.anything(),
     );
@@ -289,6 +392,8 @@ describe("ensureServer", () => {
     let lsofCalls = 0;
     let netstatCalls = 0;
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
+      if (command === installed && args?.[0] === "--version")
+        return Promise.resolve({ stdout: "1.17.7" });
       // findListenerPids: Unix lsof, Windows netstat — listener gone on recheck
       if (command === "lsof") {
         lsofCalls += 1;
@@ -305,10 +410,7 @@ describe("ensureServer", () => {
       if (command === "powershell" || command === "wmic" || command === "tasklist") {
         return Promise.resolve({ stdout: "opencode serve --port 4096" });
       }
-      if (command === "which" || command === "where") {
-        return Promise.resolve({ stdout: "/usr/local/bin/opencode" });
-      }
-      if (command === "opencode" && args?.[0] === "serve") {
+      if (command === installed && args?.[0] === "serve") {
         return child;
       }
       return Promise.resolve({ stdout: "" });
@@ -322,33 +424,64 @@ describe("ensureServer", () => {
     await vi.runAllTimersAsync();
     await expect(result).resolves.toBe("http://127.0.0.1:4096");
     expect(mocks.execa).toHaveBeenCalledWith(
-      "opencode",
+      installed,
       ["serve", "--port", "4096"],
       expect.objectContaining({ detached: true }),
     );
   });
 
-  it("reuses a healthy server when versions match", async () => {
-    mocks.fetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ healthy: true, version: "1.17.7" }),
-    });
-    mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      if (command === "opencode" && args?.[0] === "--version") {
-        return Promise.resolve({ stdout: "1.17.7\n" });
-      }
-      return Promise.resolve({ stdout: "" });
-    });
-    vi.stubGlobal("fetch", mocks.fetch);
+  it.each(["1.17.7", "1.17.7-rc.1+build.7"])(
+    "reuses a healthy server at matching version %s",
+    async (version) => {
+      mocks.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ healthy: true, version }),
+      });
+      mocks.execa.mockImplementation((command: string, args?: string[]) => {
+        if (command === installed && args?.[0] === "--version") {
+          return Promise.resolve({ stdout: version + "\n" });
+        }
+        return Promise.resolve({ stdout: "" });
+      });
+      vi.stubGlobal("fetch", mocks.fetch);
 
-    await expect(ensureServer(4096, dependencies)).resolves.toBe("http://127.0.0.1:4096");
-    expect(mocks.execa).toHaveBeenCalledWith("opencode", ["--version"], { timeout: 5000 });
-    expect(mocks.execa).not.toHaveBeenCalledWith(
-      "opencode",
-      ["serve", "--port", "4096"],
-      expect.anything(),
-    );
-  });
+      await expect(ensureServer(4096, dependencies)).resolves.toBe("http://127.0.0.1:4096");
+      expect(mocks.execa).toHaveBeenCalledWith(installed, ["--version"], { timeout: 5000 });
+      expect(mocks.execa).not.toHaveBeenCalledWith(
+        installed,
+        ["serve", "--port", "4096"],
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each(["unhealthy", "stale", "managed"])(
+    "preserves the %s listener when cancelled during process inspection",
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      mocks.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ healthy: kind !== "unhealthy", version: "1.15.13" }),
+      });
+      mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+      mocks.existsSync.mockReturnValue(kind === "managed");
+      mocks.readFile.mockResolvedValue("11111");
+      mocks.execa.mockImplementation(async (command) => {
+        if (command === installed) return { stdout: "1.17.7" };
+        if (command === "lsof") return { stdout: "11111\n" };
+        if (command === "netstat") return { stdout: netstatLine(4096, 11111) };
+        controller.abort(reason);
+        return { stdout: "opencode serve --port 4096" };
+      });
+      mocks.kill.mockImplementation((_pid, signal) => {
+        if (signal === "SIGTERM") throw new Error("listener was terminated");
+        return true;
+      });
+      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      expect(mocks.kill).not.toHaveBeenCalledWith(11111, "SIGTERM");
+    },
+  );
 
   it("restarts a stale server when health and CLI versions differ", async () => {
     vi.useFakeTimers();
@@ -381,7 +514,7 @@ describe("ensureServer", () => {
     let lsofCalls = 0;
     let netstatCalls = 0;
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      if (command === "opencode" && args?.[0] === "--version") {
+      if (command === installed && args?.[0] === "--version") {
         return Promise.resolve({ stdout: "1.17.7\n" });
       }
       // findOpencodeListenerPid: Unix
@@ -402,11 +535,7 @@ describe("ensureServer", () => {
       if (command === "powershell" || command === "wmic" || command === "tasklist") {
         return Promise.resolve({ stdout: "opencode serve --port 4096" });
       }
-      // checkOpencodeInstalled: Unix `which`, Windows `where`
-      if (command === "which" || command === "where") {
-        return Promise.resolve({ stdout: "/usr/local/bin/opencode" });
-      }
-      if (command === "opencode" && args?.[0] === "serve") {
+      if (command === installed && args?.[0] === "serve") {
         return child;
       }
       return Promise.resolve({ stdout: "" });
@@ -420,7 +549,7 @@ describe("ensureServer", () => {
 
     expect(mocks.kill).toHaveBeenCalledWith(11111, "SIGTERM");
     expect(mocks.execa).toHaveBeenCalledWith(
-      "opencode",
+      installed,
       ["serve", "--port", "4096"],
       expect.objectContaining({ detached: true }),
     );
@@ -438,7 +567,7 @@ describe("ensureServer", () => {
     vi.stubGlobal("fetch", mocks.fetch);
 
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      if (command === "opencode" && args?.[0] === "--version") {
+      if (command === installed && args?.[0] === "--version") {
         return Promise.resolve({ stdout: "1.17.7\n" });
       }
       // findOpencodeListenerPid: Unix
@@ -479,7 +608,7 @@ describe("ensureServer", () => {
     vi.stubGlobal("fetch", mocks.fetch);
 
     mocks.execa.mockImplementation((command: string, args?: string[]) => {
-      if (command === "opencode" && args?.[0] === "--version") {
+      if (command === installed && args?.[0] === "--version") {
         return Promise.resolve({ stdout: "1.17.7\n" });
       }
       if (command === "lsof" || command === "netstat") {
@@ -674,5 +803,106 @@ describe("Windows listener discovery", () => {
     await expect(stopServer(4096, dependencies)).resolves.toBe(true);
     expect(mocks.kill).toHaveBeenCalledTimes(1);
     expect(mocks.kill).toHaveBeenCalledWith(7002, "SIGTERM");
+  });
+});
+
+describe("process inspection cancellation", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+  beforeEach(() => {
+    mocks.execa.mockReset();
+    mocks.fetch.mockReset();
+    mocks.existsSync.mockReset();
+    mocks.readFile.mockReset();
+    mocks.unlink.mockReset();
+    mocks.kill.mockReset();
+    mocks.fetch.mockRejectedValue(new Error("not running"));
+    mocks.existsSync.mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["win32", "netstat"],
+    ["win32", "powershell"],
+    ["win32", "wmic"],
+    ["win32", "tasklist"],
+    ["darwin", "lsof"],
+    ["darwin", "ps"],
+  ])("cancels a pending %s %s inspection without falling back", async (platform, command) => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const cancelled = vi.fn();
+    mocks.execa.mockImplementation((actual, _args, options) => {
+      if (actual === command) {
+        return new Promise((resolve, reject) => {
+          options?.cancelSignal?.addEventListener(
+            "abort",
+            () => {
+              cancelled();
+              reject(new Error("inspection aborted"));
+            },
+            { once: true },
+          );
+          controller.abort(reason);
+          // Finish even if the command never received a cancellation signal.
+          resolve({ stdout: "" });
+        });
+      }
+      if (actual === "netstat") return Promise.resolve({ stdout: netstatLine(4096, 11111) });
+      if (actual === "lsof") return Promise.resolve({ stdout: "11111\n" });
+      return Promise.resolve({ stdout: "" });
+    });
+
+    await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(mocks.execa.mock.calls.at(-1)?.[0]).toBe(command);
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty output", "command failure"])(
+    "does not try another Windows inspector after cancellation with %s",
+    async (outcome) => {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      mocks.execa.mockImplementation((command) => {
+        if (command === "netstat") return Promise.resolve({ stdout: netstatLine(4096, 11111) });
+        if (command === "powershell") {
+          controller.abort(reason);
+          return outcome === "command failure"
+            ? Promise.reject(new Error("inspection failed"))
+            : Promise.resolve({ stdout: "" });
+        }
+        return Promise.resolve({ stdout: "opencode" });
+      });
+
+      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      expect(mocks.execa.mock.calls.map(([command]) => command)).toEqual(["netstat", "powershell"]);
+      expect(mocks.kill).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains the managed PID file when inspection is cancelled", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readFile.mockResolvedValue("11111");
+    mocks.kill.mockReturnValue(true);
+    mocks.execa.mockImplementation(async () => {
+      controller.abort(reason);
+      throw new Error("inspection failed");
+    });
+
+    await expect(stopServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
+    expect(mocks.unlink).not.toHaveBeenCalled();
+    expect(mocks.execa).toHaveBeenCalledTimes(1);
   });
 });

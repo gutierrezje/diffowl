@@ -355,23 +355,25 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
   const closePeer = async (): Promise<AppServerCloseResult> => {
     closing = true;
     const deadline = performance.now() + closeTimeoutMs;
-    const waitStage = async (): Promise<Exit | undefined> => {
-      const remaining = deadline - performance.now();
-      return remaining > 0 ? waitForExit(Math.min(remaining, closeTimeoutMs / 3)) : undefined;
-    };
+    // Codex drains loaded threads on EOF. Reserve only a short wait for each signal.
+    const signalWaitMs = Math.min(2_000, closeTimeoutMs / 3);
     try {
       child.stdin?.end();
     } catch {
       // The process may have closed stdin concurrently.
     }
-    let finalExit = await waitStage();
-    if (finalExit === undefined) {
+    let finalExit = await waitForExit(
+      termination === "sigterm" ? signalWaitMs : closeTimeoutMs - 2 * signalWaitMs,
+    );
+    if (finalExit === undefined && termination !== "sigterm") {
       if (child.kill("SIGTERM")) termination = "sigterm";
-      finalExit = await waitStage();
+      finalExit = await waitForExit(Math.max(0, deadline - performance.now() - signalWaitMs));
     }
     if (finalExit === undefined) {
       if (child.kill("SIGKILL")) termination = "sigkill";
-      finalExit = await waitForExit(Math.max(10, closeTimeoutMs / 3));
+      finalExit = await waitForExit(
+        Math.max(10, Math.min(signalWaitMs, deadline - performance.now())),
+      );
     }
     if (finalExit === undefined)
       throw new AppServerPeerError("process", "App Server did not exit after SIGKILL.");

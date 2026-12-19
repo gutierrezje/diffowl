@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
 import { describe, expect, it } from "vitest";
-import type { EffectiveReviewConfig } from "../../review/runtime-config.js";
+import type { DiffOwlConfig } from "../../config.js";
 import { commandProvenanceFor, runCodexAppServerSpike, type SpikeInput } from "./spike.js";
 
 const codexFixture = fileURLToPath(
@@ -15,11 +15,9 @@ const serverFixture = fileURLToPath(
 );
 const expectedNodeExecutableBasename = basename(process.execPath);
 const SLOW_INTEGRATION_TEST_TIMEOUT_MS = 40_000;
-const config: EffectiveReviewConfig = {
-  model: "legacy/requested-model",
+const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
   context: { depth: "default" },
-  reasoning: { kind: "backend-default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   timeout: 30,
@@ -187,7 +185,7 @@ describe("runCodexAppServerSpike", () => {
         expect(outcome.artifactPath).toBeTruthy();
         const artifact = await readFile(outcome.artifactPath!, "utf8");
         expect(artifact).toContain('"legacyPersistence"');
-        expect(artifact).toContain('"requestedConfigModel":"legacy/requested-model"');
+        expect(artifact).toContain('"requestedConfigModel":"gpt-5-codex"');
         expect(artifact).not.toContain('"findings"');
         expect(artifact).not.toContain("In-scope finding");
         expect(artifact).not.toContain("A useful finding.");

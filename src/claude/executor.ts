@@ -11,12 +11,13 @@ import {
 } from "../review/document.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
-import { reasoningVariant } from "../review/reasoning.js";
+import { getClaudeExecutable } from "./runtime.js";
 import { aggregateReviewUsage, type ReviewUsage } from "../review/usage.js";
 import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
 
 export interface ClaudeReviewExecutorOptions {
   model: string;
+  reasoningVariant?: string | undefined;
   command?: { executable: string; prefixArgs?: readonly string[]; env?: NodeJS.ProcessEnv };
   closeTimeoutMs?: number;
 }
@@ -68,7 +69,7 @@ async function execute(
   input: Parameters<ReviewExecutor["execute"]>[0],
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-  const effort = reasoningVariant(input.review.config.reasoning);
+  const effort = options.reasoningVariant;
   if (effort !== undefined && !["low", "medium", "high", "xhigh", "max"].includes(effort)) {
     throw new Error(
       "Unsupported Claude reasoning effort. Use low, medium, high, xhigh, or max; run `diffowl reasoning --reset` to use the runtime default.",
@@ -236,10 +237,10 @@ async function runAttempt(
   prompt: string,
   signal: AbortSignal,
 ): Promise<{ terminal: z.output<typeof ResultSchema>; effectiveModel: string | undefined }> {
-  const effort = reasoningVariant(input.review.config.reasoning);
+  const effort = options.reasoningVariant;
   const effortArgs = effort === undefined ? [] : ["--effort", effort];
   const child = execa(
-    options.command?.executable ?? "claude",
+    options.command?.executable ?? getClaudeExecutable(),
     [
       ...(options.command?.prefixArgs ?? []),
       "--print",
