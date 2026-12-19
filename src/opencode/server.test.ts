@@ -408,7 +408,7 @@ describe("ensureServer", () => {
     expect(child.unref).toHaveBeenCalled();
   });
 
-  it("clears an unhealthy opencode listener before spawning a replacement", async () => {
+  it("allows a slow unhealthy listener to release its port before spawning a replacement", async () => {
     vi.useFakeTimers();
     const child = fakeServeChild(22222);
 
@@ -416,6 +416,7 @@ describe("ensureServer", () => {
     mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
     mocks.writeFile.mockResolvedValue(undefined);
     mocks.existsSync.mockReturnValue(true);
+    mocks.readFile.mockResolvedValue("11111");
     mocks.unlink.mockResolvedValue(undefined);
 
     let healthChecks = 0;
@@ -438,11 +439,12 @@ describe("ensureServer", () => {
         return Promise.resolve({ stdout: "1.17.7" });
       if (command === "lsof") {
         lsofCalls += 1;
-        return Promise.resolve({ stdout: lsofCalls === 1 ? "11111\n" : "" });
+        // OpenCode 2 can keep the port for longer than five seconds after SIGTERM.
+        return Promise.resolve({ stdout: lsofCalls <= 35 ? "11111\n" : "" });
       }
       if (command === "netstat") {
         netstatCalls += 1;
-        return Promise.resolve({ stdout: netstatCalls === 1 ? netstatLine(4096, 11111) : "" });
+        return Promise.resolve({ stdout: netstatCalls <= 35 ? netstatLine(4096, 11111) : "" });
       }
       if (command === "ps") {
         return Promise.resolve({ stdout: "opencode serve --port 4096" });

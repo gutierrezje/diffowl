@@ -5,10 +5,10 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createVerifiedTransport } from "./connection.js";
-import { ensureServer, reviewServerDependencies } from "./server.js";
+import { ensureServer, pinnedServerDependencies } from "./server.js";
 import { createV2Client } from "./v2-server.js";
 
-it.each(["missing tool", "same process", "replacement"])(
+it.each(["missing tool", "same process", "replacement", "unrelated image"])(
   "only restarts a verified listener when health resets (%s)",
   async (scenario) => {
     const requests: string[] = [];
@@ -25,20 +25,27 @@ it.each(["missing tool", "same process", "replacement"])(
     try {
       const { port } = z.object({ port: z.number() }).parse(server.address());
       const current = scenario === "replacement" ? 22222 : 11111;
+      const image = scenario === "unrelated image" ? "node" : "opencode";
       const kill = vi.fn(() => {
         throw new Error("restart attempted");
       });
       const result = ensureServer(port, {
-        ...reviewServerDependencies,
+        ...pinnedServerDependencies,
+        windowsOpenCode: async () => "C:\\bin\\opencode.exe",
+        realpath: async (path) => path,
         kill,
         execa: async (command, args = []) => {
           if (scenario === "missing tool")
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
           if (command === "powershell" && args.includes("-NonInteractive"))
-            return { stdout: "11111\r\nC:\\bin\\opencode.exe" };
+            return { stdout: `11111\r\nC:\\bin\\${image}.exe` };
           if (command === "netstat")
             return { stdout: `TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING ${current}` };
-          if (command !== "lsof") return { stdout: "opencode serve" };
+          if (command === "which") return { stdout: "/bin/opencode" };
+          if (command === "readlink") return { stdout: "/bin/" + image };
+          if (command !== "lsof")
+            return { stdout: image === "node" ? "node opencode-proxy.js" : "opencode serve" };
+          if (args.includes("-d")) return { stdout: "ftxt\nn/bin/" + image };
           if (!args.includes("-Fpun")) return { stdout: String(current) };
           if (!clientPort) await once(server, "connection");
           const peer = args.includes("-sTCP:ESTABLISHED") ? `->127.0.0.1:${clientPort}` : "";
@@ -48,6 +55,9 @@ it.each(["missing tool", "same process", "replacement"])(
       if (scenario === "missing tool") {
         await expect(result).rejects.toThrow(process.platform === "win32" ? "PowerShell" : "lsof");
         expect(requests).toEqual([]);
+      } else if (scenario === "unrelated image") {
+        await expect(result).rejects.toThrow(/executable/);
+        expect(requests).toEqual(["/global/health"]);
       } else {
         await expect(result).rejects.toThrow(
           scenario === "same process"

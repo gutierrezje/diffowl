@@ -4,7 +4,7 @@ import type { ReviewOptions } from "../review/types.js";
 import type { ReasoningSelection } from "../review/reasoning.js";
 import { releaseDirectory, runReview, type OpenCodeReviewResult } from "./client.js";
 import {
-  reviewServerDependencies,
+  pinnedServerDependencies,
   ensureServer,
   getRunningServer,
   type ServerHealth,
@@ -21,8 +21,8 @@ export async function prepareReviewServer(
 ): Promise<ReviewServer> {
   const { port, auto_start: autoStart } = config.server;
   const health = autoStart
-    ? await ensureServer(port, reviewServerDependencies, signal)
-    : await getRunningServer(port, reviewServerDependencies, signal);
+    ? await ensureServer(port, pinnedServerDependencies, signal)
+    : await getRunningServer(port, pinnedServerDependencies, signal);
   if (!health) {
     throw new Error(
       `OpenCode server is not running on port ${port}. Start it with \`diffowl server start\` or set server.auto_start: true.`,
