@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as connection from "./connection.js";
 import {
   ensureServer,
   getServerHealth,
@@ -40,6 +41,40 @@ const dependencies: ServerDependencies = {
   kill: mocks.kill,
 };
 
+// The lifecycle fixtures stub fetch, so drive the first socket check explicitly.
+// Real HTTP, reconnection and event stream coverage live in connection.test.ts.
+function withListener(windowsImage = "C:\\bin\\opencode.exe"): ServerDependencies {
+  const create = connection.createVerifiedTransport;
+  let verify: ((clientPort: number) => Promise<boolean>) | undefined;
+  vi.spyOn(connection, "createVerifiedTransport").mockImplementationOnce((port, check) => {
+    verify = check;
+    return create(port, check);
+  });
+  return {
+    ...dependencies,
+    fetch: async (url, init) => {
+      if (verify) {
+        const check = verify;
+        verify = undefined;
+        if (!(await check(55555))) throw new Error("fixture connection rejected");
+      }
+      return mocks.fetch(url, init);
+    },
+    execa: (command, args, options) => {
+      const reply = (stdout: string) => Promise.resolve({ stdout });
+      if (command === "powershell" && args?.includes("-NonInteractive"))
+        return reply("11111\r\n" + windowsImage);
+      if (command === "which" || command === "readlink") return reply("/bin/opencode");
+      if (command === "lsof" && args?.includes("-d")) return reply("ftxt\nn/bin/opencode");
+      if (command === "lsof" && args?.includes("-Fpun")) {
+        const peer = args.includes("-sTCP:ESTABLISHED") ? "->127.0.0.1:55555" : "";
+        return reply(`p11111\nu${process.geteuid?.()}\nn127.0.0.1:4096${peer}`);
+      }
+      return mocks.execa(command, args, options);
+    },
+  };
+}
+
 /**
  * Build a netstat -ano line that `findOpencodeListenerPidWindows` will parse.
  */
@@ -56,7 +91,7 @@ function fakeServeChild(
   pid: number,
   outcome: Promise<{ stdout: string | undefined }> = Promise.resolve({ stdout: undefined }),
 ) {
-  return Object.assign(outcome, { pid, unref: vi.fn() });
+  return Object.assign(outcome, { pid, unref: vi.fn(), kill: vi.fn(() => true) });
 }
 
 describe("getServerHealth", () => {
@@ -385,6 +420,8 @@ describe("ensureServer", () => {
     const child = fakeServeChild(12345, rejection);
 
     mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.readFile.mockResolvedValue("12345");
+    mocks.unlink.mockResolvedValue(undefined);
     mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
     mocks.writeFile.mockResolvedValue(undefined);
     mocks.existsSync.mockReturnValue(false);
@@ -406,6 +443,46 @@ describe("ensureServer", () => {
 
     await result;
     expect(child.unref).toHaveBeenCalled();
+  });
+
+  it("does not signal an unverified PID when a custom fetch resets", async () => {
+    mocks.fetch.mockRejectedValue(new Error("connection reset"));
+    mocks.execa.mockImplementation(async (command) => ({
+      stdout:
+        command === "lsof"
+          ? "11111"
+          : command === "netstat"
+            ? netstatLine(4096, 11111)
+            : "opencode serve",
+    }));
+    await expect(ensureServer(4096, dependencies)).rejects.toThrow("already in use");
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the v1 child and its own PID file when startup verification fails", async () => {
+    vi.useFakeTimers();
+    const child = fakeServeChild(22222);
+    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
+    mocks.ensureDiffOwlDir.mockResolvedValue("/tmp/diffowl");
+    mocks.readFile.mockResolvedValue("22222");
+    mocks.unlink.mockResolvedValue(undefined);
+    mocks.fetch.mockRejectedValueOnce(new Error("not listening")).mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
+    });
+    mocks.execa.mockImplementation((command, args) => {
+      if (command === installed && args?.[0] === "serve") return child;
+      return Promise.resolve({ stdout: command === installed ? "1.19.6" : "" });
+    });
+    const result = expect(ensureServer(4096, dependencies)).rejects.toThrow(
+      "verify or authenticate",
+    );
+    await vi.runAllTimersAsync();
+    await result;
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(mocks.kill).not.toHaveBeenCalled();
+    expect(mocks.unlink).toHaveBeenCalledWith(join("/tmp/diffowl", "server.pid"));
   });
 
   it("allows a slow unhealthy listener to release its port before spawning a replacement", async () => {
@@ -466,7 +543,7 @@ describe("ensureServer", () => {
     vi.stubEnv("GIT_COMMON_DIR", "/author/.git");
     vi.stubEnv("GIT_OBJECT_DIRECTORY", "/author/.git/objects");
 
-    const result = ensureServer(4096, dependencies);
+    const result = ensureServer(4096, withListener());
     await vi.runAllTimersAsync();
     await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
     vi.unstubAllEnvs();
@@ -563,7 +640,7 @@ describe("ensureServer", () => {
       throw new Error("operation not permitted");
     });
 
-    await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+    await expect(ensureServer(4096, withListener())).rejects.toThrow(
       "Could not stop unhealthy OpenCode server on port 4096: operation not permitted",
     );
     expect(mocks.execa).not.toHaveBeenCalledWith(
@@ -626,7 +703,7 @@ describe("ensureServer", () => {
       throw Object.assign(new Error("no such process"), { code: "ESRCH" });
     });
 
-    const result = ensureServer(4096, dependencies);
+    const result = ensureServer(4096, withListener());
     await vi.runAllTimersAsync();
     await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
     expect(mocks.execa).toHaveBeenCalledWith(
@@ -688,7 +765,7 @@ describe("ensureServer", () => {
         if (signal === "SIGTERM") throw new Error("listener was terminated");
         return true;
       });
-      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      await expect(ensureServer(4096, withListener(), controller.signal)).rejects.toBe(reason);
       expect(mocks.kill).not.toHaveBeenCalledWith(11111, "SIGTERM");
     },
   );
@@ -753,7 +830,7 @@ describe("ensureServer", () => {
 
     mocks.kill.mockReturnValue(true);
 
-    const result = ensureServer(4096, dependencies);
+    const result = ensureServer(4096, withListener());
     await vi.runAllTimersAsync();
     await expect(result).resolves.toEqual({ healthy: true, version: "1.17.7" });
 
@@ -801,7 +878,7 @@ describe("ensureServer", () => {
 
     mocks.kill.mockReturnValue(true);
 
-    const result = expect(ensureServer(4096, dependencies)).rejects.toThrow(
+    const result = expect(ensureServer(4096, withListener())).rejects.toThrow(
       "OpenCode server on port 4096 did not stop within",
     );
     await vi.runAllTimersAsync();
@@ -827,7 +904,7 @@ describe("ensureServer", () => {
       return Promise.resolve({ stdout: "" });
     });
 
-    await expect(ensureServer(4096, dependencies)).rejects.toThrow(
+    await expect(ensureServer(4096, withListener())).rejects.toThrow(
       "Could not locate or stop stale OpenCode server on port 4096.",
     );
   });
@@ -1068,7 +1145,7 @@ describe("process inspection cancellation", () => {
       return Promise.resolve({ stdout: "" });
     });
 
-    await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+    await expect(stopServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
     expect(cancelled).toHaveBeenCalledOnce();
     expect(mocks.execa.mock.calls.at(-1)?.[0]).toBe(command);
     expect(mocks.kill).not.toHaveBeenCalled();
@@ -1091,7 +1168,7 @@ describe("process inspection cancellation", () => {
         return Promise.resolve({ stdout: "opencode" });
       });
 
-      await expect(ensureServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
+      await expect(stopServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
       expect(mocks.execa.mock.calls.map(([command]) => command)).toEqual(["netstat", "powershell"]);
       expect(mocks.kill).not.toHaveBeenCalled();
     },
@@ -1295,6 +1372,36 @@ describe("OpenCode executable lifecycle", () => {
       );
     },
   );
+
+  it("verifies a stale Windows v1 listener against the opencode-ai shim before restart", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const shim = "C:\\node\\opencode.cmd";
+    const image = "C:\\node\\node_modules\\opencode-ai\\bin\\opencode.exe";
+    const access = vi.fn(async (path: string) => {
+      if (path !== image) throw new Error("not found");
+    });
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ healthy: true, version: "1.17.7" }),
+    });
+    mocks.execa.mockImplementation(async (command) => {
+      if (command === shim) return { stdout: "1.19.6" };
+      if (command === "netstat") return { stdout: netstatLine(4096, 11111) };
+      return { stdout: image + " serve --port 4096" };
+    });
+    mocks.kill.mockImplementation(() => {
+      throw new Error("restart attempted");
+    });
+    await expect(
+      ensureServer(4096, {
+        ...withListener(image),
+        windowsOpenCode: async () => shim,
+        access,
+      }),
+    ).rejects.toThrow("restart attempted");
+    expect(access).toHaveBeenCalledExactlyOnceWith(image);
+    expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
+  });
 
   it("keeps the Windows shim for OpenCode 1", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });

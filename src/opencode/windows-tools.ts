@@ -28,12 +28,13 @@ export async function windowsOpenCode(
   throw new Error("opencode not found on PATH.");
 }
 
-// npm's Windows shims launch a command interpreter. For OpenCode 2, launch the
-// native binary so the managed PID is also the listener PID.
+// Resolve the native binary behind npm's Windows shim. OpenCode 2 launches it
+// directly so the managed PID is also the listener PID.
 export async function windowsOpenCodeExecutable(
   command: string,
   canAccess: (file: string) => Promise<void> = access,
   signal?: AbortSignal,
+  version: "v1" | "v2" = "v2",
 ): Promise<string> {
   signal?.throwIfAborted();
   if (win32.basename(command).toLowerCase() === "opencode.exe") return command;
@@ -43,12 +44,16 @@ export async function windowsOpenCodeExecutable(
   const modules = directory.toLowerCase().endsWith("\\node_modules\\.bin")
     ? win32.dirname(directory)
     : win32.join(directory, "node_modules");
-  const executable = win32.join(modules, "@opencode", "cli", "bin", "opencode.exe");
+  const packageDir =
+    version === "v1" ? win32.join(modules, "opencode-ai") : win32.join(modules, "@opencode", "cli");
+  const executable = win32.join(packageDir, "bin", "opencode.exe");
   try {
     await canAccess(executable);
   } catch {
     signal?.throwIfAborted();
-    throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
+    const packageName = version === "v1" ? "opencode-ai" : "@opencode/cli";
+    const major = version === "v1" ? "1" : "2";
+    throw new Error(`Could not locate the OpenCode ${major} executable. Reinstall ${packageName}.`);
   }
   signal?.throwIfAborted();
   return executable;

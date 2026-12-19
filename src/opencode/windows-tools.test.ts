@@ -1,0 +1,73 @@
+import { describe, expect, it, vi } from "vitest";
+import { windowsOpenCodeExecutable } from "./windows-tools.js";
+
+describe("Windows OpenCode executables", () => {
+  it.each([
+    [
+      "global",
+      "C:\\node\\opencode.cmd",
+      "C:\\node\\node_modules\\opencode-ai\\bin\\opencode.exe",
+      "C:\\node\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+    [
+      "local",
+      "C:\\project\\node_modules\\.bin\\opencode.cmd",
+      "C:\\project\\node_modules\\opencode-ai\\bin\\opencode.exe",
+      "C:\\project\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+    [
+      "global .bin",
+      "C:\\tools\\.bin\\opencode.cmd",
+      "C:\\tools\\.bin\\node_modules\\opencode-ai\\bin\\opencode.exe",
+      "C:\\tools\\.bin\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+  ])("resolves the correct packages for a %s shim", async (_layout, shim, v1, v2) => {
+    const canAccess = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
+
+    await expect(windowsOpenCodeExecutable(shim, canAccess, undefined, "v1")).resolves.toBe(v1);
+    await expect(windowsOpenCodeExecutable(shim, canAccess, undefined, "v2")).resolves.toBe(v2);
+    await expect(windowsOpenCodeExecutable(shim, canAccess)).resolves.toBe(v2);
+    expect(canAccess).toHaveBeenNthCalledWith(1, v1);
+    expect(canAccess).toHaveBeenNthCalledWith(2, v2);
+    expect(canAccess).toHaveBeenNthCalledWith(3, v2);
+  });
+
+  it("does not fall back to the other version when the package is missing", async () => {
+    const shim = "C:\\node\\opencode.cmd";
+    const canAccess = vi
+      .fn<(path: string) => Promise<void>>()
+      .mockRejectedValue(new Error("missing"));
+
+    await expect(windowsOpenCodeExecutable(shim, canAccess)).rejects.toThrow(
+      "Reinstall @opencode/cli",
+    );
+    await expect(windowsOpenCodeExecutable(shim, canAccess, undefined, "v1")).rejects.toThrow(
+      "Reinstall opencode-ai",
+    );
+    expect(canAccess).toHaveBeenCalledTimes(2);
+    expect(canAccess).toHaveBeenNthCalledWith(
+      1,
+      "C:\\node\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    );
+    expect(canAccess).toHaveBeenNthCalledWith(
+      2,
+      "C:\\node\\node_modules\\opencode-ai\\bin\\opencode.exe",
+    );
+  });
+
+  it("keeps a native executable and honors cancellation during a shim lookup", async () => {
+    const canAccess = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
+    const executable = "C:\\bin\\opencode.exe";
+    await expect(windowsOpenCodeExecutable(executable, canAccess, undefined, "v1")).resolves.toBe(
+      executable,
+    );
+    expect(canAccess).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    canAccess.mockImplementation(async () => controller.abort(reason));
+    await expect(
+      windowsOpenCodeExecutable("C:\\node\\opencode.cmd", canAccess, controller.signal, "v1"),
+    ).rejects.toBe(reason);
+  });
+});
