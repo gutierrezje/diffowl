@@ -53,7 +53,7 @@ describe("buildEvalManifest", () => {
       versions: {
         diffowlVersion: "0.3.1",
         nodeVersion: "v22.14.0",
-        backendVersion: "1.2.3",
+        opencodeVersion: "1.2.3",
       },
     } satisfies Parameters<typeof buildEvalManifest>[0];
     const manifest = await buildEvalManifest(input);
@@ -79,8 +79,7 @@ describe("buildEvalManifest", () => {
     expect(manifest.mode).toBe("both");
     expect(manifest.diffowl_version).toBe("0.3.1");
     expect(manifest.backend).toBe("opencode");
-    expect(manifest.backend_version).toBe("1.2.3");
-    expect(manifest).not.toHaveProperty("opencode_version");
+    expect(manifest.opencode_version).toBe("1.2.3");
 
     const codex = await buildEvalManifest({
       ...input,
@@ -100,8 +99,7 @@ describe("buildEvalManifest", () => {
     expect(raw).not.toHaveProperty("backend");
     expect(EvalRunManifestSchema.parse(raw)).toMatchObject({
       backend: "opencode",
-      backend_version: null,
-      opencode_version: raw.opencode_version,
+      opencode_version: "1.18.2",
     });
   });
 

@@ -117,7 +117,7 @@ export async function buildV1BaselineDocument(): Promise<EvalResultsDocumentV1> 
     versions: {
       diffowlVersion: "0.3.1",
       nodeVersion: "v22.14.0",
-      backendVersion: null,
+      opencodeVersion: null,
     },
     caseRuns,
     gateThresholds: {

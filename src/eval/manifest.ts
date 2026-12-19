@@ -63,7 +63,7 @@ export async function buildEvalManifest(input: BuildEvalManifestInput): Promise<
     mode: input.mode,
     diffowl_version: input.versions.diffowlVersion,
     node_version: input.versions.nodeVersion,
-    backend_version: input.versions.backendVersion,
+    opencode_version: input.versions.opencodeVersion,
     started_at: input.startedAt,
     finished_at: input.finishedAt,
   };

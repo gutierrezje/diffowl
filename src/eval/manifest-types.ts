@@ -26,9 +26,8 @@ export const EvalRunManifestSchema = z.object({
   mode: EvalReportModeSchema,
   diffowl_version: z.string(),
   node_version: z.string(),
-  backend_version: z.string().nullable().default(null),
-  // Read only. Older results recorded the OpenCode version under this name.
-  opencode_version: z.string().nullable().optional(),
+  // Null when the run used another backend.
+  opencode_version: z.string().nullable(),
   started_at: z.string(),
   finished_at: z.string(),
 });
@@ -40,5 +39,5 @@ export type EvalRunManifest = z.output<typeof EvalRunManifestSchema>;
 export interface EvalManifestVersions {
   diffowlVersion: string;
   nodeVersion: string;
-  backendVersion: string | null;
+  opencodeVersion: string | null;
 }
