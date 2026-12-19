@@ -60,9 +60,13 @@ const server = { healthy: true, version: "1.19.6" };
 const releaseDirectory = async () => {};
 
 describe("createOpenCodeReviewExecutor", () => {
-  it.each([false, true])(
-    "never sends a review or cleanup to a replacement listener (auto_start=%s)",
-    async (autoStart) => {
+  it.each([
+    { autoStart: false, version: "2.5.1" },
+    { autoStart: true, version: "2.5.1" },
+    { autoStart: false, version: "1.17.7" },
+  ])(
+    "never sends a review or cleanup to a replacement listener ($version, auto_start=$autoStart)",
+    async ({ autoStart, version }) => {
       const requests: string[] = [];
       const replacement = createServer((request, response) => {
         requests.push(request.url ?? "");
@@ -76,11 +80,13 @@ describe("createOpenCodeReviewExecutor", () => {
         const { port } = z.object({ port: z.number() }).parse(replacement.address());
         const verify = vi.fn(async () => false);
         const transport = createVerifiedFetch(port, verify);
-        const prepared = {
-          healthy: true,
-          version: "2.5.1",
-          verifiedV2: { port, pid: process.pid, authenticated: false, transport },
-        };
+        const prepared = version.startsWith("2.")
+          ? {
+              healthy: true,
+              version,
+              verifiedV2: { port, pid: process.pid, authenticated: false, transport },
+            }
+          : { healthy: true, version };
         const executor = createOpenCodeReviewExecutor(assignment, {
           ensureServer: async () => prepared,
           getRunningServer: async () => prepared,
@@ -94,8 +100,12 @@ describe("createOpenCodeReviewExecutor", () => {
         });
 
         await expect(executor.execute({ review })).rejects.toThrow();
-        expect(requests).toEqual([]);
-        expect(verify).toHaveBeenCalledTimes(2);
+        if (prepared.verifiedV2) {
+          expect(requests).toEqual([]);
+          expect(verify).toHaveBeenCalledTimes(2);
+        } else {
+          expect(requests).toEqual(["/global/health", "/global/health"]);
+        }
       } finally {
         replacement.closeAllConnections();
         await new Promise<void>((resolve) => replacement.close(() => resolve()));

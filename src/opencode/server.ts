@@ -1,4 +1,5 @@
 import { execa } from "execa";
+import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile, realpath, writeFile, unlink } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
@@ -238,7 +239,7 @@ async function v2ProcessId(
 async function matchesOpenCodeImage(
   image: string,
   dependencies: ServerDependencies,
-  signal?: AbortSignal,
+  signal = AbortSignal.timeout(5000),
 ): Promise<boolean> {
   const windows = process.platform === "win32";
   const paths = windows ? win32 : posix;
@@ -250,11 +251,22 @@ async function matchesOpenCodeImage(
   const executable = windows
     ? windowsOpenCodeExecutable(command, dependencies.existsSync)
     : command;
-  const [expected, actual] = await Promise.all([
-    dependencies.realpath(executable),
-    dependencies.realpath(image),
-  ]);
-  return paths.relative(expected, actual) === "";
+  // realpath cannot be cancelled. Stop holding the socket even when the filesystem stalls.
+  signal.throwIfAborted();
+  let listener: Disposable | undefined;
+  const cancelled = new Promise<never>((_, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    const [expected, actual] = await Promise.race([
+      cancelled,
+      Promise.all([dependencies.realpath(executable), dependencies.realpath(image)]),
+    ]);
+    signal.throwIfAborted();
+    return paths.relative(expected, actual) === "";
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
 }
 
 /**

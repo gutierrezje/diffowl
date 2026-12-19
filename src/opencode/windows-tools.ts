@@ -29,10 +29,9 @@ export function windowsOpenCodeExecutable(
 
   const directory = win32.dirname(command);
   // A local npm shim lives in node_modules/.bin; a global one lives in the prefix.
-  const modules =
-    win32.basename(directory).toLowerCase() === ".bin"
-      ? win32.dirname(directory)
-      : win32.join(directory, "node_modules");
+  const modules = directory.toLowerCase().endsWith("\\node_modules\\.bin")
+    ? win32.dirname(directory)
+    : win32.join(directory, "node_modules");
   const executable = win32.join(modules, "@opencode", "cli", "bin", "opencode.exe");
   if (exists(executable)) return executable;
 

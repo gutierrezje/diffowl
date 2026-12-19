@@ -179,6 +179,33 @@ describe("getServerHealth", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("stops verification while executable path resolution is still pending", async () => {
+    const controller = new AbortController();
+    const reason = new Error("verification expired");
+    mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => null }).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ version: "2.5.1", pid: 12345 }),
+    });
+    mocks.execa.mockImplementation(async (command, args) => {
+      if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+      if (command === "which" || command === "readlink") return { stdout: "/bin/opencode" };
+      if (args?.includes("-d")) return { stdout: "ftxt\nn/bin/opencode" };
+      return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
+    });
+    let resolved = false;
+    const realpath = async (path: string) => {
+      queueMicrotask(() => controller.abort(reason));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      resolved = true;
+      return path;
+    };
+
+    await expect(
+      getServerHealth(4096, { ...dependencies, realpath }, controller.signal),
+    ).rejects.toBe(reason);
+    expect(resolved).toBe(false);
+  });
+
   it("requires verified listener evidence even when legacy health advertises v2", async () => {
     const legacy = { healthy: true, version: "2.5.1" };
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => legacy });
@@ -1128,6 +1155,11 @@ describe("OpenCode executable lifecycle", () => {
       "global",
       "C:\\node\\opencode.cmd",
       "C:\\node\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
+    ],
+    [
+      "global .bin",
+      "C:\\tools\\.bin\\opencode.cmd",
+      "C:\\tools\\.bin\\node_modules\\@opencode\\cli\\bin\\opencode.exe",
     ],
     [
       "local",

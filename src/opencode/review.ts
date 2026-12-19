@@ -1,7 +1,7 @@
 import type { ReviewOptions } from "../review/types.js";
 import type { ReasoningSelection } from "../review/reasoning.js";
 import { releaseDirectory, runReview, type OpenCodeReviewResult } from "./client.js";
-import type { ServerHealth } from "./server.js";
+import { getRunningServer, type ServerHealth } from "./server.js";
 import { releaseV2Directory, runV2Review } from "./v2-review.js";
 
 export async function runOpenCodeReview(
@@ -12,9 +12,12 @@ export async function runOpenCodeReview(
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
-  return health.version?.startsWith("2.")
-    ? runV2Review(options, model, reasoning, health, timeout, onWarning)
-    : runReview(options, model, reasoning, timeout);
+  if (health.version?.startsWith("2."))
+    return runV2Review(options, model, reasoning, health, timeout, onWarning);
+
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  await recheckLegacyServer(options.config.server.port, health, signal);
+  return runReview(options, model, reasoning, timeout);
 }
 
 export async function releaseOpenCodeDirectory(
@@ -22,7 +25,16 @@ export async function releaseOpenCodeDirectory(
   port: number,
   health: ServerHealth,
 ): Promise<void> {
-  return health.version?.startsWith("2.")
-    ? releaseV2Directory(directory, port, health)
-    : releaseDirectory(directory, port);
+  if (health.version?.startsWith("2.")) return releaseV2Directory(directory, port, health);
+
+  await recheckLegacyServer(port, health);
+  return releaseDirectory(directory, port);
+}
+
+// V1 has no verified transport. Recheck the service before sending a checkout path.
+async function recheckLegacyServer(port: number, prepared: ServerHealth, signal?: AbortSignal) {
+  const current = await getRunningServer(port, undefined, signal);
+  if (!current || current.version !== prepared.version) {
+    throw new Error(`OpenCode server on port ${port} changed or became unavailable.`);
+  }
 }
