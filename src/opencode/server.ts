@@ -106,6 +106,12 @@ type ListenerProbe = {
   signal: AbortSignal | undefined;
 };
 
+// Starting the Windows TCP CIM provider can take more than five seconds.
+// Only the first inspection needs this allowance. Caller cancellation still wins.
+function listenerTimeoutMs(pid: number | undefined) {
+  return process.platform === "win32" && pid === undefined ? 10_000 : 5000;
+}
+
 class DeletedListenerImageError extends Error {
   constructor(port: number) {
     super(
@@ -133,7 +139,7 @@ export async function getServerHealth(
       path: string,
       auth?: { headers?: Record<string, string>; transport: typeof fetch },
     ) => {
-      const timeout = AbortSignal.timeout(auth ? 5000 : HEALTH_TIMEOUT_MS);
+      const timeout = AbortSignal.timeout(auth ? listenerTimeoutMs(probe.pid) : HEALTH_TIMEOUT_MS);
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const url = `http://127.0.0.1:${port}${path}`;
       return dependencies.fetch(url, { signal: requestSignal, ...auth });
@@ -218,7 +224,7 @@ async function listenerTransport(
 ) {
   const { createVerifiedTransport } = await import("./connection.js");
   return createVerifiedTransport(port, async (clientPort) => {
-    const timeout = AbortSignal.timeout(5000);
+    const timeout = AbortSignal.timeout(listenerTimeoutMs(probe.pid));
     const check = probe.signal ? AbortSignal.any([probe.signal, timeout]) : timeout;
     probe.inspecting = true;
     const pid = await listenerProcessId(port, identity, dependencies, check, {
@@ -242,7 +248,9 @@ async function listenerProcessId(
   connection?: { pid: number | undefined; clientPort: number },
 ): Promise<number | null> {
   const run = async (command: string, args: string[]) =>
-    (await inspectCommand(command, args, dependencies, signal)).trim();
+    (
+      await inspectCommand(command, args, dependencies, signal, listenerTimeoutMs(connection?.pid))
+    ).trim();
   if (process.platform === "win32") {
     // Two PowerShell launches can exhaust the connection deadline. Check both
     // endpoints in a single snapshot of the CIM table behind Get-NetTCPConnection.
@@ -432,11 +440,12 @@ async function inspectCommand(
   args: string[],
   dependencies: ServerDependencies,
   signal?: AbortSignal,
+  timeout = 5000,
 ): Promise<string> {
   signal?.throwIfAborted();
   try {
     const { stdout } = await dependencies.execa(command, args, {
-      timeout: 5000,
+      timeout,
       ...(signal && { cancelSignal: signal }),
     });
     signal?.throwIfAborted();

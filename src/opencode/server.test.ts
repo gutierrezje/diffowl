@@ -1280,6 +1280,11 @@ describe("OpenCode executable lifecycle", () => {
 
   it("checks the Windows listener and connected socket in one process before health", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    // Simulate a cold CIM query that outlasts the usual five-second connection budget.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms <= 5000 ? AbortSignal.abort() : timeout(ms),
+    );
     mocks.execa.mockResolvedValue({ stdout: "11111\r\nC:\\bin\\opencode.exe" });
     mocks.fetch.mockResolvedValue({
       ok: true,
@@ -1292,12 +1297,13 @@ describe("OpenCode executable lifecycle", () => {
       execa: mocks.execa,
     });
 
+    expect(mocks.fetch.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
     expect(health?.listenerPid).toBe(11111);
     expect(mocks.execa).toHaveBeenCalledOnce();
     expect(mocks.execa).toHaveBeenCalledWith(
       "powershell",
       expect.arrayContaining([expect.stringMatching(/4096[\s\S]*55555/)]),
-      expect.objectContaining({ cancelSignal: expect.any(AbortSignal) }),
+      expect.objectContaining({ timeout: 10_000, cancelSignal: expect.any(AbortSignal) }),
     );
   });
 
