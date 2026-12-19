@@ -142,9 +142,19 @@ async function matchesOpenCodeImage(
   const paths = windows ? win32 : posix;
   if (!paths.isAbsolute(image)) return false;
   return withExecutableLookupDeadline(signal, async (check) => {
-    const command = windows
-      ? await dependencies.windowsOpenCode(check)
-      : (await inspectCommand("which", ["opencode"], dependencies, check)).split("\n")[0]?.trim();
+    let command: string | undefined;
+    if (windows) command = await dependencies.windowsOpenCode(check);
+    else {
+      try {
+        command = (await inspectCommand("which", ["opencode"], dependencies, check))
+          .split("\n")[0]
+          ?.trim();
+      } catch (error) {
+        check.throwIfAborted();
+        if (error instanceof Error && "exitCode" in error && error.exitCode === 1) return false;
+        throw error;
+      }
+    }
     check.throwIfAborted();
     if (!command || !paths.isAbsolute(command)) return false;
     let executable = command;

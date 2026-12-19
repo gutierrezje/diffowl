@@ -436,30 +436,24 @@ async function stopLockedServer(
   dependencies: ServerDependencies,
   signal?: AbortSignal,
 ) {
-  const recorded = readServerPid(dependencies.getDiffOwlDir());
-  let stopped: string | undefined;
-  if (recorded !== null) {
-    const pid = Number(recorded);
+  const directory = dependencies.getDiffOwlDir();
+  const listeners = await findListenerPids(port, dependencies, signal);
+  // A PID record is only needed for a child that has not started listening.
+  const recorded = listeners.length ? null : readServerPid(directory);
+  const candidates = recorded === null ? listeners : [Number(recorded)];
+  for (const pid of candidates) {
     const result =
       Number.isSafeInteger(pid) && pid > 0
-        ? await stopOpenCodeProcess(pid, dependencies, signal, port)
+        ? await stopOpenCodeProcess(pid, dependencies, signal, recorded === null ? undefined : port)
         : "stale";
-    if (result === "stopped") stopped = recorded;
-    if (result === "stale") await removeServerPid(dependencies.getDiffOwlDir(), recorded);
+    signal?.throwIfAborted();
+    if (result === "stale" && recorded !== null) await removeServerPid(directory, recorded);
+    if (result !== "stopped") continue;
+    await waitUntilPortFree(port, dependencies, signal);
+    await removeServerPid(directory, recorded ?? String(pid));
+    return true;
   }
-  if (stopped === undefined) {
-    for (const pid of await findListenerPids(port, dependencies, signal)) {
-      if ((await stopOpenCodeProcess(pid, dependencies, signal)) === "stopped") {
-        stopped = String(pid);
-        break;
-      }
-    }
-  }
-  signal?.throwIfAborted();
-  if (stopped === undefined) return false;
-  await waitUntilPortFree(port, dependencies, signal);
-  await removeServerPid(dependencies.getDiffOwlDir(), stopped);
-  return true;
+  return false;
 }
 
 async function stopListenerForRestart(

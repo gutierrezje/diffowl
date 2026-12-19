@@ -554,7 +554,11 @@ describe("stopServer", () => {
       ["readlink", image],
       ["cat", ["opencode", first, ...args, ""].join("\0")],
     ]);
-    mocks.execa.mockImplementation(async (tool) => ({ stdout: outputs.get(tool) ?? "" }));
+    mocks.execa.mockImplementation(async (tool) => {
+      if (tool === "which" && image === "/bin/other")
+        throw Object.assign(new Error("not installed"), { exitCode: 1 });
+      return { stdout: outputs.get(tool) ?? "" };
+    });
     const stopping = stopServer(4096, {
       ...dependencies,
       realpath: async (file) => (file === "/usr/bin/opencode" ? "/opt/opencode-2.5.1" : file),
@@ -568,6 +572,27 @@ describe("stopServer", () => {
     }
     if (outcome === "stop") expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
     else expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
+  it("stops the actual listener when a recorded PID belongs to a deleted image", async () => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    pidFile.write("22222");
+    let listening = true;
+    mocks.execa.mockImplementation(async (tool, args) => {
+      if (tool === "lsof") return { stdout: listening ? "11111" : "" };
+      if (tool === "readlink")
+        return {
+          stdout: args?.[0]?.includes("/22222/") ? "/bin/other (deleted)" : "/bin/opencode",
+        };
+      return { stdout: ["opencode", "serve", "--port", "4096", ""].join("\0") };
+    });
+    mocks.kill.mockImplementation(() => {
+      listening = false;
+      return true;
+    });
+    await expect(stopServer(4096, dependencies)).resolves.toBe(true);
+    expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, "SIGTERM");
+    expect(pidFile.read()).toBe("22222");
   });
 
   it("leaves a managed server on the previous port running", async () => {
@@ -612,7 +637,10 @@ describe("stopServer", () => {
       const managed = phase !== "port fallback";
       if (managed) pidFile.write("11111");
       stubLifecycleCommands("1.19.6", undefined, managed ? 0 : 1);
-      if (phase === "inspection") mocks.execa.mockRejectedValueOnce(new Error("process gone"));
+      if (phase === "inspection")
+        mocks.execa
+          .mockResolvedValueOnce({ stdout: "" })
+          .mockRejectedValueOnce(new Error("process gone"));
       mocks.kill.mockImplementation((_pid, signal) => {
         if (mocks.execa.mock.calls.length || signal === "SIGTERM")
           throw Object.assign(new Error("process gone"), { code: "ESRCH" });
@@ -805,7 +833,8 @@ describe("process inspection", () => {
       const controller = new AbortController();
       const reason = new Error("cancelled");
       pidFile.write("11111");
-      mocks.execa.mockImplementation(async () => {
+      mocks.execa.mockImplementation(async (command) => {
+        if (command === "netstat") return { stdout: "" };
         if (outcome === "empty") return { stdout: "" };
         if (outcome === "cancelled") controller.abort(reason);
         throw new Error("inspection failed");
@@ -817,7 +846,7 @@ describe("process inspection", () => {
       if (outcome === "cancelled") expect(mocks.kill).not.toHaveBeenCalled();
       else expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
       expect(pidFile.read()).toBe("11111");
-      expect(mocks.execa).toHaveBeenCalledTimes(1);
+      expect(mocks.execa.mock.calls.map(([command]) => command)).toEqual(["netstat", "powershell"]);
     },
   );
 });
