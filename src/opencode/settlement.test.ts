@@ -489,7 +489,14 @@ describe("createReviewSettlementCoordinator", () => {
       resolve,
       reconcile: async () =>
         extractSessionMessageResult(
-          { data: [{ info: { ...info, parentID: "prompt" }, parts: [{ type: "text", text }] }] },
+          {
+            data: [
+              {
+                info: { ...info, parentID: "prompt", finish: text === latest ? "stop" : "" },
+                parts: [{ type: "text", text }],
+              },
+            ],
+          },
           { promptId: "prompt" },
         ),
     });

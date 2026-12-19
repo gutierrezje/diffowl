@@ -492,6 +492,7 @@ describe("extractSessionMessageResult", () => {
       kind: "text",
       text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}',
       messageId: "current",
+      completed: false,
       model: "provider/model",
     });
   });

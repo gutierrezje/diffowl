@@ -42,7 +42,7 @@ describe("OpenCode review deadline", () => {
         if (cancel) user.abort();
         json(response, [
           {
-            info: { role: "assistant", id: "message", parentID: promptId },
+            info: { role: "assistant", id: "message", parentID: promptId, finish: "stop" },
             parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
           },
         ]);
@@ -105,7 +105,7 @@ describe("OpenCode review deadline", () => {
           messageReads += 1;
           json(response, [
             {
-              info: { role: "assistant", id: "final-message", parentID: promptId },
+              info: { role: "assistant", id: "final-message", parentID: promptId, finish: "stop" },
               parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
             },
           ]);
@@ -208,7 +208,13 @@ function sendInvalidReview(sendEvent: SendEvent, promptId: string): void {
   sendEvent({
     type: "message.updated",
     properties: {
-      info: { role: "assistant", sessionID: "session", id: "first-message", parentID: promptId },
+      info: {
+        role: "assistant",
+        sessionID: "session",
+        id: "first-message",
+        parentID: promptId,
+        finish: "stop",
+      },
     },
   });
   sendEvent({
@@ -281,7 +287,7 @@ type TestResponse =
   | boolean
   | { id: string }
   | Array<{
-      info: { role: "assistant"; id: string; parentID: string };
+      info: { role: "assistant"; id: string; parentID: string; finish: "stop" };
       parts: Array<{ type: "text"; text: string }>;
     }>;
 

@@ -27,6 +27,7 @@ function assistant(id: string, parentID: string, text: string) {
     role: "assistant",
     id,
     parentID,
+    finish: "stop",
     providerID: "fixture",
     modelID: id,
     tokens: tokens(id),
@@ -200,6 +201,9 @@ describe("OpenCode v1 retry transport", () => {
     "final-usage",
     "partial-idle",
     "tool-document",
+    "late-tool-finish",
+    "initial-idle",
+    "late-estimate",
     "stored-tool",
     "retry-error",
     "retry-quota",
@@ -260,7 +264,8 @@ describe("OpenCode v1 retry transport", () => {
           expect(effectiveModel).toBe(repaired ? "fixture/C" : "fixture/B");
           if (variant === "stale-usage" || variant === "old-poll" || variant === "missing-usage")
             expect(review.usage?.tokens.input).toBe(3);
-          if (variant === "final-usage") expect(review.usage?.tokens.input).toBe(5);
+          if (variant === "final-usage" || variant === "late-estimate")
+            expect(review.usage?.tokens.input).toBe(5);
         }
         expect(fixture.prompts).toHaveLength(repaired ? 3 : 2);
       } finally {
@@ -337,6 +342,8 @@ async function startFixture(variant: string, deadline: AbortController) {
     ]) {
       emitPayload(payload);
     }
+    if (text.startsWith("FINAL_REVIEW_JSON"))
+      emitPayload({ type: "message.updated", properties: { info: { ...base, finish: "stop" } } });
   };
   const emitFailure = (failure: "session-error" | "quota") =>
     emitPayload(
@@ -386,6 +393,47 @@ async function startFixture(variant: string, deadline: AbortController) {
         const payload = z.object({ messageID: z.string().optional() }).parse(JSON.parse(body));
         const id = payload.messageID ?? `unidentified-${prompts.length + 1}`;
         prompts.push(id);
+        if (variant === "initial-idle" && prompts.length === 1) {
+          response.writeHead(204).end();
+          emitPayload({ type: "session.idle", properties: { sessionID: "session" } });
+          return;
+        }
+        if (variant === "initial-idle" && prompts.length === 2) {
+          response.writeHead(204).end();
+          emit("B", id, valid("CURRENT_PROMPT"));
+          return;
+        }
+        if (variant === "late-tool-finish" && prompts.length === 2) {
+          response.writeHead(204).end();
+          const info = {
+            role: "assistant",
+            sessionID: "session",
+            parentID: id,
+            id: "tool",
+            time: { created: 1 },
+          };
+          emitPayload({ type: "message.updated", properties: { info } });
+          emitPayload({
+            type: "message.part.updated",
+            properties: {
+              part: {
+                sessionID: "session",
+                messageID: "tool",
+                id: "p",
+                type: "text",
+                text: valid("TOOL"),
+              },
+            },
+          });
+          emitPayload({
+            type: "message.updated",
+            properties: {
+              info: { ...info, finish: "tool-calls", time: { created: 1, completed: 2 } },
+            },
+          });
+          emit("B", id, valid("CURRENT_PROMPT"));
+          return;
+        }
         if (variant === "late-events" && prompts.length === 2) {
           emit("late", prompts[0] ?? "first", valid("OLD"));
           emitPayload({
@@ -561,6 +609,18 @@ async function startFixture(variant: string, deadline: AbortController) {
         if (retryId) return json(response, [assistant("B", retryId, valid("CURRENT_PROMPT"))]);
         oldPoll = response;
         emitPayload({
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "A",
+              role: "assistant",
+              sessionID: "session",
+              parentID: prompts[0]!,
+              finish: "stop",
+            },
+          },
+        });
+        emitPayload({
           type: "message.part.updated",
           properties: {
             part: {
@@ -574,11 +634,33 @@ async function startFixture(variant: string, deadline: AbortController) {
         });
         return;
       }
+      if (variant === "initial-idle" && !retryId && prompts[0]) {
+        const initial = assistant("A", prompts[0], "missing marker");
+        return json(response, [
+          { ...initial, info: { ...initial.info, time: { created: 1, completed: 2 } } },
+        ]);
+      }
       if (!retryId) {
         json(response, []);
         return;
       }
       retryReads += 1;
+      if (variant === "late-estimate") {
+        const initial = assistant("A", prompts[0]!, invalid);
+        if (retryReads === 1)
+          return json(response, [
+            {
+              ...initial,
+              info: { ...initial.info, tokens: tokens("C"), time: { created: 1, completed: 2 } },
+            },
+          ]);
+        emitPayload({
+          type: "message.updated",
+          properties: { info: { ...initial.info, sessionID: "session", time: { created: 1 } } },
+        });
+        emit("B", retryId, valid("CURRENT_PROMPT"));
+        return json(response, []);
+      }
       if (variant === "stored-tool" && retryReads === 1) {
         const tool = assistant("tool", retryId, valid("TOOL"));
         return json(response, [

@@ -60,6 +60,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentCreatedAt: number | undefined;
   let sessionIdle = false;
   let storedFinal = false;
+  let waitingForFinish = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   const intermediateIds = new Set<string>();
@@ -130,6 +131,7 @@ export function createReviewSettlementCoordinator(options: {
       currentMessageId = incomingId;
       currentModel = undefined;
       storedFinal = false;
+      waitingForFinish = true;
       fullResponse = "";
       lastCheckedLength = 0;
       return false;
@@ -142,6 +144,8 @@ export function createReviewSettlementCoordinator(options: {
     if (isNewMessage) storedFinal = false;
     else if (storedFinal && !finalSnapshot) return false;
     if (finalSnapshot) storedFinal = true;
+    if (isNewMessage || source?.completed !== undefined)
+      waitingForFinish = source?.completed === false;
     if (isNewMessage) {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
@@ -168,6 +172,8 @@ export function createReviewSettlementCoordinator(options: {
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
+    // A closed JSON object can precede a tool-calls finish reason.
+    if (waitingForFinish) return false;
     if (finishStoredReply()) return true;
     const trimmed = fullResponse.trim();
     const endsWithBrace = trimmed.endsWith("}");
@@ -266,6 +272,10 @@ export function createReviewSettlementCoordinator(options: {
     },
     finish: () => {
       if (settled) return;
+      if (waitingForFinish) {
+        void reconcile();
+        return;
+      }
       if (fullResponse.length > 0) {
         resolveCurrent();
         return;

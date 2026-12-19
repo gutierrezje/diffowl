@@ -107,6 +107,7 @@ type OpenCodeEvent =
       model?: string;
       createdAt?: number;
       intermediate?: boolean;
+      completed?: boolean;
     }
   | { type: "session-status"; sessionId: string; status: string; message?: string }
   | { type: "session-idle"; sessionId: string };
@@ -236,7 +237,7 @@ function isIntermediateStep(finish: string | undefined) {
   return finish === "tool-calls" || finish === "unknown";
 }
 
-type UsageObservation = { usage: ReviewUsage; attempt: number };
+type UsageObservation = { usage: ReviewUsage; attempt: number; completed: boolean };
 
 function normalizeAssistantMessage(
   info: BoundaryValue | undefined,
@@ -262,7 +263,8 @@ function normalizeAssistantMessage(
   }
   if (usage) event.usage = usage;
   if (value.time) event.createdAt = value.time.created;
-  if (value.finish !== undefined) event.intermediate = isIntermediateStep(value.finish);
+  if (value.time?.completed !== undefined) event.completed = true;
+  if (value.finish) event.intermediate = isIntermediateStep(value.finish);
   if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
@@ -489,10 +491,14 @@ export async function runReview(
           }
           case "assistant-message": {
             if (!normalized.promptId || !promptIds.has(normalized.promptId)) break;
-            if (normalized.usage) {
+            if (
+              normalized.usage &&
+              (normalized.completed || !usageByMessageId.get(normalized.messageId)?.completed)
+            ) {
               usageByMessageId.set(normalized.messageId, {
                 usage: normalized.usage,
                 attempt: promptIds.size,
+                completed: normalized.completed === true,
               });
             }
             if (normalized.promptId !== attempt.promptId) break;
@@ -505,12 +511,13 @@ export async function runReview(
             if (normalized.createdAt !== undefined) source.createdAt = normalized.createdAt;
             if (normalized.intermediate !== undefined)
               source.intermediate = normalized.intermediate;
+            source.completed ||= normalized.completed === true || normalized.intermediate === false;
             assistants.set(normalized.messageId, source);
             attempt.settlement.acceptAssistantMessage({ ...source, text, error: normalized.error });
             break;
           }
           case "session-status": {
-            if (promptIds.size > 1) attempt.settlement.setSessionIdle(normalized.status === "idle");
+            attempt.settlement.setSessionIdle(normalized.status === "idle");
             if (normalized.status === "retry") {
               const retryMessage = normalized.message ?? "unknown error";
               onProgress?.({
@@ -533,12 +540,8 @@ export async function runReview(
             break;
           }
           case "session-idle":
-            if (promptIds.size === 1 && !attempt.settlement.hasResponse()) break;
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
-            // A delayed idle event from an earlier prompt cannot finish a
-            // still-streaming reply to the retry.
-            if (promptIds.size === 1) attempt.settlement.finish();
-            else attempt.settlement.setSessionIdle(true);
+            attempt.settlement.setSessionIdle(true);
             break;
           default: {
             const _exhaustive: never = normalized;
@@ -697,7 +700,6 @@ export function extractSessionMessageResult(
 
     const source: ReviewTextSource = { messageId };
     if (info.time) source.createdAt = info.time.created;
-    if (info.time?.completed !== undefined) source.completed = true;
     if (info.error) {
       return {
         kind: "review-error",
@@ -707,6 +709,7 @@ export function extractSessionMessageResult(
     }
 
     if (isIntermediateStep(info.finish)) return { kind: "intermediate", ...source, messageId };
+    source.completed = info.time?.completed !== undefined || !!info.finish;
     if (!Array.isArray(parts)) continue;
     const textParts: string[] = [];
     for (const part of parts) {
@@ -760,12 +763,14 @@ async function reconcileSessionMessages(
         // An older poll may fill a gap or finalize an unchanged estimate.
         // It cannot replace a newer observation or publish a candidate.
         const current = usageByMessageId.get(id);
-        if (current) {
+        const completed = info.time?.completed !== undefined;
+        if (current && current.completed && !completed) continue;
+        if (current && current.completed === completed) {
           if (current.attempt > knownPrompts.size) continue;
           if (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)) continue;
-          if (superseded && info.time?.completed === undefined) continue;
+          if (superseded) continue;
         }
-        usageByMessageId.set(id, { usage, attempt: knownPrompts.size });
+        usageByMessageId.set(id, { usage, attempt: knownPrompts.size, completed });
       }
     }
     return superseded ? { kind: "empty" } : extractSessionMessageResult(response, { promptId });
