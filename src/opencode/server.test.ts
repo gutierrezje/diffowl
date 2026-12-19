@@ -295,6 +295,20 @@ function stubLifecycleCommands(version: string, child = fakeServeChild(22222), l
 }
 
 describe("ensureServer", () => {
+  it("does not launch a child while another process holds the PID lock", async () => {
+    mkdirSync(pidFile.lock());
+    const child = stubLifecycleCommands("1.19.6");
+    mocks.fetch.mockRejectedValue(new Error("not listening"));
+    const controller = new AbortController();
+    const starting = ensureServer(4096, withListener(), controller.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort(new Error("cancelled"));
+    await expect(starting).rejects.toThrow("cancelled");
+    expect(mocks.execa.mock.calls.some(([, args]) => args?.[0] === "serve")).toBe(false);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(pidFile.read()).toBeNull();
+  });
+
   it("handles fast detached server exits through the health-check failure path", async () => {
     vi.useFakeTimers();
     const rejection = Promise.reject(new Error("serve failed"));
@@ -551,11 +565,13 @@ describe("stopServer", () => {
     expect(mocks.kill).not.toHaveBeenCalled();
   });
 
-  it("returns true when managed server kill succeeds but pid file cleanup fails", async () => {
+  it("reports a stuck PID lock after the server stops", async () => {
     pidFile.write("44444");
     writeFileSync(pidFile.lock(), "unavailable");
     stubLifecycleCommands("1.19.6");
-    await expect(stopServer(4096, dependencies)).resolves.toBe(true);
+    await expect(stopServer(4096, dependencies)).rejects.toThrow(
+      /remove .*server.pid.lock and retry/,
+    );
     expect(mocks.kill).toHaveBeenCalledWith(44444, "SIGTERM");
     expect(pidFile.read()).toBe("44444");
   });

@@ -5,21 +5,54 @@ import { setTimeout as delay } from "node:timers/promises";
 export function readServerPid(directory: string): string | null {
   try {
     return readFileSync(join(directory, "server.pid"), "utf8");
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
   }
 }
 
-// Starts and stops run in different CLI processes. Serialize compare-and-remove
-// with publication, and rename so readers never see a partially written PID.
-export async function updateServerPid(
+// Launch inside the lock. A concurrent stop may find the child by port before
+// its parent publishes the PID and must wait for that publication to finish.
+export function launchWithPid<T extends { pid?: number }>(
   directory: string,
-  action: "publish" | "remove",
-  pid: string,
+  launch: () => T,
+  signal?: AbortSignal,
+) {
+  return withPidLock(
+    directory,
+    (file, temporary) => {
+      const child = launch();
+      if (child.pid) {
+        writeFileSync(temporary, String(child.pid), { mode: 0o600 });
+        renameSync(temporary, file);
+      }
+      return { child };
+    },
+    signal,
+  );
+}
+
+export async function removeServerPid(directory: string, recorded: string) {
+  try {
+    await withPidLock(directory, (file) => {
+      if (readServerPid(directory) === recorded) unlinkSync(file);
+    });
+  } catch (error) {
+    // An external listener can be stopped in a checkout without .diffowl.
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+}
+
+async function withPidLock<T>(
+  directory: string,
+  update: (file: string, temporary: string) => T,
+  signal?: AbortSignal,
 ) {
   const file = join(directory, "server.pid");
   const lock = file + ".lock";
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       mkdirSync(lock, { mode: 0o700 });
       break;
@@ -33,13 +66,7 @@ export async function updateServerPid(
     }
   }
   try {
-    if (action === "publish") {
-      const temporary = join(lock, "pid");
-      writeFileSync(temporary, pid, { mode: 0o600 });
-      renameSync(temporary, file);
-    } else if (readServerPid(directory) === pid) {
-      unlinkSync(file);
-    }
+    return update(file, join(lock, "pid"));
   } finally {
     rmSync(lock, { recursive: true, force: true });
   }

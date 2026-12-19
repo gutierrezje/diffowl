@@ -15,7 +15,7 @@ import {
   supportedMajor,
   versionPattern,
 } from "./inspection.js";
-import { readServerPid, updateServerPid } from "./server-pid.js";
+import { launchWithPid, readServerPid, removeServerPid } from "./server-pid.js";
 import type { VerifiedTransport } from "./connection.js";
 import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
 
@@ -292,7 +292,7 @@ export async function ensureServer(
     (await stopListenerForRestart(port, expectedPid, dependencies, signal))
   ) {
     await waitUntilPortFree(port, dependencies, signal);
-    await cleanupPidFile(String(expectedPid), dependencies);
+    await removeServerPid(dependencies.getDiffOwlDir(), String(expectedPid));
   } else if (health?.healthy) {
     throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
   } else if (await isPortListening(port, dependencies, signal)) {
@@ -338,19 +338,23 @@ async function spawnServer(
   const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
   let subprocess: ServerCommandResult | undefined;
   try {
-    signal?.throwIfAborted();
-    subprocess = dependencies.execa(command, ["serve", "--port", String(port)], {
-      detached: true,
-      stdio: "ignore",
-      cleanup: false,
-      // The server outlives this review and serves later ones in other directories.
-      ...childEnvironment("none", environment),
-    });
-    // Detached startup failures are reported by ensureServer's health check.
-    void subprocess.catch(() => {});
-    if (subprocess.pid) await updateServerPid(dir, "publish", String(subprocess.pid));
-    subprocess.unref?.();
-    return { child: subprocess };
+    return await launchWithPid(
+      dir,
+      () => {
+        subprocess = dependencies.execa(command, ["serve", "--port", String(port)], {
+          detached: true,
+          stdio: "ignore",
+          cleanup: false,
+          // The server outlives this review and serves later ones in other directories.
+          ...childEnvironment("none", environment),
+        });
+        // Detached startup failures are reported by ensureServer's health check.
+        void subprocess.catch(() => {});
+        subprocess.unref?.();
+        return subprocess;
+      },
+      signal,
+    );
   } catch (error) {
     if (subprocess) await cleanupFailedStart(subprocess, dependencies);
     throw error;
@@ -363,7 +367,8 @@ async function cleanupFailedStart(child: ServerCommandResult, dependencies: Serv
   try {
     child.kill?.("SIGTERM");
   } catch {}
-  if (child.pid) await cleanupPidFile(String(child.pid), dependencies);
+  if (child.pid)
+    await removeServerPid(dependencies.getDiffOwlDir(), String(child.pid)).catch(() => {});
 }
 
 /**
@@ -395,7 +400,7 @@ export async function stopServer(
     ) {
       stopped = recorded;
     } else {
-      await cleanupPidFile(recorded, dependencies);
+      await removeServerPid(dependencies.getDiffOwlDir(), recorded);
     }
   }
   if (stopped === undefined) {
@@ -409,7 +414,7 @@ export async function stopServer(
   signal?.throwIfAborted();
   if (stopped === undefined) return false;
   await waitUntilPortFree(port, dependencies, signal);
-  await cleanupPidFile(stopped, dependencies);
+  await removeServerPid(dependencies.getDiffOwlDir(), stopped);
   return true;
 }
 
@@ -452,10 +457,6 @@ async function stopListenerForRestart(
   }
 
   return true;
-}
-
-async function cleanupPidFile(recorded: string, dependencies: ServerDependencies): Promise<void> {
-  await updateServerPid(dependencies.getDiffOwlDir(), "remove", recorded).catch(() => {});
 }
 
 async function isPortListening(
