@@ -228,8 +228,7 @@ and [assistant model evidence](https://github.com/anomalyco/opencode/blob/v2.5.1
 
 ### Antigravity
 
-Follow the [existing trial](antigravity-provider.md)
-for [#270](https://github.com/gutierrezje/diffowl/issues/270). Use the
+Follow the trial in [#270](https://github.com/gutierrezje/diffowl/issues/270). Use the
 installed [headless CLI](https://antigravity.google/docs/cli/headless/)
 with stdin, streaming JSON and native schema output. Prove a synthetic
 shallow review runs without tools, hooks, plugins, MCP or writes before

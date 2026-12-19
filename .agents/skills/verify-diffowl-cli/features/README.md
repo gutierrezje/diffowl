@@ -11,7 +11,7 @@ verification artifacts; product-state mutations stay in the scratch.
 | --- | --- |
 | `diffowl -V`, top-level and leaf `--help` | `cli-version-help` |
 | Unknown commands and invalid option combinations | `cli-invalid-command` |
-| Default `diffowl review` and `review --staged|--commit|--base` | Routed to the Codex or OpenCode map, or the [Claude](claude-code.md), [Cursor](cursor-sdk.md) or [Antigravity](preferences.md#antigravity) manual recipes, selected by `--backend` or preference |
+| Default `diffowl review` and `review --staged|--commit|--base` | Routed to the Codex or OpenCode map or to the [Claude](claude-code.md) or [Cursor](cursor-sdk.md) manual recipe, selected by `--backend` or preference |
 | `diffowl init` model and project setup | `init-codex-setup`, `init-agent-path` |
 | `diffowl reviewers`, `review --author` | Manual [reviewer selection recipe](preferences.md#automatic-reviewer-selection) and CLI integration tests |
 | `diffowl backend|model|reasoning` view and set | `preference-select`, `preference-model-options`, `preference-preserve-policy` |

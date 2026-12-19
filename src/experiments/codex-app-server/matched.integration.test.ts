@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { releaseOpenCodeDirectory, runOpenCodeReview } from "../../opencode/review.js";
+import { releaseDirectory, runReview } from "../../opencode/client.js";
 import { createOpenCodeReviewExecutor } from "../../opencode/executor.js";
 import { createSelectedReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
@@ -217,7 +217,7 @@ async function runMatchedCase(
               return baseUrl;
             },
             isServerRunning,
-            releaseDirectory: releaseOpenCodeDirectory,
+            releaseDirectory,
             runReview: async (options, model, reasoning) => {
               const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {
                 target: options.target,
@@ -229,7 +229,7 @@ async function runMatchedCase(
               const prompts = resolveReviewPrompts(promptOptions);
               opencodePromptSha256 = hashText(prompts.user);
               opencodeContextSha256 = hashText(options.localContext ?? "");
-              return runOpenCodeReview(options, model, reasoning);
+              return runReview(options, model, reasoning);
             },
           }),
         ),

@@ -34,12 +34,6 @@ Preconditions:
 - **Restart case.** When version mismatch handling changed, restart only this
   owned process and prove the new serving identity.
 
-## OpenCode 2 protocol check
-
-Use the [loopback model workflow](../../../../verification/README.md#opencode-2-transport)
-to exercise a real v2 server with synthetic responses. Run the live review recipe
-separately when the claim involves provider authentication or model behavior.
-
 ## Gotchas
 
 - `opencode --version` identifies a CLI binary, not the process serving a review.

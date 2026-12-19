@@ -71,18 +71,6 @@ export const reviewBackends = {
       return createClaudeReviewExecutor(modelOptions(assignment));
     },
   },
-  antigravity: {
-    lineFamily: null,
-    label: "Antigravity",
-    example: "gemini-4-neon-high",
-    model: bareModel("Antigravity"),
-    version: async () =>
-      (await import("../antigravity/runtime.js")).getInstalledAntigravityVersion(),
-    async create(assignment) {
-      const { createAntigravityReviewExecutor } = await import("../antigravity/executor.js");
-      return createAntigravityReviewExecutor(modelOptions(assignment));
-    },
-  },
 } satisfies Record<string, Backend>;
 
 export type ReviewBackend = keyof typeof reviewBackends;

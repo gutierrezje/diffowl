@@ -58,8 +58,6 @@ it("chooses the first known independent family in every ordered pair", () => {
     ["opencode:openrouter/anthropic/claude-opus-5", "anthropic"],
     ["opencode:google/custom", "google"],
     ["cursor:other", "unknown"],
-    ["antigravity:gemini-4-neon-high", "google"],
-    ["antigravity:claude-opus-5-5-high", "anthropic"],
   ] as const;
   for (const author of ["openai", "anthropic", "google"]) {
     for (const a of models) {

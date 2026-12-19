@@ -17,7 +17,7 @@ DiffOwl is a command-line tool. It reviews changes from any coding agent or pers
 
 The agent that wrote a change should not be its only reviewer. When you ask it to check its own work, it brings the same assumptions that produced the bug.
 
-DiffOwl starts every review from a clean prompt and context that it builds itself from the diff. The review runs through a backend you already use: OpenCode, the Codex CLI, the Claude Code CLI, the Cursor SDK, or the Antigravity CLI for shallow reviews. The reviewer can be the same model that wrote the code. What makes the review independent is the fresh context, not different model weights.
+DiffOwl starts every review from a clean prompt and context that it builds itself from the diff. The review runs through a backend you already use: OpenCode, the Codex CLI, the Claude Code CLI, or the Cursor SDK. The reviewer can be the same model that wrote the code. What makes the review independent is the fresh context, not different model weights.
 
 ### Findings that remember what you decided
 
@@ -46,7 +46,7 @@ The review loop and its state live in your checkout. Reports and findings are fi
 
 ## Run your first review
 
-This walkthrough uses OpenCode, the default backend. To use Codex, Claude Code, Cursor, or Antigravity, follow [Set up a review backend](docs/how-to.md#set-up-a-review-backend) and then continue from step 2.
+This walkthrough uses OpenCode, the default backend. To use Codex, Claude Code, or Cursor, follow [Set up a review backend](docs/how-to.md#set-up-a-review-backend) and then continue from step 2.
 
 You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 

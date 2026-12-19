@@ -8,10 +8,7 @@ const ProviderResponseSchema = z.object({}).passthrough();
 type ProviderResponse = z.input<typeof ProviderResponseSchema>;
 
 function useServerState(running: boolean): void {
-  const health = { healthy: true, version: "1.19.6" };
-  vi.spyOn(server, "getServerHealth")
-    .mockResolvedValueOnce(running ? health : null)
-    .mockResolvedValue(health);
+  vi.spyOn(server, "isServerRunning").mockResolvedValue(running);
 }
 
 function useProviderResponse(response: ProviderResponse): void {

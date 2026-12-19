@@ -64,7 +64,6 @@ import {
   ensureServer,
   getInstalledOpencodeVersion,
   getServerHealth,
-  serverAccessMessage,
   readManagedServerPid,
   stopServer,
 } from "./opencode/server.js";
@@ -1581,10 +1580,6 @@ serverCmd
   .action(async () => {
     const config = await loadConfigOrExit();
     const health = await getServerHealth(config.server.port);
-    if (health?.authenticationRequired) {
-      console.log(chalk.yellow(`✗ ${serverAccessMessage(config.server.port)}`));
-      return;
-    }
     if (!health?.healthy) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
       return;

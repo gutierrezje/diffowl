@@ -24,12 +24,6 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 
 OpenCode model IDs have the form `provider/model`. When a review needs the local OpenCode server and the server is not running, DiffOwl starts it. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
-Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
-
-OpenCode 2 must listen on `127.0.0.1` and run under your OS account from the installation on `PATH`. DiffOwl verifies the process on each new connection before sending credentials or review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell.
-
-For OpenCode 2, DiffOwl uses `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` when configured. Otherwise it creates a random password in `~/.diffowl/opencode/<port>.password` with owner-only permissions on Unix. The password persists across restarts so other checkouts can use the same local server. To rotate it, stop the server, remove that port’s password file and start the server again.
-
 ### Codex
 
 Codex reviews use the local Codex CLI and its existing ChatGPT sign-in.
@@ -53,24 +47,6 @@ diffowl model sonnet
 ```
 
 The model can be an alias such as `sonnet` or a full model ID. See the [Claude adapter notes](../src/claude/README.md) for its runtime and tool policy.
-
-### Antigravity
-
-Antigravity reviews require macOS or Linux. On Windows, DiffOwl cannot verify that the CLI stopped all its child processes and refuses to launch a review.
-
-Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
-
-Sign in with the installed `agy` CLI. Run `agy models` and substitute an available slug in the commands below.
-
-```bash
-diffowl backend antigravity
-diffowl model gemini-4-neon-high
-diffowl review --staged --depth shallow
-```
-
-For a single review, run `diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
-
-DiffOwl starts Antigravity in a fresh temporary directory with strict permissions and rejects any tool activity. The CLI still advertises tools in strict mode. Default depth requires verified read-only exploration, so the adapter refuses it. Shallow reviews do not establish readiness coverage. If you select Antigravity in `diffowl reviewers`, the same depth restriction applies to automatic reviews and hooks. The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
 
 ### Cursor
 

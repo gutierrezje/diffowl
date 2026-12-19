@@ -1,23 +1,23 @@
 import type { DiffOwlConfig } from "../config.js";
 import { parseBackendModel } from "../review/backend-selection.js";
-import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import { ReviewCancelledError } from "../review/errors.js";
 import type { ReviewAssignment } from "../review/provenance.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import { releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
+import { releaseDirectory, runReview } from "./client.js";
 import { ensureServer, isServerRunning } from "./server.js";
 
 interface OpenCodeExecutorDependencies {
   ensureServer: typeof ensureServer;
   isServerRunning: typeof isServerRunning;
-  runReview: typeof runOpenCodeReview;
-  releaseDirectory: typeof releaseOpenCodeDirectory;
+  runReview: typeof runReview;
+  releaseDirectory: typeof releaseDirectory;
 }
 
 const defaultDependencies: OpenCodeExecutorDependencies = {
   ensureServer,
   isServerRunning,
-  runReview: runOpenCodeReview,
-  releaseDirectory: releaseOpenCodeDirectory,
+  runReview,
+  releaseDirectory,
 };
 
 export function createOpenCodeReviewExecutor(
@@ -30,29 +30,20 @@ export function createOpenCodeReviewExecutor(
   const model = parseBackendModel("opencode", assignment.selection.requestedModel);
   return {
     execute: async (options) => {
-      const timeout = AbortSignal.timeout(options.review.config.timeout * 1000);
-      const signal = options.review.signal
-        ? AbortSignal.any([options.review.signal, timeout])
-        : timeout;
+      if (options.review.signal?.aborted)
+        throw new ReviewCancelledError("Review cancelled by user.");
       const serverStart = performance.now();
-      let reviewStarted = false;
-      const unreportedWarnings: string[] = [];
-      const onWarning =
-        options.onWarning ?? ((message: string) => unreportedWarnings.push(message));
       options.onStatus?.("Connecting to OpenCode...");
+      await prepareReviewServer(options.review.config, dependencies);
+      const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
+
+      const reviewStart = performance.now();
+      options.onStatus?.("Reviewing changes...");
       try {
-        signal.throwIfAborted();
-        await prepareReviewServer(options.review.config, dependencies, signal);
-        signal.throwIfAborted();
-        const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
-        const reviewStart = performance.now();
-        options.onStatus?.("Reviewing changes...");
-        reviewStarted = true;
         const { effectiveModel, ...review } = await dependencies.runReview(
-          { ...options.review, signal },
+          options.review,
           model,
           assignment.reasoning,
-          onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
 
@@ -62,19 +53,8 @@ export function createOpenCodeReviewExecutor(
         };
         if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
         return result;
-      } catch (error) {
-        const warning = unreportedWarnings.length ? ` ${unreportedWarnings.join(" ")}` : "";
-        if (options.review.signal?.aborted)
-          throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
-        if (timeout.aborted)
-          throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
-        if (warning) {
-          if (error instanceof Error) error.message += warning;
-          else throw new Error(`OpenCode review failed.${warning}`, { cause: error });
-        }
-        throw error;
       } finally {
-        if (reviewStarted && options.review.disposableDirectory) {
+        if (options.review.disposableDirectory) {
           // Every other review shares the project directory. A review checkout is a new directory
           // each time, so the long-running server would otherwise keep one instance per review.
           try {
@@ -97,14 +77,13 @@ export function createOpenCodeReviewExecutor(
 async function prepareReviewServer(
   config: DiffOwlConfig,
   dependencies: Pick<OpenCodeExecutorDependencies, "ensureServer" | "isServerRunning">,
-  signal: AbortSignal,
 ): Promise<void> {
   if (config.server.auto_start) {
-    await dependencies.ensureServer(config.server.port, undefined, signal);
+    await dependencies.ensureServer(config.server.port);
     return;
   }
 
-  if (await dependencies.isServerRunning(config.server.port, undefined, signal)) {
+  if (await dependencies.isServerRunning(config.server.port)) {
     return;
   }
 
