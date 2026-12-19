@@ -91,6 +91,7 @@ export type ServerHealth = {
   healthy: boolean;
   version?: string;
   authenticationRequired?: boolean;
+  listenerPid?: number;
   verifiedV1?: VerifiedTransport;
   verifiedV2?: { port: number; pid: number; authenticated: boolean; transport: typeof fetch };
 };
@@ -98,6 +99,12 @@ export type ServerHealth = {
 const v2Info = z.object({ version: z.string().regex(/^2\./), pid: z.number().int().positive() });
 const v2Challenge = z.object({ _tag: z.literal("UnauthorizedError"), message: z.string() });
 const denied = { healthy: false, authenticationRequired: true };
+
+type ListenerProbe = {
+  pid?: number;
+  inspecting?: boolean;
+  signal: AbortSignal | undefined;
+};
 
 class DeletedListenerImageError extends Error {
   constructor(port: number) {
@@ -116,6 +123,11 @@ export async function getServerHealth(
   signal?.throwIfAborted();
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   let preserveListener = false;
+  const probe: ListenerProbe = { signal };
+  const unavailable = () => {
+    if (preserveListener) return denied;
+    return probe.pid ? { healthy: false, listenerPid: probe.pid } : null;
+  };
   try {
     const fetchHealth = (
       path: string,
@@ -128,12 +140,8 @@ export async function getServerHealth(
     };
     // Pin the very first legacy health request. A same-version replacement
     // during the CLI version check must never become the review's peer.
-    let setupSignal = signal;
     const legacyTransport = dependencies.pinReviewListener
-      ? await listenerTransport(port, "v1", dependencies, () => {
-          preserveListener = true;
-          return setupSignal;
-        })
+      ? await listenerTransport(port, "v1", dependencies, probe)
       : undefined;
     const res = await fetchHealth(
       "/global/health",
@@ -147,9 +155,10 @@ export async function getServerHealth(
         const { healthy, version } = legacy.data;
         if (version !== undefined && version.match(versionPattern)?.[0] !== version) return denied;
         if (version === undefined || version.startsWith("1.")) {
-          setupSignal = undefined;
+          probe.signal = undefined;
           const health: ServerHealth = { healthy };
           if (version !== undefined) health.version = version;
+          if (probe.pid) health.listenerPid = probe.pid;
           if (legacyTransport) health.verifiedV1 = legacyTransport;
           return health;
         }
@@ -165,18 +174,13 @@ export async function getServerHealth(
     signal?.throwIfAborted();
     const challenge = response.status === 401 && v2Challenge.safeParse(body).success;
     let info = v2Info.safeParse(response.ok ? body : null);
-    if (!challenge && !info.success) return preserveListener ? denied : null;
+    if (!challenge && !info.success) return unavailable();
     preserveListener = true;
     const pid = await listenerProcessId(port, "v2", dependencies, signal);
     signal?.throwIfAborted();
-    if (!pid) return denied;
-    const { fetch: transport } = await listenerTransport(
-      port,
-      "v2",
-      dependencies,
-      () => setupSignal,
-      pid,
-    );
+    if (!pid || (probe.pid && pid !== probe.pid)) return denied;
+    probe.pid = pid;
+    const { fetch: transport } = await listenerTransport(port, "v2", dependencies, probe);
     if (challenge) {
       const headers = await v2Headers(port);
       if (!headers["authorization"]) return denied;
@@ -186,7 +190,7 @@ export async function getServerHealth(
     }
     if (!info.success || info.data.pid !== pid) return denied;
     // Cleanup reuses this transport and may reconnect after the review was cancelled.
-    setupSignal = undefined;
+    probe.signal = undefined;
     return {
       healthy: true,
       version: info.data.version,
@@ -195,7 +199,14 @@ export async function getServerHealth(
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof DeletedListenerImageError) throw error;
-    return preserveListener ? denied : null;
+    if (probe.inspecting) {
+      const tool = process.platform === "win32" ? "PowerShell" : "lsof";
+      throw new Error(
+        `Could not verify the OpenCode listener on port ${port}. Check that ${tool} is installed and your account owns the loopback listener.`,
+        { cause: error },
+      );
+    }
+    return unavailable();
   }
 }
 
@@ -203,22 +214,23 @@ async function listenerTransport(
   port: number,
   protocol: "v1" | "v2",
   dependencies: ServerDependencies,
-  setupSignal: () => AbortSignal | undefined,
-  pid?: number,
+  probe: ListenerProbe,
 ) {
   const { createVerifiedTransport } = await import("./connection.js");
   return createVerifiedTransport(port, async (clientPort) => {
     const timeout = AbortSignal.timeout(5000);
-    const setup = setupSignal();
-    const check = setup ? AbortSignal.any([setup, timeout]) : timeout;
-    if (pid === undefined) {
-      const owner = await listenerProcessId(port, protocol, dependencies, check);
-      if (!owner) return false;
-      pid = owner;
-    }
-    return (
-      (await listenerProcessId(port, protocol, dependencies, check, { pid, clientPort })) === pid
-    );
+    const check = probe.signal ? AbortSignal.any([probe.signal, timeout]) : timeout;
+    probe.inspecting = true;
+    const pid = probe.pid ?? (await listenerProcessId(port, protocol, dependencies, check));
+    if (!pid) return false;
+    const connected = await listenerProcessId(port, protocol, dependencies, check, {
+      pid,
+      clientPort,
+    });
+    if (connected !== pid) return false;
+    probe.pid = pid;
+    probe.inspecting = false;
+    return true;
   });
 }
 
@@ -394,6 +406,15 @@ export async function getRunningServer(
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
 ): Promise<ServerHealth | null> {
+  const health = await checkServerAccess(port, dependencies, signal);
+  return health?.healthy ? health : null;
+}
+
+async function checkServerAccess(
+  port: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+) {
   const health = await getServerHealth(port, dependencies, signal);
   signal?.throwIfAborted();
   if (health?.authenticationRequired) {
@@ -401,7 +422,7 @@ export async function getRunningServer(
       `Could not verify or authenticate the OpenCode server on port ${port}. Check the listener and set OPENCODE_PASSWORD for that server.`,
     );
   }
-  return health?.healthy ? health : null;
+  return health;
 }
 
 /**
@@ -413,25 +434,19 @@ export async function ensureServer(
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
 ): Promise<ServerHealth> {
-  const health = await getRunningServer(port, dependencies, signal);
-  if (health) {
+  const health = await checkServerAccess(port, dependencies, signal);
+  if (health?.healthy) {
     const cliVersion = await getInstalledOpencodeVersion(dependencies, signal);
     signal?.throwIfAborted();
     if (cliVersion && !/^[12]\./.test(cliVersion)) {
       throw new Error(`Unsupported OpenCode version ${cliVersion}. Use OpenCode 1 or 2.`);
     }
-    if (health.version && cliVersion && health.version !== cliVersion) {
-      if (!(await stopServer(port, dependencies, signal))) {
-        throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
-      }
-    } else {
-      return health;
+    if (!health.version || !cliVersion || health.version === cliVersion) return health;
+    const expectedPid = health.listenerPid ?? health.verifiedV2?.pid;
+    if (!(await stopServer(port, dependencies, signal, expectedPid))) {
+      throw new Error(`Could not locate or stop stale OpenCode server on port ${port}.`);
     }
-  }
-
-  signal?.throwIfAborted();
-  const stoppedUnhealthyListener = await stopUnhealthyServerListener(port, dependencies, signal);
-  if (stoppedUnhealthyListener) {
+  } else if (await stopUnhealthyServerListener(port, dependencies, signal, health?.listenerPid)) {
     await waitUntilPortFree(port, dependencies, signal);
   } else if (await isPortListening(port, dependencies, signal)) {
     throw new Error(
@@ -539,19 +554,21 @@ export async function readManagedServerPid(
 
 /**
  * Stop the OpenCode server on the configured port.
- * Tries the managed PID file first, then any opencode serve listener on the port.
+ * An automatic restart must target the peer we checked. An explicit stop
+ * can also use the managed PID file when the listener has stopped responding.
  */
 export async function stopServer(
   port: number,
   dependencies: ServerDependencies = defaultDependencies,
   signal?: AbortSignal,
+  expectedPid?: number,
 ): Promise<boolean> {
-  if (await stopManagedServer(dependencies, signal)) {
+  if (expectedPid === undefined && (await stopManagedServer(dependencies, signal))) {
     await waitUntilPortFree(port, dependencies, signal, MANAGED_STOP_WAIT_MS);
     return true;
   }
 
-  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal);
+  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal, expectedPid);
   signal?.throwIfAborted();
   if (listenerPid === null) {
     return false;
@@ -631,8 +648,10 @@ async function stopUnhealthyServerListener(
   port: number,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
+  expectedPid?: number,
 ): Promise<boolean> {
-  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal);
+  if (dependencies.pinReviewListener && expectedPid === undefined) return false;
+  const listenerPid = await findOpencodeListenerPid(port, dependencies, signal, expectedPid);
   signal?.throwIfAborted();
   if (listenerPid === null) {
     return false;
@@ -668,9 +687,16 @@ async function findOpencodeListenerPid(
   port: number,
   dependencies: ServerDependencies,
   signal?: AbortSignal,
+  expectedPid?: number,
 ): Promise<number | null> {
   const pids = await findListenerPids(port, dependencies, signal);
+  if (expectedPid !== undefined && pids.length && !pids.includes(expectedPid)) {
+    throw new Error(
+      `The listener on port ${port} changed during the OpenCode health check. Retry the operation.`,
+    );
+  }
   for (const pid of pids) {
+    if (expectedPid !== undefined && pid !== expectedPid) continue;
     if (await isOpencodeProcess(pid, dependencies, signal)) return pid;
   }
   return null;

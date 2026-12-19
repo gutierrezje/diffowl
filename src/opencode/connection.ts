@@ -22,9 +22,9 @@ export function createVerifiedTransport(
           done(error, null);
           return;
         }
-        const reject = () => {
+        const reject = (cause?: Error) => {
           socket.destroy();
-          done(new Error("Could not verify the connected OpenCode process."), null);
+          done(new Error("Could not verify the connected OpenCode process.", { cause }), null);
         };
         if (!socket.localPort) return reject();
         void verify(socket.localPort).then((verified) => {

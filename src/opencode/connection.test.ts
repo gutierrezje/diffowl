@@ -1,10 +1,100 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
+import { createOpencodeClient } from "@opencode-ai/sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createVerifiedTransport } from "./connection.js";
+import { ensureServer, reviewServerDependencies } from "./server.js";
 import { createV2Client } from "./v2-server.js";
+
+it.each(["missing tool", "same process", "replacement"])(
+  "only restarts a verified listener when health resets (%s)",
+  async (scenario) => {
+    const requests: string[] = [];
+    const server = createServer((req) => {
+      requests.push(req.url ?? "");
+      req.socket.destroy();
+    });
+    let clientPort: number | undefined;
+    server.on("connection", (socket) => {
+      clientPort = socket.remotePort;
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const { port } = z.object({ port: z.number() }).parse(server.address());
+      const current = scenario === "replacement" ? 22222 : 11111;
+      const kill = vi.fn(() => {
+        throw new Error("restart attempted");
+      });
+      const result = ensureServer(port, {
+        ...reviewServerDependencies,
+        kill,
+        execa: async (command, args = []) => {
+          if (scenario === "missing tool")
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          if (command === "powershell" && args.includes("-NonInteractive"))
+            return { stdout: "11111\r\nC:\\bin\\opencode.exe" };
+          if (command === "netstat")
+            return { stdout: `TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING ${current}` };
+          if (command !== "lsof") return { stdout: "opencode serve" };
+          if (!args.includes("-Fpun")) return { stdout: String(current) };
+          if (!clientPort) await once(server, "connection");
+          const peer = args.includes("-sTCP:ESTABLISHED") ? `->127.0.0.1:${clientPort}` : "";
+          return { stdout: `p11111\nu${process.geteuid?.()}\nn127.0.0.1:${port}${peer}` };
+        },
+      });
+      if (scenario === "missing tool") {
+        await expect(result).rejects.toThrow(process.platform === "win32" ? "PowerShell" : "lsof");
+        expect(requests).toEqual([]);
+      } else {
+        await expect(result).rejects.toThrow(
+          scenario === "same process"
+            ? "restart attempted"
+            : "changed during the OpenCode health check",
+        );
+        expect(requests).toEqual(["/global/health"]);
+      }
+      if (scenario === "same process") expect(kill).toHaveBeenCalledWith(11111, "SIGTERM");
+      else expect(kill).not.toHaveBeenCalled();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
+
+it("rejects unverified sockets before the v1 SDK sends a global event request", async () => {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "");
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end('data: {"payload":{"type":"server.connected"}}\n\n');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const verify = vi.fn(async (_clientPort: number) => false);
+  try {
+    const { port } = z.object({ port: z.number() }).parse(server.address());
+    const transport = createVerifiedTransport(port, verify);
+    const client = createOpencodeClient({ baseUrl: `http://127.0.0.1:${port}`, ...transport });
+    const onSseError = vi.fn();
+    const { stream } = await client.global.event({ sseMaxRetryAttempts: 1, onSseError });
+    try {
+      expect(await stream.next()).toMatchObject({ done: true });
+      expect(onSseError).toHaveBeenCalledOnce();
+      expect(verify).toHaveBeenCalledOnce();
+      expect(verify.mock.calls[0]?.[0]).toBeGreaterThan(0);
+      expect(requests).toEqual([]);
+    } finally {
+      await stream.return(undefined);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 it("sends credentials only on verified sockets, including after an SDK reconnect", async () => {
   const received: (string | undefined)[] = [];
