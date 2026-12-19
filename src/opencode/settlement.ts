@@ -121,42 +121,33 @@ export function createReviewSettlementCoordinator(options: {
     if (settled) return false;
     if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
     const order = messageOrder(source);
-    if (incomingId && intermediateIds.has(incomingId)) {
-      // Step identity is definitive even if its order is unknown. Only a
-      // current or provably newer step can invalidate the buffered reply.
-      if (order !== "newer" && order !== "current") return false;
-      if (order === "newer" && currentMessageId) superseded.add(currentMessageId);
-      if (order === "newer" || source?.createdAt !== undefined)
-        currentCreatedAt = source?.createdAt;
+    if (order === "stale") return false;
+
+    // Tool identity is definitive, even when the step cannot be ordered.
+    // An unordered step cannot displace the answer already in progress.
+    const toolStep = incomingId !== undefined && intermediateIds.has(incomingId);
+    if (toolStep && order === "unknown") return false;
+    const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
+    if (isNewMessage || toolStep) {
+      if (isNewMessage && currentMessageId !== undefined) superseded.add(currentMessageId);
+      if (isNewMessage || source?.createdAt !== undefined) currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
       currentModel = undefined;
-      completion = "streaming";
+      completion = toolStep ? "streaming" : undefined;
       idleAfterFinish = undefined;
       fullResponse = "";
       lastCheckedLength = 0;
-      return false;
+      if (toolStep) return false;
     }
-    if (order === "stale") return false;
+
     // A read started before a finish event can contain the missing text
     // without the finish. Keep both observations for this message only.
     const finalSnapshot = source?.reconciled && source.completed;
-    const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
-    if (isNewMessage) {
-      completion = undefined;
-      idleAfterFinish = undefined;
-    } else if (completion === "stored" && !finalSnapshot) return false;
+    if (completion === "stored" && !finalSnapshot) return false;
     if (finalSnapshot) completion = "stored";
     else if (source?.completed) completion = "streamed";
     else if (source?.completed === false) completion ??= "streaming";
-    if (isNewMessage) {
-      if (currentMessageId !== undefined) superseded.add(currentMessageId);
-      currentMessageId = incomingId;
-      currentCreatedAt = source?.createdAt;
-      currentModel = source?.model;
-      fullResponse = text;
-      lastCheckedLength = 0;
-      if (text) options.onText?.(fullResponse);
-    } else if (
+    if (
       (finalSnapshot && text !== fullResponse) ||
       text.length > fullResponse.length ||
       (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)

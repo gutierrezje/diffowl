@@ -347,7 +347,6 @@ export async function runReview(
     reasoningVariant(selectedReasoning),
   );
 
-  let fullResponse = "";
   const eventsController = new AbortController();
   const eventSignal = signal
     ? AbortSignal.any([signal, eventsController.signal])
@@ -361,8 +360,6 @@ export async function runReview(
   );
   recordTiming(timings, onProgress, "event-stream", "OpenCode event stream connection", eventStart);
   const usageByMessageId = new Map<string, UsageObservation>();
-  const assistants = new Map<string, ReviewTextSource>();
-  const textPartsByMessageId = new Map<string, Map<string, string>>();
   const promptIds = new Set<string>();
   let promptIdClock = 0n;
   let streamClosed = false;
@@ -402,11 +399,10 @@ export async function runReview(
         ),
       onAbort: () => undefined,
       onText: (text) => {
-        fullResponse = text;
         onProgress?.({
           type: "output",
-          message: `Review response received (${fullResponse.length} chars).`,
-          characters: fullResponse.length,
+          message: `Review response received (${text.length} chars).`,
+          characters: text.length,
         });
       },
       resolve: (text, source) => {
@@ -436,7 +432,14 @@ export async function runReview(
       });
     };
     if (streamClosed) settlement.setSessionIdle(true);
-    return { promptId, promise, settlement, onSessionFailure };
+    return {
+      promptId,
+      promise,
+      settlement,
+      onSessionFailure,
+      assistants: new Map<string, ReviewTextSource>(),
+      textParts: new Map<string, Map<string, string>>(),
+    };
   };
 
   let attempt = createAttempt();
@@ -486,8 +489,8 @@ export async function runReview(
             });
             break;
           case "text-part": {
-            const text = updateTextPart(textPartsByMessageId, normalized);
-            const source = assistants.get(normalized.messageId);
+            const text = updateTextPart(attempt.textParts, normalized);
+            const source = attempt.assistants.get(normalized.messageId);
             if (source) attempt.settlement.acceptText(text, source);
             break;
           }
@@ -504,9 +507,9 @@ export async function runReview(
               });
             }
             if (normalized.promptId !== attempt.promptId) break;
-            const parts = textPartsByMessageId.get(normalized.messageId);
+            const parts = attempt.textParts.get(normalized.messageId);
             const text = parts ? [...parts.values()].join("") : undefined;
-            const source = assistants.get(normalized.messageId) ?? {
+            const source = attempt.assistants.get(normalized.messageId) ?? {
               messageId: normalized.messageId,
             };
             if (normalized.model !== undefined) source.model = normalized.model;
@@ -514,7 +517,7 @@ export async function runReview(
             if (normalized.intermediate !== undefined)
               source.intermediate = normalized.intermediate;
             source.completed ||= normalized.completed === true || normalized.intermediate === false;
-            assistants.set(normalized.messageId, source);
+            attempt.assistants.set(normalized.messageId, source);
             attempt.settlement.acceptAssistantMessage({ ...source, text, error: normalized.error });
             break;
           }
@@ -564,7 +567,14 @@ export async function runReview(
     }
   })();
 
-  const sendPrompt = async (body: OpenCodePromptBody, phase: string) => {
+  const sendPrompt = async (text: string, phase: "prompt-send" | "schema-retry-send") => {
+    const body: OpenCodePromptBody = {
+      model: { providerID, modelID },
+      tools,
+      parts: [{ type: "text", text }],
+    };
+    if (phase === "prompt-send") body.system = system;
+    if (reasoning.variant) body.variant = reasoning.variant;
     try {
       await withOpenCodeDiagnostics(phase, { port, sessionId }, async () => {
         const result = await client.session.promptAsync({
@@ -592,40 +602,22 @@ export async function runReview(
   try {
     onProgress?.({ type: "session", message: "Sending review prompt.", sessionId });
     const promptSendStart = performance.now();
-    const promptBody: OpenCodePromptBody = {
-      system,
-      model: { providerID, modelID },
-      tools,
-      parts: [{ type: "text", text: prompt }],
-    };
-    if (reasoning.variant) promptBody.variant = reasoning.variant;
-    await sendPrompt(promptBody, "prompt-send");
+    await sendPrompt(prompt, "prompt-send");
     recordTiming(timings, onProgress, "prompt-send", "OpenCode prompt request", promptSendStart);
 
     const agentWaitStart = performance.now();
-    let schemaAttempt = 1;
     const resolved = await resolveReviewDocument({
       waitForCandidate: () =>
         withOpenCodeDiagnostics("agent-wait", { port, sessionId }, () => attempt.promise),
       sendRetry: async (userMessage) => {
-        schemaAttempt += 1;
         onProgress?.({
           type: "session",
-          message: `Review JSON failed schema validation; retrying (${schemaAttempt}/${SCHEMA_VALIDATION_MAX_ATTEMPTS}).`,
+          message: `Review JSON failed schema validation; retrying (${promptIds.size + 1}/${SCHEMA_VALIDATION_MAX_ATTEMPTS}).`,
           sessionId,
         });
         attempt.settlement.release();
-        assistants.clear();
-        textPartsByMessageId.clear();
-        fullResponse = "";
         attempt = createAttempt();
-        const retryBody: OpenCodePromptBody = {
-          model: { providerID, modelID },
-          tools,
-          parts: [{ type: "text", text: userMessage }],
-        };
-        if (reasoning.variant) retryBody.variant = reasoning.variant;
-        await sendPrompt(retryBody, "schema-retry-send");
+        await sendPrompt(userMessage, "schema-retry-send");
       },
     });
     recordTiming(timings, onProgress, "agent-wait", "OpenCode review generation", agentWaitStart);
@@ -769,9 +761,8 @@ async function reconcileSessionMessages(
         const completed = info.time?.completed !== undefined;
         if (current && current.completed && !completed) continue;
         if (current && current.completed === completed) {
-          if (current.attempt > knownPrompts.size) continue;
-          if (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)) continue;
           if (superseded) continue;
+          if (current.attempt === knownPrompts.size && current !== usageAtRequest.get(id)) continue;
         }
         usageByMessageId.set(id, { usage, attempt: knownPrompts.size, completed });
       }

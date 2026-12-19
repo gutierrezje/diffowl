@@ -1,25 +1,10 @@
-import { createServer, type ServerResponse } from "node:http";
-import { once } from "node:events";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
-import { createSingleReviewAssignment } from "../review/provenance.js";
 import { runReview } from "./client.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
-import type { OpenCodePayloadInput } from "./wire.js";
-
-type SendEvent = (payload: OpenCodePayloadInput) => void;
-
-const assignment = createSingleReviewAssignment(
-  {
-    backend: "opencode",
-    requestedModel: "provider/model-1",
-    source: { backend: "command", model: "command" },
-  },
-  { kind: "backend-default" },
-);
+import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -229,69 +214,4 @@ function sendInvalidReview(sendEvent: SendEvent, promptId: string): void {
       },
     },
   });
-}
-
-async function startServer(options: {
-  onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
-  onAbort?: () => void;
-  onMessages: (response: ServerResponse, promptId: string) => void;
-}) {
-  let eventStream: ServerResponse | undefined;
-  let promptId = "";
-  let resolveEventClosed!: () => void;
-  const eventClosed = new Promise<void>((resolve) => (resolveEventClosed = resolve));
-  const sendEvent: SendEvent = (payload) =>
-    eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
-  const server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === "/global/event") {
-      eventStream = response;
-      response.on("close", resolveEventClosed);
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.write(": connected\n\n");
-    } else if (path === "/session") {
-      json(response, { id: "session" });
-    } else if (path === "/experimental/tool/ids") {
-      json(response, []);
-    } else if (path === "/session/session/prompt_async") {
-      let body = "";
-      request.setEncoding("utf8");
-      request.on("data", (chunk: string) => (body += chunk));
-      request.on("end", () => {
-        promptId = z.object({ messageID: z.string() }).parse(JSON.parse(body)).messageID;
-        options.onPrompt(response, sendEvent, promptId);
-      });
-    } else if (path === "/session/session/abort") {
-      options.onAbort?.();
-      json(response, true);
-    } else if (path === "/session/session/message") {
-      options.onMessages(response, promptId);
-    } else {
-      response.writeHead(404).end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = z.object({ port: z.number().int().positive() }).parse(server.address());
-  return {
-    port: address.port,
-    eventClosed,
-    close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-}
-
-type TestResponse =
-  | boolean
-  | { id: string }
-  | Array<{
-      info: { role: "assistant"; id: string; parentID: string; finish: "stop" };
-      parts: Array<{ type: "text"; text: string }>;
-    }>;
-
-function json(response: ServerResponse, body: TestResponse): void {
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify(body));
 }

@@ -1,0 +1,72 @@
+import { createServer, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { z } from "zod";
+import type { BoundaryValue, OpenCodePayloadInput } from "./wire.js";
+import { createSingleReviewAssignment } from "../review/provenance.js";
+
+export type SendEvent = (payload: OpenCodePayloadInput) => void;
+export const assignment = createSingleReviewAssignment(
+  {
+    backend: "opencode",
+    requestedModel: "provider/model-1",
+    source: { backend: "command", model: "command" },
+  },
+  { kind: "backend-default" },
+);
+
+export async function startServer(options: {
+  onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
+  onAbort?: () => void;
+  onMessages: (response: ServerResponse, promptId: string, sendEvent: SendEvent) => void;
+}) {
+  let eventStream: ServerResponse | undefined;
+  let promptId = "";
+  let resolveEventClosed!: () => void;
+  const eventClosed = new Promise<void>((resolve) => (resolveEventClosed = resolve));
+  const sendEvent: SendEvent = (payload) =>
+    eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (path === "/global/event") {
+      eventStream = response;
+      response.on("close", resolveEventClosed);
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(": connected\n\n");
+    } else if (path === "/session") {
+      json(response, { id: "session" });
+    } else if (path === "/experimental/tool/ids") {
+      json(response, []);
+    } else if (path === "/session/session/prompt_async") {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => (body += chunk));
+      request.on("end", () => {
+        promptId = z.object({ messageID: z.string() }).parse(JSON.parse(body)).messageID;
+        options.onPrompt(response, sendEvent, promptId);
+      });
+    } else if (path === "/session/session/abort") {
+      options.onAbort?.();
+      json(response, true);
+    } else if (path === "/session/session/message") {
+      options.onMessages(response, promptId, sendEvent);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = z.object({ port: z.number().int().positive() }).parse(server.address());
+  return {
+    port: address.port,
+    eventClosed,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+export function json(response: ServerResponse, body: BoundaryValue): void {
+  response.writeHead(200, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(body));
+}
