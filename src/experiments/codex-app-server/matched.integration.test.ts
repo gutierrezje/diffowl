@@ -1,10 +1,13 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { releaseOpenCodeDirectory, runOpenCodeReview } from "../../opencode/review.js";
+import {
+  prepareReviewServer,
+  releaseOpenCodeDirectory,
+  runOpenCodeReview,
+} from "../../opencode/review.js";
 import { createOpenCodeReviewExecutor } from "../../opencode/executor.js";
 import { createSelectedReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
-import { ensureServer, getRunningServer } from "../../opencode/server.js";
 import { resolveReviewPrompts } from "../../review/prompt.js";
 import { runReviewPipeline } from "../../review/run.js";
 import { scoreEvalTrial } from "../../eval/score.js";
@@ -211,12 +214,11 @@ async function runMatchedCase(
         executor: createSelectedReviewExecutor(
           assignment,
           createOpenCodeReviewExecutor(assignment, {
-            ensureServer: async (port, dependencies, signal) => {
-              const server = await ensureServer(port, dependencies, signal);
-              opencodeBefore = await captureOpenCodeProvenance(port);
+            prepareServer: async (config, signal) => {
+              const server = await prepareReviewServer(config, signal);
+              opencodeBefore = await captureOpenCodeProvenance(config.server.port);
               return server;
             },
-            getRunningServer,
             releaseDirectory: releaseOpenCodeDirectory,
             runReview: async (options, model, reasoning, ...args) => {
               const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {

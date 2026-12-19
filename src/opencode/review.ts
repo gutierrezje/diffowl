@@ -1,40 +1,58 @@
+import type { DiffOwlConfig } from "../config.js";
+import type { VerifiedTransport } from "./connection.js";
 import type { ReviewOptions } from "../review/types.js";
 import type { ReasoningSelection } from "../review/reasoning.js";
 import { releaseDirectory, runReview, type OpenCodeReviewResult } from "./client.js";
-import { getRunningServer, type ServerHealth } from "./server.js";
+import {
+  reviewServerDependencies,
+  ensureServer,
+  getRunningServer,
+  type ServerHealth,
+} from "./server.js";
 import { releaseV2Directory, runV2Review } from "./v2-review.js";
+
+export type ReviewServer =
+  | { protocol: "v1"; transport: VerifiedTransport }
+  | { protocol: "v2"; health: ServerHealth };
+
+export async function prepareReviewServer(
+  config: DiffOwlConfig,
+  signal: AbortSignal,
+): Promise<ReviewServer> {
+  const { port, auto_start: autoStart } = config.server;
+  const health = autoStart
+    ? await ensureServer(port, reviewServerDependencies, signal)
+    : await getRunningServer(port, reviewServerDependencies, signal);
+  if (!health) {
+    throw new Error(
+      `OpenCode server is not running on port ${port}. Start it with \`diffowl server start\` or set server.auto_start: true.`,
+    );
+  }
+  if (health.version?.startsWith("2.")) return { protocol: "v2", health };
+  if (!health.verifiedV1)
+    throw new Error(`Could not verify the OpenCode listener on port ${port}.`);
+  return { protocol: "v1", transport: health.verifiedV1 };
+}
 
 export async function runOpenCodeReview(
   options: ReviewOptions,
   model: string,
   reasoning: ReasoningSelection,
-  health: ServerHealth,
+  server: ReviewServer,
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
-  if (health.version?.startsWith("2."))
-    return runV2Review(options, model, reasoning, health, timeout, onWarning);
-
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  await recheckLegacyServer(options.config.server.port, health, signal);
-  return runReview(options, model, reasoning, timeout);
+  return server.protocol === "v2"
+    ? runV2Review(options, model, reasoning, server.health, timeout, onWarning)
+    : runReview(options, model, reasoning, timeout, server.transport);
 }
 
 export async function releaseOpenCodeDirectory(
   directory: string,
   port: number,
-  health: ServerHealth,
+  server: ReviewServer,
 ): Promise<void> {
-  if (health.version?.startsWith("2.")) return releaseV2Directory(directory, port, health);
-
-  await recheckLegacyServer(port, health);
-  return releaseDirectory(directory, port);
-}
-
-// V1 has no verified transport. Recheck the service before sending a checkout path.
-async function recheckLegacyServer(port: number, prepared: ServerHealth, signal?: AbortSignal) {
-  const current = await getRunningServer(port, undefined, signal);
-  if (!current || current.version !== prepared.version) {
-    throw new Error(`OpenCode server on port ${port} changed or became unavailable.`);
-  }
+  return server.protocol === "v2"
+    ? releaseV2Directory(directory, port, server.health)
+    : releaseDirectory(directory, port, server.transport);
 }

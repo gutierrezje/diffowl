@@ -26,7 +26,7 @@ OpenCode model IDs have the form `provider/model`. When a review needs the local
 
 Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
-OpenCode 2 must listen on `127.0.0.1` and run under your OS account from the installation on `PATH`. DiffOwl verifies the process on each new connection before sending credentials or review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell.
+For reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. For OpenCode 2, DiffOwl also verifies that the executable matches the installation on `PATH` before sending credentials.
 
 For OpenCode 2, DiffOwl uses `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` when configured. Otherwise it creates a random password in `~/.diffowl/opencode/<port>.password` with owner-only permissions on Unix. The password persists across restarts so other checkouts can use the same local server. To rotate it, stop the server, remove that port’s password file and start the server again.
 

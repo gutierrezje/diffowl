@@ -1,21 +1,22 @@
-import type { DiffOwlConfig } from "../config.js";
 import { parseBackendModel } from "../review/backend-selection.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewAssignment } from "../review/provenance.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
-import { releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
-import { ensureServer, getRunningServer, type ServerHealth } from "./server.js";
+import {
+  prepareReviewServer,
+  releaseOpenCodeDirectory,
+  runOpenCodeReview,
+  type ReviewServer,
+} from "./review.js";
 
 interface OpenCodeExecutorDependencies {
-  ensureServer: typeof ensureServer;
-  getRunningServer: typeof getRunningServer;
+  prepareServer: typeof prepareReviewServer;
   runReview: typeof runOpenCodeReview;
   releaseDirectory: typeof releaseOpenCodeDirectory;
 }
 
 const defaultDependencies: OpenCodeExecutorDependencies = {
-  ensureServer,
-  getRunningServer,
+  prepareServer: prepareReviewServer,
   runReview: runOpenCodeReview,
   releaseDirectory: releaseOpenCodeDirectory,
 };
@@ -35,14 +36,14 @@ export function createOpenCodeReviewExecutor(
         ? AbortSignal.any([options.review.signal, timeout])
         : timeout;
       const serverStart = performance.now();
-      let reviewServer: ServerHealth | undefined;
+      let reviewServer: ReviewServer | undefined;
       const unreportedWarnings: string[] = [];
       const onWarning =
         options.onWarning ?? ((message: string) => unreportedWarnings.push(message));
       options.onStatus?.("Connecting to OpenCode...");
       try {
         signal.throwIfAborted();
-        const server = await prepareReviewServer(options.review.config, dependencies, signal);
+        const server = await dependencies.prepareServer(options.review.config, signal);
         signal.throwIfAborted();
         const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
         const reviewStart = performance.now();
@@ -95,22 +96,6 @@ export function createOpenCodeReviewExecutor(
       }
     },
   };
-}
-
-async function prepareReviewServer(
-  config: DiffOwlConfig,
-  dependencies: Pick<OpenCodeExecutorDependencies, "ensureServer" | "getRunningServer">,
-  signal: AbortSignal,
-): Promise<ServerHealth> {
-  if (config.server.auto_start)
-    return dependencies.ensureServer(config.server.port, undefined, signal);
-
-  const server = await dependencies.getRunningServer(config.server.port, undefined, signal);
-  if (server) return server;
-
-  throw new Error(
-    `OpenCode server is not running on port ${config.server.port}. Start it with \`diffowl server start\` or set server.auto_start: true.`,
-  );
 }
 
 function createTiming(phase: string, label: string, start: number): ReviewTiming {

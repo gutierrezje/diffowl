@@ -1,4 +1,5 @@
 import { createOpencodeClient } from "@opencode-ai/sdk";
+import type { VerifiedTransport } from "./connection.js";
 import { z } from "zod";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { resolveReviewDocument, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
@@ -264,17 +265,14 @@ export async function runReview(
   options: ReviewOptions,
   requestedModel: string,
   selectedReasoning: ReasoningSelection,
-  deadlineSignal?: AbortSignal,
+  deadlineSignal: AbortSignal,
+  transport: VerifiedTransport,
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, depth, onProgress, signal: userSignal } = options;
   if (userSignal?.aborted) {
     throw new ReviewCancelledError("Review cancelled by user.");
   }
-  const signal = deadlineSignal
-    ? userSignal
-      ? AbortSignal.any([userSignal, deadlineSignal])
-      : deadlineSignal
-    : userSignal;
+  const signal = userSignal ? AbortSignal.any([userSignal, deadlineSignal]) : deadlineSignal;
 
   const port = config.server.port;
   const directoryOptions = opencodeDirectoryOptions(directory);
@@ -282,10 +280,11 @@ export async function runReview(
 
   // The executor has verified the configured server and owns startup policy.
   const connectStart = performance.now();
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   onProgress?.({ type: "server", message: `Connected to OpenCode on port ${port}.` });
   const client = createOpencodeClient({
     baseUrl: `http://127.0.0.1:${port}`,
+    ...transport,
   });
   recordTiming(timings, onProgress, "opencode-connect", "OpenCode client connection", connectStart);
 
@@ -295,7 +294,7 @@ export async function runReview(
     client.session.create({
       ...directoryOptions,
       body: {},
-      signal: signal ?? null,
+      signal,
     }),
   );
   const sessionId = extractSessionId(session);
@@ -305,7 +304,7 @@ export async function runReview(
   const toolPolicyStart = performance.now();
   const tools = await buildToolPolicy(
     {
-      tool: { ids: () => client.tool.ids(signal ? { signal } : undefined) },
+      tool: { ids: () => client.tool.ids({ signal }) },
     },
     depth,
   );
@@ -324,7 +323,7 @@ export async function runReview(
   const reasoning = await resolveReasoningVariant(
     {
       provider: {
-        list: () => client.provider.list({ ...directoryOptions, signal: signal ?? null }),
+        list: () => client.provider.list({ ...directoryOptions, signal }),
       },
     },
     providerID,
@@ -334,9 +333,7 @@ export async function runReview(
 
   let fullResponse = "";
   const eventsController = new AbortController();
-  const eventSignal = signal
-    ? AbortSignal.any([signal, eventsController.signal])
-    : eventsController.signal;
+  const eventSignal = AbortSignal.any([signal, eventsController.signal]);
 
   const eventStart = performance.now();
   const sseResult = await withOpenCodeDiagnostics("event-stream-connect", { port, sessionId }, () =>
@@ -404,9 +401,9 @@ export async function runReview(
     eventsController.abort();
   };
   userSignal?.addEventListener("abort", cancelReview, { once: true });
-  deadlineSignal?.addEventListener("abort", timeoutReview, { once: true });
+  deadlineSignal.addEventListener("abort", timeoutReview, { once: true });
   if (userSignal?.aborted) cancelReview();
-  else if (deadlineSignal?.aborted) timeoutReview();
+  else if (deadlineSignal.aborted) timeoutReview();
 
   (async () => {
     try {
@@ -529,7 +526,7 @@ export async function runReview(
       });
     } catch (error) {
       // The request may have reached OpenCode before the deadline interrupted its response.
-      if (!deadlineSignal?.aborted || userSignal?.aborted) throw error;
+      if (!deadlineSignal.aborted || userSignal?.aborted) throw error;
       attempt.settlement.timeout();
     }
   };
@@ -610,7 +607,7 @@ export async function runReview(
   } finally {
     attempt.settlement.release();
     userSignal?.removeEventListener("abort", cancelReview);
-    deadlineSignal?.removeEventListener("abort", timeoutReview);
+    deadlineSignal.removeEventListener("abort", timeoutReview);
   }
 }
 
@@ -875,8 +872,12 @@ const RELEASE_DIRECTORY_TIMEOUT_MS = 5_000;
  * The server holds one instance per directory until told otherwise. It must be asked while the
  * directory still exists: once the directory is gone the request succeeds but releases nothing.
  */
-export async function releaseDirectory(directory: string, port: number): Promise<void> {
-  const client = createOpencodeClient({ baseUrl: `http://127.0.0.1:${port}` });
+export async function releaseDirectory(
+  directory: string,
+  port: number,
+  transport: VerifiedTransport,
+): Promise<void> {
+  const client = createOpencodeClient({ baseUrl: `http://127.0.0.1:${port}`, ...transport });
   await withOpenCodeDiagnostics("instance-dispose", { port }, () =>
     client.instance.dispose({
       ...opencodeDirectoryOptions(directory),

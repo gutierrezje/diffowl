@@ -6,6 +6,7 @@ import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
+import { createVerifiedTransport } from "./connection.js";
 import { runReview } from "./client.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
 import type { OpenCodePayloadInput } from "./wire.js";
@@ -119,6 +120,7 @@ describe("OpenCode review deadline", () => {
           "provider/model-1",
           { kind: "backend-default" },
           deadline.signal,
+          createVerifiedTransport(fixture.port, async () => true),
         );
         if (cancel) await expect(result).rejects.toBeInstanceOf(ReviewCancelledError);
         else expect((await result).report.summary).toBe("ok");
@@ -171,6 +173,7 @@ describe("OpenCode prompt rejection", () => {
           "provider/model-1",
           { kind: "backend-default" },
           AbortSignal.timeout(1500),
+          createVerifiedTransport(fixture.port, async () => true),
         );
         let failure: unknown;
         try {

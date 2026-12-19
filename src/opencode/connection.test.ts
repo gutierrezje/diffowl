@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createVerifiedFetch } from "./v2-connection.js";
+import { createVerifiedTransport } from "./connection.js";
 import { createV2Client } from "./v2-server.js";
 
 it("sends credentials only on verified sockets, including after an SDK reconnect", async () => {
@@ -23,7 +23,7 @@ it("sends credentials only on verified sockets, including after an SDK reconnect
   const checked: number[] = [];
   try {
     const { port } = z.object({ port: z.number() }).parse(server.address());
-    const transport = createVerifiedFetch(port, async (clientPort) => {
+    const transport = createVerifiedTransport(port, async (clientPort) => {
       if (!connections.has(clientPort)) await once(server, "connection");
       checked.push(clientPort);
       return checked.length === 1;
@@ -31,7 +31,7 @@ it("sends credentials only on verified sockets, including after an SDK reconnect
     const client = await createV2Client(port, {
       healthy: true,
       version: "2.5.1",
-      verifiedV2: { port, pid: process.pid, authenticated: true, transport },
+      verifiedV2: { port, pid: process.pid, authenticated: true, transport: transport.fetch },
     });
 
     await client.model.list({ types: ["chat"] });

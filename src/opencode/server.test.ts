@@ -31,7 +31,10 @@ const dependencies: ServerDependencies = {
   unlink: mocks.unlink,
   existsSync: mocks.existsSync,
   realpath: async (path) => path,
-  windowsOpenCode: () => installed,
+  access: async () => {
+    throw new Error("not found");
+  },
+  windowsOpenCode: async () => installed,
   ensureDiffOwlDir: mocks.ensureDiffOwlDir,
   getDiffOwlDir: mocks.getDiffOwlDir,
   kill: mocks.kill,
@@ -179,32 +182,42 @@ describe("getServerHealth", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("stops verification while executable path resolution is still pending", async () => {
-    const controller = new AbortController();
-    const reason = new Error("verification expired");
-    mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => null }).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ version: "2.5.1", pid: 12345 }),
-    });
-    mocks.execa.mockImplementation(async (command, args) => {
-      if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
-      if (command === "which" || command === "readlink") return { stdout: "/bin/opencode" };
-      if (args?.includes("-d")) return { stdout: "ftxt\nn/bin/opencode" };
-      return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
-    });
-    let resolved = false;
-    const realpath = async (path: string) => {
-      queueMicrotask(() => controller.abort(reason));
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      resolved = true;
-      return path;
-    };
+  it.each(["caller", "timeout"])(
+    "stops pending image lookups on %s cancellation",
+    async (source) => {
+      const controller = new AbortController();
+      const timeout = new AbortController();
+      const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+        ms === 5000 ? timeout.signal : originalTimeout(ms),
+      );
+      const reason = new Error("verification expired");
+      mocks.fetch
+        .mockResolvedValueOnce({ ok: true, json: async () => null })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ version: "2.5.1", pid: 12345 }),
+        });
+      mocks.execa.mockImplementation(async (command, args) => {
+        if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+        if (command === "which" || command === "readlink") return { stdout: "/bin/opencode" };
+        if (args?.includes("-d")) return { stdout: "ftxt\nn/bin/opencode" };
+        return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
+      });
+      let resolved = false;
+      const realpath = async (path: string) => {
+        queueMicrotask(() => (source === "caller" ? controller : timeout).abort(reason));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        resolved = true;
+        return path;
+      };
 
-    await expect(
-      getServerHealth(4096, { ...dependencies, realpath }, controller.signal),
-    ).rejects.toBe(reason);
-    expect(resolved).toBe(false);
-  });
+      const health = getServerHealth(4096, { ...dependencies, realpath }, controller.signal);
+      if (source === "caller") await expect(health).rejects.toBe(reason);
+      else await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
+      expect(resolved).toBe(false);
+    },
+  );
 
   it("requires verified listener evidence even when legacy health advertises v2", async () => {
     const legacy = { healthy: true, version: "2.5.1" };
@@ -279,11 +292,15 @@ describe("getServerHealth", () => {
     },
   );
 
-  it("excludes implicit and relative Windows checkout paths from command lookup", () => {
+  it("excludes implicit and relative Windows checkout paths from command lookup", async () => {
     const files = new Set(["opencode.exe", "repo\\opencode.exe", "C:\\bin\\opencode.cmd"]);
-    const exists = (path: string) => files.has(path);
-    expect(windowsOpenCode(';.;repo;"C:\\bin"', exists)).toBe("C:\\bin\\opencode.cmd");
-    expect(() => windowsOpenCode(".;repo", exists)).toThrow("opencode not found");
+    const access = async (path: string) => {
+      if (!files.has(path)) throw new Error("not found");
+    };
+    await expect(windowsOpenCode(';.;repo;"C:\\bin"', access)).resolves.toBe(
+      "C:\\bin\\opencode.cmd",
+    );
+    await expect(windowsOpenCode(".;repo", access)).rejects.toThrow("opencode not found");
     vi.stubEnv("SystemRoot", "C:\\Windows");
     try {
       expect(windowsSystemTool("powershell")).toBe(
@@ -633,7 +650,11 @@ describe("ensureServer", () => {
       vi.stubGlobal("fetch", mocks.fetch);
 
       await expect(ensureServer(4096, dependencies)).resolves.toEqual({ healthy: true, version });
-      expect(mocks.execa).toHaveBeenCalledWith(installed, ["--version"], { timeout: 5000 });
+      expect(mocks.execa).toHaveBeenCalledWith(
+        installed,
+        ["--version"],
+        expect.objectContaining({ timeout: 5000, cancelSignal: expect.any(AbortSignal) }),
+      );
       expect(mocks.execa).not.toHaveBeenCalledWith(
         installed,
         ["serve", "--port", "4096"],
@@ -1150,6 +1171,50 @@ describe("OpenCode executable lifecycle", () => {
     },
   );
 
+  it("ends a stalled Windows PATH search at the verification deadline", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const caller = new AbortController();
+    const timeout = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => (ms === 5000 ? timeout.signal : originalTimeout(ms)));
+    let finishAccess = () => {};
+    const access = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishAccess = resolve;
+          queueMicrotask(() => timeout.abort(new Error("lookup expired")));
+        }),
+    );
+    const realpath = vi.fn(async (path: string) => path);
+    mocks.fetch.mockImplementation(async (url) => ({
+      ok: true,
+      json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 12345 } : null),
+    }));
+    mocks.execa.mockResolvedValue({ stdout: "12345\r\nC:\\slow\\opencode.exe" });
+
+    const health = getServerHealth(
+      4096,
+      {
+        ...dependencies,
+        access,
+        realpath,
+        windowsOpenCode: (signal) => windowsOpenCode("C:\\slow;C:\\later", access, signal),
+      },
+      caller.signal,
+    );
+    await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
+    expect(caller.signal.aborted).toBe(false);
+    expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 5000)).toHaveLength(1);
+    expect(access).toHaveBeenCalledExactlyOnceWith("C:\\slow\\opencode.exe");
+    finishAccess();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       "global",
@@ -1176,8 +1241,10 @@ describe("OpenCode executable lifecycle", () => {
       const child = fakeServeChild(12345);
       const windowsDependencies = {
         ...dependencies,
-        windowsOpenCode: () => shim,
-        existsSync: (path: string) => path === executable,
+        windowsOpenCode: async () => shim,
+        access: async (path: string) => {
+          if (path !== executable) throw new Error("not found");
+        },
       };
       mocks.fetch.mockImplementation(async (url) => {
         if (!started) throw new Error("not listening");
@@ -1247,7 +1314,7 @@ describe("OpenCode executable lifecycle", () => {
       return Promise.resolve({ stdout: "" });
     });
     const result = expect(
-      ensureServer(4096, { ...dependencies, windowsOpenCode: () => shim }),
+      ensureServer(4096, { ...dependencies, windowsOpenCode: async () => shim }),
     ).resolves.toEqual({ healthy: true, version: "1.17.7" });
     await vi.runAllTimersAsync();
     await result;
@@ -1266,7 +1333,7 @@ describe("OpenCode executable lifecycle", () => {
       stdout: command === shim && args?.[0] === "--version" ? "2.5.1" : "",
     }));
     await expect(
-      ensureServer(4096, { ...dependencies, windowsOpenCode: () => shim }),
+      ensureServer(4096, { ...dependencies, windowsOpenCode: async () => shim }),
     ).rejects.toThrow("Could not locate the OpenCode 2 executable");
     expect(mocks.execa.mock.calls.some(([, args]) => args?.[0] === "serve")).toBe(false);
     expect(mocks.writeFile).not.toHaveBeenCalled();

@@ -1,19 +1,28 @@
-import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { win32 } from "node:path";
 
 // Windows command lookup implicitly searches the checkout first. Only consider
 // explicit, fully qualified PATH entries for both launch and listener checks.
-export function windowsOpenCode(
+export async function windowsOpenCode(
   path = process.env["PATH"] ?? "",
-  exists: (file: string) => boolean = existsSync,
-): string {
+  canAccess: (file: string) => Promise<void> = access,
+  signal?: AbortSignal,
+): Promise<string> {
   for (const entry of path.split(";")) {
+    signal?.throwIfAborted();
     const directory = entry.replace(/^"(.*)"$/, "$1");
     const { root } = win32.parse(directory);
     if (!win32.isAbsolute(directory) || root.length < 3) continue;
     for (const file of ["opencode.exe", "opencode.cmd", "opencode.bat"]) {
       const command = win32.join(directory, file);
-      if (exists(command)) return command;
+      try {
+        await canAccess(command);
+      } catch {
+        signal?.throwIfAborted();
+        continue;
+      }
+      signal?.throwIfAborted();
+      return command;
     }
   }
   throw new Error("opencode not found on PATH.");
@@ -21,10 +30,12 @@ export function windowsOpenCode(
 
 // npm's Windows shims launch a command interpreter. For OpenCode 2, launch the
 // native binary so the managed PID is also the listener PID.
-export function windowsOpenCodeExecutable(
+export async function windowsOpenCodeExecutable(
   command: string,
-  exists: (file: string) => boolean = existsSync,
-): string {
+  canAccess: (file: string) => Promise<void> = access,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
   if (win32.basename(command).toLowerCase() === "opencode.exe") return command;
 
   const directory = win32.dirname(command);
@@ -33,9 +44,14 @@ export function windowsOpenCodeExecutable(
     ? win32.dirname(directory)
     : win32.join(directory, "node_modules");
   const executable = win32.join(modules, "@opencode", "cli", "bin", "opencode.exe");
-  if (exists(executable)) return executable;
-
-  throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
+  try {
+    await canAccess(executable);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error("Could not locate the OpenCode 2 executable. Reinstall @opencode/cli.");
+  }
+  signal?.throwIfAborted();
+  return executable;
 }
 
 export function windowsSystemTool(command: string): string {
