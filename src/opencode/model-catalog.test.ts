@@ -67,6 +67,23 @@ describe("OpenCode model selection", () => {
     ).toBe("anthropic/claude-sonnet-4-10");
   });
 
+  it("ranks only matching releases and falls back to versions for incomplete dates", () => {
+    const newer = { provider: "openai", id: "gpt-6.10-luna", released: 1 };
+    const older = { provider: "openai", id: "gpt-6.9-luna", released: 2 };
+    const unrelated = { provider: "openai", id: "gpt-7-sol" };
+    for (const entries of [
+      [newer, older],
+      [older, newer],
+    ]) {
+      expect(resolveOpenCodeModel("openai/luna", [unrelated, ...entries])).toBe(
+        "openai/gpt-6.9-luna",
+      );
+      expect(
+        resolveOpenCodeModel("openai/luna", [...entries, { provider: "openai", id: "gpt-5-luna" }]),
+      ).toBe("openai/gpt-6.10-luna");
+    }
+  });
+
   it("uses numeric versions when a release date is zero", () => {
     expect(
       resolveOpenCodeModel("openai/luna", [

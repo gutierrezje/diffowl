@@ -1,7 +1,7 @@
 import { startAppServerPeer, type AppServerPeer } from "./app-server-peer.js";
 import { buildCodexEnvironment } from "./environment.js";
 import { codexProtocolError } from "./errors.js";
-import { gptModelLineVersion, isModelLine, selectLatestStable } from "../review/model-lines.js";
+import { gptModelLineVersion, isModelLine, selectModelLine } from "../review/model-lines.js";
 import { getCodexExecutable } from "./runtime.js";
 import { isBoolean, isRecord, isText, type CodexJsonObject, type CodexJsonValue } from "./types.js";
 import packageJson from "../../package.json" with { type: "json" };
@@ -48,31 +48,20 @@ export async function resolveCodexModelAlias(
   alias: string,
   requestModelList: RequestModelList,
 ): Promise<CodexAliasResolution> {
-  let native: CodexJsonObject | undefined;
-  let nativeAmbiguous = false;
-  const candidates: Array<{ id: string; version: bigint[]; entry: CodexJsonObject }> = [];
+  const catalog: Array<{ id: string; alias: string | undefined; entry: CodexJsonObject }> = [];
   for await (const page of codexModelPages(false, requestModelList)) {
     for (const entry of page) {
       if (!isRecord(entry) || !isText(entry["model"]) || !isBoolean(entry["hidden"])) {
         throw codexProtocolError("model/list model or visibility");
       }
       if (entry["hidden"]) continue;
-      const model = entry["model"];
-      if (model === alias || entry["id"] === alias) {
-        if (native !== undefined && native["model"] !== model) nativeAmbiguous = true;
-        native = entry;
-        continue;
-      }
-      const version = gptModelLineVersion(model, alias);
-      if (version === null) continue;
-      candidates.push({ id: model, version, entry });
+      const id = entry["id"];
+      catalog.push({ id: entry["model"], alias: isText(id) ? id : undefined, entry });
     }
   }
-  if (nativeAmbiguous) return { kind: "ambiguous" };
-  if (native !== undefined) return { kind: "resolved", model: alias, entry: native };
-  const latest = selectLatestStable(candidates);
-  if (latest.kind !== "selected") return latest;
-  return { kind: "resolved", model: latest.candidate.id, entry: latest.candidate.entry };
+  const selected = selectModelLine(alias, catalog, gptModelLineVersion);
+  if (selected.kind !== "selected") return selected;
+  return { kind: "resolved", model: selected.model, entry: selected.candidate.entry };
 }
 
 async function* codexModelPages(

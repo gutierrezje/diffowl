@@ -511,14 +511,22 @@ export async function runReview(
 
   const sendPrompt = async (body: OpenCodePromptBody, phase: string) => {
     try {
-      await withOpenCodeDiagnostics(phase, { port, sessionId }, () =>
-        client.session.promptAsync({
+      await withOpenCodeDiagnostics(phase, { port, sessionId }, async () => {
+        const result = await client.session.promptAsync({
           path: { id: sessionId },
           ...directoryOptions,
           body,
           signal: eventSignal,
-        }),
-      );
+          parseAs: "text",
+        });
+        // The v1 SDK returns HTTP errors as values. Do not expose the response body,
+        // which can contain provider details or credentials.
+        if (!result.response.ok) {
+          throw new Error(
+            `Prompt rejected (HTTP ${result.response.status}). Check the OpenCode server and provider configuration.`,
+          );
+        }
+      });
     } catch (error) {
       // The request may have reached OpenCode before the deadline interrupted its response.
       if (!deadlineSignal?.aborted || userSignal?.aborted) throw error;

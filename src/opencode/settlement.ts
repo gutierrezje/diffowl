@@ -59,7 +59,6 @@ export function createReviewSettlementCoordinator(options: {
   let lastCheckedLength = 0;
   let reconciliationRunning = false;
   let timeoutRequested = false;
-  let lastReconciliationError: Error | undefined;
 
   // Match OpenCode's session cursor (creation time, then message ID). Older
   // payloads can lack timestamps, so keep identities already superseded too.
@@ -144,46 +143,47 @@ export function createReviewSettlementCoordinator(options: {
     return false;
   };
 
-  const reconcile = async (isTimeout: boolean) => {
+  const readSnapshot = async () => {
+    const messageAtRequest = currentMessageId;
+    return { messageAtRequest, result: await options.reconcile() };
+  };
+
+  const reconcile = async () => {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
     try {
-      const messageAtRequest = currentMessageId;
-      let result = await options.reconcile();
+      const startedBeforeDeadline = !timeoutRequested;
+      const poll = await readSnapshot();
+      // A poll started before the deadline can miss a later saved review.
+      const latest =
+        startedBeforeDeadline && timeoutRequested && !settled ? await readSnapshot() : poll;
+      if (settled) return;
+      // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
+      const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
+      const snapshot = cause ? poll : latest;
+      let result = snapshot.result;
       // A persisted snapshot may predate a newer message received over the stream.
       if (result.kind === "text" || result.kind === "review-error") {
         const order = messageOrder(result);
-        if (order === "stale" || (order === "unknown" && currentMessageId !== messageAtRequest)) {
+        if (
+          order === "stale" ||
+          (order === "unknown" && currentMessageId !== snapshot.messageAtRequest)
+        ) {
           result = { kind: "empty" };
         }
       }
-      switch (result.kind) {
-        case "review-error":
-          settle({ kind: "reject", error: result.error });
-          return;
-        case "transport-error":
-          lastReconciliationError = result.error;
-          break;
-        case "text":
-          lastReconciliationError = undefined;
-          if (acceptText(result.text, { ...result, reconciled: true })) return;
-          break;
-        case "empty":
-          lastReconciliationError = undefined;
-          break;
+      if (result.kind === "review-error") {
+        settle({ kind: "reject", error: result.error });
+        return;
       }
-      if (isTimeout || timeoutRequested) {
-        const suffix = lastReconciliationError
-          ? ` Last session reconciliation error: ${lastReconciliationError.message}`
-          : "";
-        settle({
-          kind: "reject",
-          error: new ReviewTimeoutError(
-            `Review timed out.${suffix}`,
-            lastReconciliationError ? { cause: lastReconciliationError } : undefined,
-          ),
-        });
-      }
+      if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
+        return;
+      if (!timeoutRequested) return;
+      const suffix = cause ? ` Last session reconciliation error: ${cause.message}` : "";
+      settle({
+        kind: "reject",
+        error: new ReviewTimeoutError(`Review timed out.${suffix}`, cause ? { cause } : undefined),
+      });
     } finally {
       reconciliationRunning = false;
     }
@@ -192,11 +192,11 @@ export function createReviewSettlementCoordinator(options: {
   const requestTimeout = () => {
     if (settled) return;
     timeoutRequested = true;
-    void reconcile(true);
+    void reconcile();
   };
   const safetyTimeout = setTimeout(requestTimeout, options.timeoutMs);
   const reconciliationInterval = setInterval(
-    () => void reconcile(false),
+    () => void reconcile(),
     options.reconciliationIntervalMs ?? 1000,
   );
 
