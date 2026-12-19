@@ -60,7 +60,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentCreatedAt: number | undefined;
   let sessionIdle = false;
   let completion: "streaming" | "streamed" | "stored" | undefined;
-  let idleAfterFinish = false;
+  let idleAfterFinish: symbol | undefined;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   const intermediateIds = new Set<string>();
@@ -131,7 +131,7 @@ export function createReviewSettlementCoordinator(options: {
       currentMessageId = incomingId;
       currentModel = undefined;
       completion = "streaming";
-      idleAfterFinish = false;
+      idleAfterFinish = undefined;
       fullResponse = "";
       lastCheckedLength = 0;
       return false;
@@ -143,7 +143,7 @@ export function createReviewSettlementCoordinator(options: {
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage) {
       completion = undefined;
-      idleAfterFinish = false;
+      idleAfterFinish = undefined;
     } else if (completion === "stored" && !finalSnapshot) return false;
     if (finalSnapshot) completion = "stored";
     else if (source?.completed) completion = "streamed";
@@ -192,12 +192,13 @@ export function createReviewSettlementCoordinator(options: {
 
   const readSnapshot = async () => {
     const messageAtRequest = currentMessageId;
-    return { messageAtRequest, result: await options.reconcile() };
+    return { messageAtRequest, idleAtRequest: idleAfterFinish, result: await options.reconcile() };
   };
 
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
+    let refresh = false;
     try {
       const startedBeforeDeadline = !timeoutRequested;
       const poll = await readSnapshot();
@@ -226,17 +227,12 @@ export function createReviewSettlementCoordinator(options: {
       }
       if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
         return;
-      // The first prompt cannot receive an idle event from an earlier
-      // attempt. If history is unavailable, its terminal SSE reply can
-      // still be passed to schema validation while there is retry budget.
-      if (
-        idleAfterFinish &&
-        completion === "streamed" &&
-        fullResponse &&
-        snapshot.messageAtRequest === currentMessageId &&
-        (result.kind === "transport-error" || result.kind === "empty")
-      ) {
-        resolveCurrent();
+      // A poll already in flight at idle can miss a suffix saved just
+      // before idle. Give history one read after that boundary before
+      // using the finished stream reply, even if history is still partial.
+      if (idleAfterFinish && completion === "streamed" && fullResponse) {
+        if (latest.idleAtRequest === idleAfterFinish) resolveCurrent();
+        else refresh = true;
         return;
       }
       if (!timeoutRequested) return;
@@ -247,7 +243,13 @@ export function createReviewSettlementCoordinator(options: {
       });
     } finally {
       reconciliationRunning = false;
+      if (refresh) void reconcile();
     }
+  };
+
+  const reconcileFinishedStream = () => {
+    idleAfterFinish ??= Symbol();
+    void reconcile();
   };
 
   const requestTimeout = () => {
@@ -283,8 +285,11 @@ export function createReviewSettlementCoordinator(options: {
     setSessionIdle: (idle, initialPrompt) => {
       if (settled) return;
       sessionIdle = idle;
-      idleAfterFinish = idle && !!initialPrompt && completion === "streamed" && !!fullResponse;
-      if (!finishStoredReply() && idleAfterFinish) void reconcile();
+      if (!idle) idleAfterFinish = undefined;
+      // A retry can still receive an idle event from an earlier prompt.
+      if (finishStoredReply()) return;
+      if (idle && initialPrompt && completion === "streamed" && fullResponse)
+        reconcileFinishedStream();
     },
     finish: () => {
       if (settled) return;
@@ -292,8 +297,8 @@ export function createReviewSettlementCoordinator(options: {
       // response without waiting for an idle event that can no longer arrive.
       sessionIdle = true;
       if (completion === "streaming" || completion === "streamed") {
-        idleAfterFinish = completion === "streamed" && !!fullResponse;
-        void reconcile();
+        if (completion === "streamed" && fullResponse) reconcileFinishedStream();
+        else void reconcile();
         return;
       }
       if (fullResponse.length > 0) {

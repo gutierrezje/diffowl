@@ -302,6 +302,40 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(text);
   });
 
+  it("uses a streamed finish when history still has a partial reply after closure", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: "missing" }),
+    });
+    coordinator.acceptText("missing marker", { messageId: "A", completed: true });
+    coordinator.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.isSettled()).toBe(true);
+    await expect(outcome.promise).resolves.toBe("missing marker");
+  });
+
+  it.each(["idle", "close"])("refreshes a poll started before terminal %s", async (event) => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const poll = deferred<ReconciliationResult>();
+    const text = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+    const reconcile = vi
+      .fn<() => Promise<ReconciliationResult>>()
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValue({ kind: "text", messageId: "A", completed: true, text });
+    const coordinator = createCoordinator(outcome, { reconcile });
+    coordinator.acceptText("FINAL", { messageId: "A", completed: false });
+    await vi.advanceTimersByTimeAsync(1000);
+    coordinator.acceptText("FINAL", { messageId: "A", completed: true });
+    if (event === "idle") coordinator.setSessionIdle(true, true);
+    else coordinator.finish();
+    poll.resolve({ kind: "empty" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    await expect(outcome.promise).resolves.toBe(text);
+  });
+
   it("passes an unmarked completed reply to validation after the event stream closes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
