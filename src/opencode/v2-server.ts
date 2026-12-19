@@ -85,6 +85,11 @@ async function verifyAuthDirectory(create: boolean): Promise<boolean> {
   return true;
 }
 
+export async function ensureOpenCodeDirectory() {
+  await verifyAuthDirectory(true);
+  return authDirectory();
+}
+
 function authPath(port: number): string {
   return join(authDirectory(), `${port}.password`);
 }
@@ -117,10 +122,10 @@ export async function createV2ServerEnvironment(port: number): Promise<NodeJS.Pr
   const content = v2ConfigContent();
   let password = await serverPassword(port);
   if (!password) {
-    await verifyAuthDirectory(true);
+    const directory = await ensureOpenCodeDirectory();
     // Publish a fully written password atomically. Concurrent launches must use the
     // same password regardless of which process wins the race to bind the port.
-    const temporary = join(authDirectory(), randomUUID());
+    const temporary = join(directory, randomUUID());
     await writeFile(temporary, randomBytes(32).toString("base64url"), { mode: 0o600, flag: "wx" });
     try {
       await link(temporary, authPath(port));

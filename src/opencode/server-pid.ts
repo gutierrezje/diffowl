@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openSqliteDatabase } from "../state/sqlite.js";
+import type { ServerDependencies } from "./server.js";
 
 export function readServerPid(directory: string): string | null {
   try {
@@ -12,9 +13,14 @@ export function readServerPid(directory: string): string | null {
   }
 }
 
-export async function removeServerPid(directory: string, recorded: string) {
+export async function removeServerPid(
+  port: number,
+  dependencies: ServerDependencies,
+  recorded: string,
+) {
   // An external listener can be stopped in a checkout without .diffowl.
-  if (existsSync(directory)) await withPidLock(directory, (record) => record.remove(recorded));
+  if (existsSync(dependencies.getDiffOwlDir()))
+    await withPidLock(port, dependencies, (record) => record.remove(recorded));
 }
 
 export type PidRecord = {
@@ -22,16 +28,19 @@ export type PidRecord = {
   remove(expected: string): void;
 };
 
-// SQLite holds an OS lock for the lifetime of the connection, even across
-// awaits. This empty file is independent of state.db and needs no stale-lock
-// recovery when the CLI is interrupted.
+// Checkouts share a listener by account and port. SQLite holds its OS lock
+// across awaits and releases it on process exit. This file is independent of
+// state.db. Only the checkout that launches the server writes a PID record.
 export async function withPidLock<T>(
-  directory: string,
+  port: number,
+  dependencies: ServerDependencies,
   update: (record: PidRecord) => T | Promise<T>,
   signal?: AbortSignal,
 ) {
+  const directory = dependencies.getDiffOwlDir();
   const file = join(directory, "server.pid");
-  const lock = await openSqliteDatabase(join(directory, "server.lock"));
+  const shared = await dependencies.ensureOpenCodeDirectory();
+  const lock = await openSqliteDatabase(join(shared, `${port}.lock`));
   try {
     const deadline = Date.now() + 90_000;
     for (;;) {
@@ -44,7 +53,7 @@ export async function withPidLock<T>(
         if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
         if (Date.now() >= deadline)
           throw new Error(
-            `Another OpenCode command is still updating ${file}. Retry when it finishes.`,
+            `Another OpenCode command is still using port ${port}. Retry when it finishes.`,
           );
         await new Promise((resolve) => setTimeout(resolve, 100));
       }

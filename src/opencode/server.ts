@@ -17,7 +17,7 @@ import {
 } from "./inspection.js";
 import { type PidRecord, readServerPid, removeServerPid, withPidLock } from "./server-pid.js";
 import type { VerifiedTransport } from "./connection.js";
-import { createV2ServerEnvironment, v2Headers } from "./v2-server.js";
+import { createV2ServerEnvironment, ensureOpenCodeDirectory, v2Headers } from "./v2-server.js";
 
 const STARTUP_WAIT_MS = 3000;
 const MAX_RETRIES = 10;
@@ -41,6 +41,7 @@ export interface ServerDependencies {
   access: (path: string) => Promise<void>;
   realpath: (path: string) => Promise<string>;
   ensureDiffOwlDir: () => Promise<string>;
+  ensureOpenCodeDirectory: () => Promise<string>;
   getDiffOwlDir: () => string;
   kill: (pid: number, signal: NodeJS.Signals | 0) => boolean;
 }
@@ -74,6 +75,7 @@ export const defaultServerDependencies: ServerDependencies = {
   access,
   realpath,
   ensureDiffOwlDir: () => ensureDiffOwlDir(),
+  ensureOpenCodeDirectory,
   getDiffOwlDir: () => getDiffOwlDir(),
   kill: (pid, signal) => process.kill(pid, signal),
 };
@@ -280,9 +282,9 @@ export async function ensureServer(
   signal?: AbortSignal,
 ): Promise<RunningServer & { stopStarted?: () => Promise<void> }> {
   signal?.throwIfAborted();
-  const dir = await dependencies.ensureDiffOwlDir();
   return withPidLock(
-    dir,
+    port,
+    dependencies,
     (record) => ensureLockedServer(port, dependencies, record, signal),
     signal,
   );
@@ -318,6 +320,7 @@ async function ensureLockedServer(
     );
   }
 
+  await dependencies.ensureDiffOwlDir();
   const { command, major } = await resolveServerCommand(dependencies, signal);
   signal?.throwIfAborted();
   const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
@@ -345,7 +348,7 @@ async function ensureLockedServer(
         ...running,
         stopStarted: async () => {
           await stopChild(child);
-          if (child.pid) await removeServerPid(dependencies.getDiffOwlDir(), String(child.pid));
+          if (child.pid) await removeServerPid(port, dependencies, String(child.pid));
         },
       };
     }
@@ -404,7 +407,7 @@ export async function stopServer(
     ) {
       stopped = recorded;
     } else {
-      await removeServerPid(dependencies.getDiffOwlDir(), recorded);
+      await removeServerPid(port, dependencies, recorded);
     }
   }
   if (stopped === undefined) {
@@ -418,7 +421,7 @@ export async function stopServer(
   signal?.throwIfAborted();
   if (stopped === undefined) return false;
   await waitUntilPortFree(port, dependencies, signal);
-  await removeServerPid(dependencies.getDiffOwlDir(), stopped);
+  await removeServerPid(port, dependencies, stopped);
   return true;
 }
 

@@ -39,7 +39,7 @@ export function useServerFixture() {
     read: () => readServerPid(directory),
     write: (pid: string) => writeFileSync(join(directory, "server.pid"), pid),
     async lock() {
-      holder = await openSqliteDatabase(join(directory, "server.lock"));
+      holder = await openSqliteDatabase(join(directory, "4096.lock"));
       holder.exec("BEGIN IMMEDIATE");
     },
     unlock() {
@@ -48,6 +48,7 @@ export function useServerFixture() {
   };
   const dependencies: ServerDependencies = {
     ensureDiffOwlDir: async () => directory,
+    ensureOpenCodeDirectory: async () => directory,
     getDiffOwlDir: () => directory,
     ...mocks,
     realpath: async (path) => path,

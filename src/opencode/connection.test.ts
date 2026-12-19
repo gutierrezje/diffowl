@@ -36,6 +36,7 @@ it.each(["missing tool", "same process", "replacement", "unrelated image"])(
       const result = ensureServer(port, {
         ...defaultServerDependencies,
         ensureDiffOwlDir: async () => dir,
+        ensureOpenCodeDirectory: async () => dir,
         getDiffOwlDir: () => dir,
         windowsOpenCode: async () => "C:\\bin\\opencode.exe",
         realpath: async (path) => path,

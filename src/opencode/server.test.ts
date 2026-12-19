@@ -592,7 +592,7 @@ describe("stopServer", () => {
     await pidFile.lock();
     stubLifecycleCommands("1.19.6");
     const result = expect(stopServer(4096, dependencies)).rejects.toThrow(
-      /Another OpenCode command.*server.pid/,
+      /Another OpenCode command.*4096/,
     );
     await vi.runAllTimersAsync();
     await result;
