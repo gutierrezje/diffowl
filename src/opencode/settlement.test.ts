@@ -191,6 +191,50 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["stream", "poll"])(
+    "reports an undisplaced untimed tool failure from the %s",
+    async (channel) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const error = new Error("current tool failure");
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({ kind: "review-error", messageId: "step", error }),
+      });
+      coordinator.acceptText("partial", { messageId: "answer" });
+      coordinator.acceptAssistantMessage({
+        messageId: "step",
+        intermediate: true,
+        text: undefined,
+        error: undefined,
+      });
+      const rejection = expect(outcome.promise).rejects.toBe(error);
+      if (channel === "stream")
+        coordinator.acceptAssistantMessage({ messageId: "step", text: undefined, error });
+      else await vi.advanceTimersByTimeAsync(1000);
+      expect(coordinator.isSettled()).toBe(true);
+      await rejection;
+    },
+  );
+
+  it("orders a displaced message when its first tool metadata includes a timestamp", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome);
+    const final = 'FINAL_REVIEW_JSON\n{"summary":"FINAL","findings":[]}';
+    coordinator.acceptText("step prefix", { messageId: "step" });
+    coordinator.acceptText("older prefix", { messageId: "answer", createdAt: 1 });
+    coordinator.acceptAssistantMessage({
+      messageId: "step",
+      createdAt: 3,
+      intermediate: true,
+      text: undefined,
+      error: undefined,
+    });
+    expect(coordinator.acceptText(final, { messageId: "answer", createdAt: 1 })).toBe(false);
+    expect(coordinator.acceptText(final, { messageId: "last", createdAt: 4 })).toBe(true);
+    await expect(outcome.promise).resolves.toBe(final);
+  });
+
   it.each([true, false])(
     "keeps completed stored text until idle unless superseded=%s",
     async (superseded) => {

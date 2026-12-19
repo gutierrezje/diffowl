@@ -71,13 +71,19 @@ export function createReviewSettlementCoordinator(options: {
   // payloads can lack timestamps, so keep identities already superseded too.
   const messageOrder = (source?: ReviewTextSource) => {
     if (!source?.messageId) return currentCreatedAt === undefined ? "unknown" : "stale";
-    if (superseded.has(source.messageId)) return "stale";
     if (source.messageId === currentMessageId) return "current";
     if (currentMessageId === undefined) return "newer";
-    // A known step cannot displace a different untimed reply, including
-    // with an error. Timed replies still use the normal cursor comparison.
-    if (currentCreatedAt === undefined)
-      return intermediateIds.has(source.messageId) ? "stale" : "unknown";
+    // Tool identity alone says nothing about order. Only a previously
+    // displaced ID is stale by default. For a step with late timestamps,
+    // use the two comparable cursors instead of arrival order.
+    if (
+      superseded.has(source.messageId) &&
+      (!intermediateIds.has(source.messageId) ||
+        currentCreatedAt === undefined ||
+        source.createdAt === undefined)
+    )
+      return "stale";
+    if (currentCreatedAt === undefined) return "unknown";
     // Once there is timestamped evidence, an unorderable ID cannot displace it.
     if (source.createdAt === undefined) return "stale";
     if (source.createdAt === currentCreatedAt)
@@ -119,14 +125,13 @@ export function createReviewSettlementCoordinator(options: {
   const acceptText = (text: string, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
     if (settled) return false;
+    if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
     const order = messageOrder(source);
-    if (incomingId && (source?.intermediate || intermediateIds.has(incomingId))) {
+    if (incomingId && intermediateIds.has(incomingId)) {
       // Step identity is definitive even if its order is unknown. Only a
       // current or provably newer step can invalidate the buffered reply.
-      intermediateIds.add(incomingId);
       if (order !== "newer" && order !== "current") return false;
-      if (order === "newer" && currentMessageId && !intermediateIds.has(currentMessageId))
-        superseded.add(currentMessageId);
+      if (order === "newer" && currentMessageId) superseded.add(currentMessageId);
       if (order === "newer" || source?.createdAt !== undefined)
         currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
@@ -145,8 +150,7 @@ export function createReviewSettlementCoordinator(options: {
     else if (storedFinal && !finalSnapshot) return false;
     if (finalSnapshot) storedFinal = true;
     if (isNewMessage) {
-      if (currentMessageId !== undefined && !intermediateIds.has(currentMessageId))
-        superseded.add(currentMessageId);
+      if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
       currentCreatedAt = source?.createdAt;
       currentModel = source?.model;
