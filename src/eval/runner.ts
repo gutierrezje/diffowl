@@ -439,10 +439,19 @@ export function resolveEvalRunnerConfig(
   options: EvalRunnerOptions,
   dependencies: EvalRunnerDependencies = {},
 ) {
+  const backend = options.backend ?? "opencode";
+  // The default model is an OpenCode ID, so no other backend can fall back to it.
+  const requestedModel =
+    resolveEvalModel(options.model) ?? (backend === "opencode" ? DEFAULT_EVAL_MODEL : undefined);
+  if (requestedModel === undefined) {
+    throw new Error(
+      `Eval backend ${backend} needs a model. Pass --model or set DIFFOWL_EVAL_MODEL.`,
+    );
+  }
   const assignment = createSingleReviewAssignment(
     {
-      backend: "opencode",
-      requestedModel: resolveEvalModel(options.model) ?? DEFAULT_EVAL_MODEL,
+      backend,
+      requestedModel,
       source: {
         backend: "command",
         model: options.model?.trim()

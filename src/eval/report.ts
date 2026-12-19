@@ -228,6 +228,7 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push("");
   lines.push(`- Corpus version: \`${manifest.corpus_version}\``);
   lines.push(`- Mode: ${manifest.mode}`);
+  lines.push(`- Backend: ${manifest.backend}`);
   lines.push(`- Model: ${manifest.model}`);
   lines.push(`- Trials: ${manifest.trials}`);
   lines.push(`- Started: ${manifest.started_at}`);
