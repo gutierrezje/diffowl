@@ -288,8 +288,7 @@ export function createReviewSettlementCoordinator(options: {
       if (!idle) idleAfterFinish = undefined;
       // A retry can still receive an idle event from an earlier prompt.
       if (finishStoredReply()) return;
-      if (idle && initialPrompt && completion === "streamed" && fullResponse)
-        reconcileFinishedStream();
+      if (idle && initialPrompt && completion === "streamed") reconcileFinishedStream();
     },
     finish: () => {
       if (settled) return;
@@ -297,7 +296,7 @@ export function createReviewSettlementCoordinator(options: {
       // response without waiting for an idle event that can no longer arrive.
       sessionIdle = true;
       if (completion === "streaming" || completion === "streamed") {
-        if (completion === "streamed" && fullResponse) reconcileFinishedStream();
+        if (completion === "streamed") reconcileFinishedStream();
         else void reconcile();
         return;
       }

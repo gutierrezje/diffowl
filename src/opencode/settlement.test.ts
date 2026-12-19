@@ -302,18 +302,34 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(text);
   });
 
-  it("uses a streamed finish when history still has a partial reply after closure", async () => {
-    vi.useFakeTimers();
-    const outcome = deferred<string>();
-    const coordinator = createCoordinator(outcome, {
-      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: "missing" }),
-    });
-    coordinator.acceptText("missing marker", { messageId: "A", completed: true });
-    coordinator.finish();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(coordinator.isSettled()).toBe(true);
-    await expect(outcome.promise).resolves.toBe("missing marker");
-  });
+  it.each(["idle", "close"])(
+    "reconciles unfinished history after %s even when the first text arrives late",
+    async (event) => {
+      vi.useFakeTimers();
+      for (const initial of ["missing marker", undefined]) {
+        const outcome = deferred<string>();
+        const coordinator = createCoordinator(outcome, {
+          reconcile: async () => ({
+            kind: "text",
+            messageId: "A",
+            completed: false,
+            text: "missing",
+          }),
+        });
+        coordinator.acceptAssistantMessage({
+          messageId: "A",
+          completed: true,
+          text: initial,
+          error: undefined,
+        });
+        if (event === "idle") coordinator.setSessionIdle(true, true);
+        else coordinator.finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(coordinator.isSettled()).toBe(true);
+        await expect(outcome.promise).resolves.toBe(initial ?? "missing");
+      }
+    },
+  );
 
   it.each(["idle", "close"])("refreshes a poll started before terminal %s", async (event) => {
     vi.useFakeTimers();
