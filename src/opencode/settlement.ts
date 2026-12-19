@@ -9,7 +9,7 @@ export interface ReviewSettlementCoordinator {
     },
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
-  finish(): void;
+  finish(options?: { requireCompleted: boolean }): void;
   isSettled(): boolean;
   hasResponse(): boolean;
   reject(error: Error): void;
@@ -27,6 +27,7 @@ export type ReviewTextSource = {
   messageId?: string;
   model?: string;
   createdAt?: number;
+  completed?: boolean;
   reconciled?: boolean;
 };
 
@@ -54,6 +55,7 @@ export function createReviewSettlementCoordinator(options: {
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
+  let currentCompleted = false;
   // Polls and late stream events can repeat an earlier message throughout this attempt.
   const superseded = new Set<string>();
   let lastCheckedLength = 0;
@@ -109,6 +111,7 @@ export function createReviewSettlementCoordinator(options: {
       if (currentMessageId !== undefined) superseded.add(currentMessageId);
       currentMessageId = incomingId;
       currentCreatedAt = source?.createdAt;
+      currentCompleted = source?.completed ?? false;
       currentModel = source?.model;
       fullResponse = text;
       lastCheckedLength = 0;
@@ -127,6 +130,8 @@ export function createReviewSettlementCoordinator(options: {
     }
     if (incomingId !== undefined && source?.createdAt !== undefined)
       currentCreatedAt = source.createdAt;
+    if (incomingId !== undefined && source?.completed !== undefined)
+      currentCompleted = source.completed;
     if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
       currentModel = source.model;
 
@@ -213,8 +218,9 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text ?? "", source);
     },
     acceptText,
-    finish: () => {
+    finish: (options) => {
       if (settled) return;
+      if (options?.requireCompleted && !currentCompleted) return;
       if (fullResponse.length > 0) {
         resolveCurrent();
         return;

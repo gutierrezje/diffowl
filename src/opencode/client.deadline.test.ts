@@ -37,12 +37,12 @@ describe("OpenCode review deadline", () => {
         json(response, true);
         setImmediate(() => deadline.abort());
       },
-      onMessages: (response) => {
+      onMessages: (response, promptId) => {
         messageReads += 1;
         if (cancel) user.abort();
         json(response, [
           {
-            info: { role: "assistant", id: "message" },
+            info: { role: "assistant", id: "message", parentID: promptId },
             parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
           },
         ]);
@@ -90,22 +90,22 @@ describe("OpenCode review deadline", () => {
       let aborts = 0;
       let messageReads = 0;
       const fixture = await startServer({
-        onPrompt: (response, sendEvent) => {
+        onPrompt: (response, sendEvent, promptId) => {
           prompts += 1;
           if (retry && prompts === 1) {
             response.writeHead(204).end();
-            setImmediate(() => sendInvalidReview(sendEvent));
+            setImmediate(() => sendInvalidReview(sendEvent, promptId));
             return;
           }
           // Leave the request pending until the caller interrupts it.
           setImmediate(() => (cancel ? user : deadline).abort());
         },
         onAbort: () => (aborts += 1),
-        onMessages: (response) => {
+        onMessages: (response, promptId) => {
           messageReads += 1;
           json(response, [
             {
-              info: { role: "assistant", id: "final-message" },
+              info: { role: "assistant", id: "final-message", parentID: promptId },
               parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
             },
           ]);
@@ -151,11 +151,11 @@ describe("OpenCode prompt rejection", () => {
       let aborts = 0;
       let messageReads = 0;
       const fixture = await startServer({
-        onPrompt: (response, sendEvent) => {
+        onPrompt: (response, sendEvent, promptId) => {
           prompts += 1;
           if (retry && prompts === 1) {
             response.writeHead(204).end();
-            setImmediate(() => sendInvalidReview(sendEvent));
+            setImmediate(() => sendInvalidReview(sendEvent, promptId));
             return;
           }
           response.writeHead(status, {
@@ -204,10 +204,12 @@ describe("OpenCode prompt rejection", () => {
   );
 });
 
-function sendInvalidReview(sendEvent: SendEvent): void {
+function sendInvalidReview(sendEvent: SendEvent, promptId: string): void {
   sendEvent({
     type: "message.updated",
-    properties: { info: { role: "assistant", sessionID: "session", id: "first-message" } },
+    properties: {
+      info: { role: "assistant", sessionID: "session", id: "first-message", parentID: promptId },
+    },
   });
   sendEvent({
     type: "message.part.updated",
@@ -224,11 +226,12 @@ function sendInvalidReview(sendEvent: SendEvent): void {
 }
 
 async function startServer(options: {
-  onPrompt: (response: ServerResponse, sendEvent: SendEvent) => void;
+  onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
   onAbort?: () => void;
-  onMessages: (response: ServerResponse) => void;
+  onMessages: (response: ServerResponse, promptId: string) => void;
 }) {
   let eventStream: ServerResponse | undefined;
+  let promptId = "";
   let resolveEventClosed!: () => void;
   const eventClosed = new Promise<void>((resolve) => (resolveEventClosed = resolve));
   const sendEvent: SendEvent = (payload) =>
@@ -245,12 +248,18 @@ async function startServer(options: {
     } else if (path === "/experimental/tool/ids") {
       json(response, []);
     } else if (path === "/session/session/prompt_async") {
-      options.onPrompt(response, sendEvent);
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => (body += chunk));
+      request.on("end", () => {
+        promptId = z.object({ messageID: z.string() }).parse(JSON.parse(body)).messageID;
+        options.onPrompt(response, sendEvent, promptId);
+      });
     } else if (path === "/session/session/abort") {
       options.onAbort?.();
       json(response, true);
     } else if (path === "/session/session/message") {
-      options.onMessages(response);
+      options.onMessages(response, promptId);
     } else {
       response.writeHead(404).end();
     }
@@ -272,7 +281,7 @@ type TestResponse =
   | boolean
   | { id: string }
   | Array<{
-      info: { role: "assistant"; id: string };
+      info: { role: "assistant"; id: string; parentID: string };
       parts: Array<{ type: "text"; text: string }>;
     }>;
 

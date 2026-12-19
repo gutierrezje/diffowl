@@ -209,9 +209,10 @@ describe("createReviewSettlementCoordinator", () => {
     const coordinator = createCoordinator(outcome, {
       resolve,
       reconcile: async () =>
-        extractSessionMessageResult({
-          data: [{ info, parts: [{ type: "text", text }] }],
-        }),
+        extractSessionMessageResult(
+          { data: [{ info: { ...info, parentID: "prompt" }, parts: [{ type: "text", text }] }] },
+          { promptId: "prompt" },
+        ),
     });
     await vi.advanceTimersByTimeAsync(1000);
     const event = normalizeOpenCodeEvent({
@@ -590,7 +591,10 @@ describe("createReviewSettlementCoordinator", () => {
 
 function persistedFailure(id: string) {
   const error = { data: { message: `${id} failed` } };
-  return extractSessionMessageResult({ data: [{ info: { role: "assistant", id, error } }] });
+  return extractSessionMessageResult(
+    { data: [{ info: { role: "assistant", id, parentID: "prompt", error } }] },
+    { promptId: "prompt" },
+  );
 }
 
 function createCoordinator(

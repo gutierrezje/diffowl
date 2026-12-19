@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { z } from "zod";
 import { resolveReviewPrompts } from "../review/prompt.js";
@@ -100,10 +101,12 @@ type OpenCodeEvent =
       type: "assistant-message";
       sessionId: string;
       messageId: string;
+      promptId?: string;
       error?: Error;
       usage?: ReviewUsage;
       model?: string;
       createdAt?: number;
+      completed?: boolean;
     }
   | { type: "session-status"; sessionId: string; status: string; message?: string }
   | { type: "session-idle"; sessionId: string };
@@ -235,6 +238,7 @@ function normalizeAssistantMessage(
   const parsedInfo = AssistantInfoSchema.safeParse(info);
   if (!parsedInfo.success) return undefined;
   const value = parsedInfo.data;
+  if (!value.id.trim()) return undefined;
   if (expectedSessionId !== undefined && value.sessionID !== expectedSessionId) {
     return undefined;
   }
@@ -245,11 +249,13 @@ function normalizeAssistantMessage(
     sessionId: value.sessionID,
     messageId: value.id,
   };
+  if (value.parentID) event.promptId = value.parentID;
   if (value.error) {
     event.error = new Error(describeSessionError(value.error) || "Review failed");
   }
   if (usage) event.usage = usage;
   if (value.time) event.createdAt = value.time.created;
+  if (value.time?.completed !== undefined) event.completed = true;
   if (value.providerID && value.modelID) event.model = `${value.providerID}/${value.modelID}`;
   return event;
 }
@@ -348,9 +354,8 @@ export async function runReview(
   const usageByMessageId = new Map<string, ReviewUsage>();
   const assistants = new Map<string, ReviewTextSource>();
   const textPartsByMessageId = new Map<string, Map<string, string>>();
-  const consumedMessageIds = new Set<string>();
-  const ignoreRawTexts = new Set<string>();
-  const attemptMessageIds = new Set<string>();
+  const promptIds = new Set<string>();
+  let promptIdClock = 0n;
   let effectiveModel: string | undefined;
   const sessionTimeoutBudgetMs = config.timeout * 1000;
   const sessionTimeoutStartedAt = performance.now();
@@ -359,6 +364,12 @@ export async function runReview(
     Math.max(1, sessionTimeoutBudgetMs - (performance.now() - sessionTimeoutStartedAt));
 
   const createAttempt = () => {
+    // OpenCode accepts a caller-supplied user message ID and puts it in the
+    // assistant's parentID. Preserve its time-prefixed ID format for ordering.
+    const time = BigInt(Date.now()) << 12n;
+    promptIdClock = time > promptIdClock ? time : promptIdClock + 1n;
+    const promptId = `msg_${BigInt.asUintN(48, promptIdClock).toString(16).padStart(12, "0")}${randomBytes(7).toString("hex")}`;
+    promptIds.add(promptId);
     let resolveCandidate!: (text: string) => void;
     let rejectCandidate!: (error: Error) => void;
     const promise = handledAwaitable(
@@ -370,10 +381,14 @@ export async function runReview(
     const settlement = createReviewSettlementCoordinator({
       timeoutMs: remainingTimeoutMs(),
       reconcile: () =>
-        reconcileSessionMessages(client, directoryOptions, sessionId, {
-          ignoreMessageIds: consumedMessageIds,
-          ignoreRawTexts,
-        }),
+        reconcileSessionMessages(
+          client,
+          directoryOptions,
+          sessionId,
+          promptId,
+          promptIds,
+          usageByMessageId,
+        ),
       onAbort: () => undefined,
       onText: (text) => {
         fullResponse = text;
@@ -385,12 +400,11 @@ export async function runReview(
       },
       resolve: (text, source) => {
         effectiveModel = source?.model;
-        if (source?.messageId !== undefined) attemptMessageIds.add(source.messageId);
         resolveCandidate(text);
       },
       reject: rejectCandidate,
     });
-    return { promise, settlement };
+    return { promptId, promise, settlement };
   };
 
   let attempt = createAttempt();
@@ -429,7 +443,10 @@ export async function runReview(
             });
             break;
           case "session-error":
-            attempt.settlement.reject(normalized.error);
+            // Session errors have no parent ID. After a retry, a late error
+            // may belong to the previous prompt. Owned assistant errors are
+            // still observed through the stream and reconciliation.
+            if (promptIds.size === 1) attempt.settlement.reject(normalized.error);
             break;
           case "tool-part":
             onProgress?.({
@@ -440,26 +457,25 @@ export async function runReview(
             });
             break;
           case "text-part": {
-            if (consumedMessageIds.has(normalized.messageId)) break;
-            attemptMessageIds.add(normalized.messageId);
             const text = updateTextPart(textPartsByMessageId, normalized);
             const source = assistants.get(normalized.messageId);
             if (source) attempt.settlement.acceptText(text, source);
             break;
           }
           case "assistant-message": {
-            if (consumedMessageIds.has(normalized.messageId)) break;
-            attemptMessageIds.add(normalized.messageId);
+            if (!normalized.promptId || !promptIds.has(normalized.promptId)) break;
             if (normalized.usage) {
               usageByMessageId.set(normalized.messageId, normalized.usage);
             }
+            if (normalized.promptId !== attempt.promptId) break;
             const parts = textPartsByMessageId.get(normalized.messageId);
             const text = parts ? [...parts.values()].join("") : undefined;
-            const source: ReviewTextSource = assistants.get(normalized.messageId) ?? {
+            const source = assistants.get(normalized.messageId) ?? {
               messageId: normalized.messageId,
             };
             if (normalized.model !== undefined) source.model = normalized.model;
             if (normalized.createdAt !== undefined) source.createdAt = normalized.createdAt;
+            if (normalized.completed !== undefined) source.completed = normalized.completed;
             assistants.set(normalized.messageId, source);
             attempt.settlement.acceptAssistantMessage({ ...source, text, error: normalized.error });
             break;
@@ -472,7 +488,7 @@ export async function runReview(
                 message: `OpenCode retrying: ${retryMessage}`,
                 sessionId,
               });
-              if (isQuotaOrRateLimitError(retryMessage)) {
+              if (promptIds.size === 1 && isQuotaOrRateLimitError(retryMessage)) {
                 attempt.settlement.reject(
                   new Error(`Provider quota or rate limit reached: ${retryMessage}`),
                 );
@@ -489,7 +505,9 @@ export async function runReview(
           case "session-idle":
             if (!attempt.settlement.hasResponse()) break;
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
-            attempt.settlement.finish();
+            // A delayed idle event from an earlier prompt cannot finish a
+            // still-streaming reply to the retry.
+            attempt.settlement.finish({ requireCompleted: promptIds.size > 1 });
             break;
           default: {
             const _exhaustive: never = normalized;
@@ -515,7 +533,7 @@ export async function runReview(
         const result = await client.session.promptAsync({
           path: { id: sessionId },
           ...directoryOptions,
-          body,
+          body: { ...body, messageID: attempt.promptId },
           signal: eventSignal,
           parseAs: "text",
         });
@@ -559,14 +577,9 @@ export async function runReview(
           message: `Review JSON failed schema validation; retrying (${schemaAttempt}/${SCHEMA_VALIDATION_MAX_ATTEMPTS}).`,
           sessionId,
         });
-        for (const messageId of attemptMessageIds) {
-          consumedMessageIds.add(messageId);
-        }
-        attemptMessageIds.clear();
-        if (fullResponse.length > 0) {
-          ignoreRawTexts.add(fullResponse);
-        }
         attempt.settlement.release();
+        assistants.clear();
+        textPartsByMessageId.clear();
         fullResponse = "";
         attempt = createAttempt();
         const retryBody: OpenCodePromptBody = {
@@ -636,11 +649,9 @@ async function loadV1Catalog(
 
 export function extractSessionMessageResult(
   response: SessionMessagesResponseInput,
-  options?: {
-    ignoreMessageIds?: ReadonlySet<string>;
-    ignoreRawTexts?: ReadonlySet<string>;
-  },
+  { promptId }: { promptId: string },
 ): ReconciliationResult {
+  if (!promptId) return { kind: "empty" };
   const parsedResponse = SessionMessagesResponseSchema.safeParse(response);
   if (!parsedResponse.success || !parsedResponse.data.data) return { kind: "empty" };
   const data = parsedResponse.data.data;
@@ -649,16 +660,13 @@ export function extractSessionMessageResult(
     const parsedMessage = SessionMessageSchema.safeParse(data[index]);
     if (!parsedMessage.success) continue;
     const { info, parts } = parsedMessage.data;
-    if (!info || info.role !== "assistant") continue;
+    if (!info || info.role !== "assistant" || info.parentID !== promptId) continue;
+    const messageId = nonEmptyString(info.id);
+    if (!messageId) continue;
 
-    const messageId = z.string().safeParse(info.id);
-    if (messageId.success && options?.ignoreMessageIds?.has(messageId.data)) {
-      continue;
-    }
-
-    const source: ReviewTextSource = {};
-    if (messageId.success) source.messageId = messageId.data;
+    const source: ReviewTextSource = { messageId };
     if (info.time) source.createdAt = info.time.created;
+    if (info.time?.completed !== undefined) source.completed = true;
     if (info.error) {
       return {
         kind: "review-error",
@@ -674,7 +682,6 @@ export function extractSessionMessageResult(
       if (parsedPart.success) textParts.push(parsedPart.data.text);
     }
     const text = textParts.join("");
-    if (text && options?.ignoreRawTexts?.has(text)) continue;
     if (text) {
       const model = StoredAssistantModelSchema.safeParse(data[index]);
       if (model.success) source.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
@@ -689,10 +696,9 @@ async function reconcileSessionMessages(
   client: OpenCodeClient,
   directoryOptions: OpencodeDirectoryOptions,
   sessionId: string,
-  ignore?: {
-    ignoreMessageIds?: ReadonlySet<string>;
-    ignoreRawTexts?: ReadonlySet<string>;
-  },
+  promptId: string,
+  promptIds: ReadonlySet<string>,
+  usageByMessageId: Map<string, ReviewUsage>,
 ): Promise<ReconciliationResult> {
   try {
     const response = await client.session.messages({
@@ -702,7 +708,22 @@ async function reconcileSessionMessages(
       signal: AbortSignal.timeout(2000),
       throwOnError: true,
     });
-    return extractSessionMessageResult(response, ignore);
+    const messages = SessionMessagesResponseSchema.safeParse(response);
+    if (messages.success) {
+      // A missed stream event must not lose usage. Each message replaces its
+      // previous observation, so repeated polls cannot count it twice.
+      for (const message of messages.data.data ?? []) {
+        const parsed = SessionMessageSchema.safeParse(message);
+        const info = parsed.success ? parsed.data.info : undefined;
+        if (info?.role !== "assistant") continue;
+        const parentId = nonEmptyString(info.parentID);
+        if (!parentId || !promptIds.has(parentId)) continue;
+        const id = nonEmptyString(info.id);
+        const usage = parseAssistantUsage(info);
+        if (id && usage) usageByMessageId.set(id, usage);
+      }
+    }
+    return extractSessionMessageResult(response, { promptId });
   } catch (error) {
     return {
       kind: "transport-error",
