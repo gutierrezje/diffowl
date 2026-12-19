@@ -343,56 +343,39 @@ describe("scoreEvalIdentity keep-distinct", () => {
     tags: [],
   };
 
-  const cases = [
-    {
-      name: "two distinct anchors",
-      trial: {
-        identitySteps: [
-          step(
-            0,
-            ["fp-a", "fp-b"],
-            ["fnd_1", "fnd_2"],
-            ["new", "new"],
-            [baseFinding, otherFinding],
-          ),
-        ],
-      },
-      want: { passed: true, naReason: undefined },
-    },
-    {
-      name: "collapsed fingerprint",
-      trial: {
-        identitySteps: [
-          step(
-            0,
-            ["fp-same", "fp-same"],
-            ["fnd_1", "fnd_2"],
-            ["new", "new"],
-            [baseFinding, otherFinding],
-          ),
-        ],
-      },
-      want: { passed: false, naReason: undefined },
-    },
-    {
-      name: "one of two detected",
-      trial: {
-        identitySteps: [step(0, ["fp-a"], ["fnd_1"], ["new"], [baseFinding])],
-      },
-      want: { passed: true, naReason: "insufficient detected anchors" },
-    },
-  ] as const;
-
-  it.each(cases)("$name", ({ trial, want }) => {
-    const score = scoreEvalIdentity({
-      kind: "keep-distinct",
-      evalCase: keepDistinctCase,
-      trial: { identitySteps: [...trial.identitySteps] },
-    });
-
-    expect(score.kind).toBe("keep-distinct");
-    expect(score.passed).toBe(want.passed);
-    expect(score.naReason).toBe(want.naReason);
+  it.each([
+    { name: "distinct identities", fingerprints: ["a", "b"], ids: ["1", "2"], passed: true },
+    { name: "shared fingerprint", fingerprints: ["a", "a"], ids: ["1", "2"], passed: false },
+    { name: "shared durable id", fingerprints: ["a", "b"], ids: ["1", "1"], passed: false },
+    { name: "both shared", fingerprints: ["a", "a"], ids: ["1", "1"], passed: false },
+  ])("scores $name only when both anchors were detected", ({ fingerprints, ids, passed }) => {
+    for (const findings of [
+      [baseFinding, otherFinding],
+      [otherFinding, baseFinding],
+      [baseFinding],
+      [otherFinding],
+      [],
+    ]) {
+      const count = findings.length;
+      const score = scoreEvalIdentity({
+        kind: "keep-distinct",
+        evalCase: keepDistinctCase,
+        trial: {
+          identitySteps: [
+            step(
+              0,
+              fingerprints.slice(0, count),
+              ids.slice(0, count),
+              findings.map(() => "new"),
+              findings,
+            ),
+          ],
+        },
+      });
+      expect(score.kind).toBe("keep-distinct");
+      expect(score.passed).toBe(count < 2 || passed);
+      expect(score.naReason).toBe(count < 2 ? "insufficient detected anchors" : undefined);
+    }
   });
 
   it("fails when dedup collapsed a reported anchor into the surviving finding", () => {

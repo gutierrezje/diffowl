@@ -3,6 +3,7 @@ import type { EvalCase, EvalExpectedFinding } from "./case-types.js";
 import type { EvalCaseRunResult, EvalTrialResult } from "./runner-types.js";
 import type { ReviewFinding } from "../review/types.js";
 import { findingMatchesExpected, scoreEvalCase, scoreEvalTrial, severityRank } from "./score.js";
+import { computeCaseMustDetectRecall } from "./gates.js";
 import { computeCaseMetrics, computeCorpusMetrics } from "./metrics.js";
 
 function makeFinding(
@@ -225,6 +226,33 @@ describe("scoreEvalCase", () => {
 });
 
 describe("end-to-end scoring and metrics", () => {
+  it.each(["must_detect", "strict"] as const)(
+    "keeps optional hits and misses out of must-detect recall in %s mode",
+    (fnMode) => {
+      const expected = [true, false, true].map((must_detect, i) =>
+        makeExpected({ file: `${i}.ts`, line: 1, must_detect }),
+      );
+      const evalCase = makeEvalCase({ expected });
+      for (const hits of [[], [0], [2], [0, 2]]) {
+        for (const reported of [hits, [1, ...hits]]) {
+          const findings = reported.map((i) => makeFinding({ file: `${i}.ts`, line: 1 }));
+          const run: EvalCaseRunResult = {
+            caseId: evalCase.id,
+            mode: "diffowl",
+            trials: [makeTrial(findings)],
+          };
+          const score = scoreEvalCase(evalCase, run, { fnMode });
+          const metrics = computeCaseMetrics(score, run.trials);
+          const recall = computeCaseMustDetectRecall(
+            { ...evalCase, case_json_hash: "case", patch_hash: "patch" },
+            { run, score, metrics },
+          );
+          expect(recall, `reported anchors: ${reported}`).toBe(hits.length / 2);
+        }
+      }
+    },
+  );
+
   it("scores missing-validation and harmless-trim fixtures without a model", () => {
     const bugCase = makeEvalCase({
       id: "missing-validation",

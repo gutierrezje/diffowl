@@ -38,6 +38,8 @@ function makeFinding(file: string, line: number, title: string): ReviewFinding {
   };
 }
 
+const tokens = { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } };
+
 function makeTrial(
   caseId: string,
   findings: ReviewFinding[],
@@ -150,7 +152,7 @@ describe("buildEvalReport", () => {
     const run: EvalCaseRunResult = {
       caseId: evalCase!.id,
       mode: "diffowl",
-      trials: [makeTrial(evalCase!.id, [])],
+      trials: [makeTrial(evalCase!.id, [], 0, { usage: { cost: 2, tokens } })],
     };
 
     const document = await buildEvalReport({
@@ -183,58 +185,68 @@ describe("buildEvalReport", () => {
     expect(JSON.parse(metrics).cases[0].diffowl.metrics.caseId).toBe("harmless-trim");
     expect(summary).toContain("# DiffOwl Eval Summary");
     expect(summary).toContain("## At a Glance");
+    expect(summary).toContain("| Usage mean cost | 2.000 | n/a | n/a |");
     expect(summary).toContain("harmless-trim");
   });
 
-  it("renders a delta section when both modes are present", async () => {
-    const corpus = await loadEvalCorpus(corpusDir);
-    const evalCase = corpus.cases.find((entry) => entry.id === "missing-validation");
-    expect(evalCase).toBeDefined();
+  it.each([
+    { baselineCost: 1, row: "| Usage mean cost | 0.000 | 1.000 | -1.000 |" },
+    { baselineCost: null, row: "| Usage mean cost | n/a | n/a | n/a |" },
+  ])(
+    "renders paired means with a baseline cost of $baselineCost",
+    async ({ baselineCost, row }) => {
+      const corpus = await loadEvalCorpus(corpusDir);
+      const bug = corpus.cases.find((entry) => entry.id === "missing-validation")!;
+      const clean = corpus.cases.find((entry) => entry.id === "harmless-trim")!;
+      const run = (
+        caseId: string,
+        mode: EvalCaseRunResult["mode"],
+        durationMs: number,
+        cost: number | null,
+      ): EvalCaseRunResult => ({
+        caseId,
+        mode,
+        trials: [
+          makeTrial(caseId, [], 0, {
+            mode,
+            durationMs,
+            usage: { cost, tokens },
+          }),
+        ],
+      });
+      const document = await buildEvalReport({
+        corpus,
+        config: baseConfig,
+        options: {},
+        mode: "both",
+        trials: 1,
+        startedAt: "2026-06-29T00:00:00.000Z",
+        finishedAt: "2026-06-29T00:01:00.000Z",
+        versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", opencodeVersion: null },
+        caseRuns: [
+          {
+            evalCase: bug,
+            diffowl: run(bug.id, "diffowl", 100, 0),
+            baseline: run(bug.id, "baseline", 200, baselineCost),
+          },
+          {
+            evalCase: clean,
+            diffowl: run(clean.id, "diffowl", 900, 8),
+            baseline: run(clean.id, "baseline", 400, null),
+          },
+        ],
+      });
 
-    const diffowlRun: EvalCaseRunResult = {
-      caseId: evalCase!.id,
-      mode: "diffowl",
-      trials: [makeTrial(evalCase!.id, [makeFinding("src/user.ts", 4, "Matched")])],
-    };
-    const baselineRun: EvalCaseRunResult = {
-      caseId: evalCase!.id,
-      mode: "baseline",
-      trials: [makeTrial(evalCase!.id, [], 0, { mode: "baseline" })],
-    };
-
-    const document = await buildEvalReport({
-      corpus,
-      config: baseConfig,
-      options: {},
-      mode: "both",
-      trials: 1,
-      startedAt: "2026-06-29T00:00:00.000Z",
-      finishedAt: "2026-06-29T00:01:00.000Z",
-      versions: {
-        diffowlVersion: "0.3.1",
-        nodeVersion: "v22.14.0",
-        opencodeVersion: null,
-      },
-      caseRuns: [{ evalCase: evalCase!, diffowl: diffowlRun, baseline: baselineRun }],
-    });
-
-    const summary = renderEvalSummary(document);
-    expect(document.aggregate.delta).toBeDefined();
-    expect(summary).toContain("| Metric | DiffOwl | Baseline | Delta |");
-    expect(summary).toContain("missing-validation");
-    const latencyLine = summary.split("\n").find((line) => line.includes("Latency p50 (ms)"));
-    expect(latencyLine).toBeDefined();
-    // DiffOwl/Baseline columns must use the same per-case-mean aggregation as Delta.
-    const delta = document.aggregate.delta!;
-    const [, metric, diffowl, baseline, renderedDelta] = latencyLine!
-      .split("|")
-      .map((cell) => cell.trim());
-    expect(metric).toBe("Latency p50 (ms)");
-    expect(diffowl).toBe(delta.latencyP50.diffowl!.toFixed(3));
-    expect(baseline).toBe(delta.latencyP50.baseline!.toFixed(3));
-    const prefix = delta.latencyP50.delta! > 0 ? "+" : "";
-    expect(renderedDelta).toBe(`${prefix}${delta.latencyP50.delta!.toFixed(3)}`);
-  });
+      const summary = renderEvalSummary(document);
+      expect(summary).toContain("| Metric | DiffOwl | Baseline | Delta |");
+      expect(summary).toContain("missing-validation");
+      // The pooled median (100) and unpaired mean cost (4) still belong in the raw metrics.
+      expect(document.aggregate.diffowl?.latencyMs.p50).toBe(100);
+      expect(document.aggregate.diffowl?.usage.meanCost).toBe(4);
+      expect(summary).toContain("| Latency p50 (ms) | 500.000 | 300.000 | +200.000 |");
+      expect(summary).toContain(row);
+    },
+  );
 
   it("includes identity score in JSON when case tags declare an identity kind", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
