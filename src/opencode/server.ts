@@ -411,11 +411,7 @@ export async function stopServer(
   for (const pid of await findListenerPids(port, dependencies, signal)) {
     if (!(await isOpencodeProcess(pid, dependencies, signal))) continue;
     signal?.throwIfAborted();
-    try {
-      dependencies.kill(pid, "SIGTERM");
-    } catch {
-      return false;
-    }
+    dependencies.kill(pid, "SIGTERM");
     await cleanupPidFile(dependencies);
     await waitUntilPortFree(port, dependencies, signal);
     return true;
@@ -439,20 +435,15 @@ async function stopManagedServer(
   }
   try {
     dependencies.kill(pid, 0);
-  } catch {
+  } catch (error) {
+    if (!isProcessMissingError(error)) throw error;
     await cleanupPidFile(dependencies);
     return false;
   }
 
   const isOpencode = await isOpencodeProcess(pid, dependencies, signal);
   signal?.throwIfAborted();
-  if (isOpencode) {
-    try {
-      dependencies.kill(pid, "SIGTERM");
-    } catch {
-      return false;
-    }
-  }
+  if (isOpencode) dependencies.kill(pid, "SIGTERM");
   await cleanupPidFile(dependencies);
   return isOpencode;
 }
@@ -623,16 +614,20 @@ async function isOpencodeProcess(
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
+              `Get-CimInstance Win32_Process -ErrorAction Stop -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
             ],
             dependencies,
             signal,
           )
         : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
+    if (!command.trim()) throw new Error("No command line returned.");
     return command.toLowerCase().includes("opencode");
-  } catch {
+  } catch (cause) {
     signal?.throwIfAborted();
-    return false;
+    throw new Error(
+      `Could not inspect process ${pid}. Check access and retry \`diffowl server stop\`.`,
+      { cause },
+    );
   }
 }
 

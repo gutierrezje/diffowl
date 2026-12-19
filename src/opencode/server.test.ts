@@ -610,7 +610,7 @@ describe("Windows listener discovery", () => {
   });
 });
 
-describe("process inspection cancellation", () => {
+describe("process inspection", () => {
   it.each([
     ["win32", "netstat"],
     ["win32", "powershell"],
@@ -671,22 +671,26 @@ describe("process inspection cancellation", () => {
     },
   );
 
-  it("retains the managed PID file when inspection is cancelled", async () => {
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    const controller = new AbortController();
-    const reason = new Error("cancelled");
-    mocks.getDiffOwlDir.mockReturnValue("/tmp/diffowl");
-    mocks.existsSync.mockReturnValue(true);
-    mocks.readFile.mockResolvedValue("11111");
-    mocks.kill.mockReturnValue(true);
-    mocks.execa.mockImplementation(async () => {
-      controller.abort(reason);
-      throw new Error("inspection failed");
-    });
+  it.each(["cancelled", "failed", "empty"])(
+    "retains the managed PID file after a %s inspection",
+    async (outcome) => {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      mocks.existsSync.mockReturnValue(true);
+      mocks.readFile.mockResolvedValue("11111");
+      mocks.execa.mockImplementation(async () => {
+        if (outcome === "empty") return { stdout: "" };
+        if (outcome === "cancelled") controller.abort(reason);
+        throw new Error("inspection failed");
+      });
 
-    await expect(stopServer(4096, dependencies, controller.signal)).rejects.toBe(reason);
-    expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
-    expect(mocks.unlink).not.toHaveBeenCalled();
-    expect(mocks.execa).toHaveBeenCalledTimes(1);
-  });
+      const result = stopServer(4096, dependencies, controller.signal);
+      if (outcome === "cancelled") await expect(result).rejects.toBe(reason);
+      else await expect(result).rejects.toThrow(/could not inspect.*11111/i);
+      expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(11111, 0);
+      expect(mocks.unlink).not.toHaveBeenCalled();
+      expect(mocks.execa).toHaveBeenCalledTimes(1);
+    },
+  );
 });

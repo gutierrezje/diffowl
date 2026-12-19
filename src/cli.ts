@@ -1567,10 +1567,15 @@ serverCmd
   .description("Stop the OpenCode server")
   .action(async () => {
     const config = await loadConfigOrExit();
-    if (await stopServer(config.server.port)) {
-      console.log(chalk.green("✓ Server stopped"));
-    } else {
-      console.log(chalk.yellow(`No OpenCode server found on port ${config.server.port}`));
+    try {
+      if (await stopServer(config.server.port)) {
+        console.log(chalk.green("✓ Server stopped"));
+      } else {
+        console.log(chalk.yellow(`No OpenCode server found on port ${config.server.port}`));
+      }
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+      process.exit(1);
     }
   });
 
