@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
 import { resolveReviewDocument, SchemaValidationError } from "../review/document.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
-import { inspectV2Attempt, stopV2Session, validateV2Session } from "./v2-review.js";
+import {
+  inspectV2Attempt,
+  stopV2Session,
+  validateV2Session,
+  verifiedAttemptModel,
+} from "./v2-review.js";
 import { reviewAgent, reviewAgentSystem, reviewPermissions, v2ConfigContent } from "./v2-server.js";
 
 const messages: SessionMessageInfo[] = [
@@ -88,6 +93,17 @@ describe("OpenCode 2 session validation", () => {
     expect(() =>
       validateV2Session({ ...session, model: requested }, session.agent, permissions, model),
     ).not.toThrow();
+  });
+
+  it("rejects a conflicting assistant variant even when the session confirmed the request", () => {
+    const requested = { ...model, variant: "high" };
+    validateV2Session({ ...session, model: requested }, session.agent, permissions, requested);
+    expect(() => verifiedAttemptModel({ ...model, variant: "low" }, requested)).toThrow(
+      "unexpected reasoning variant",
+    );
+    expect(verifiedAttemptModel(requested, requested)).toBe("provider/model");
+    expect(verifiedAttemptModel(model, requested)).toBe("provider/model");
+    expect(verifiedAttemptModel(requested, model)).toBe("provider/model");
   });
 });
 

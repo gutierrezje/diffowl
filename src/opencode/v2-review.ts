@@ -144,13 +144,7 @@ export async function runV2Review(
           throw new Error(
             `OpenCode session ${attempt.outcome}${attempt.error ? `: ${attempt.error}` : "."}`,
           );
-        if (attempt.model.providerID !== providerID) {
-          throw new Error(`OpenCode used an unexpected provider: ${attempt.model.providerID}.`);
-        }
-        if (attempt.model.id !== modelID) {
-          throw new Error(`OpenCode used an unexpected model: ${attempt.model.id}.`);
-        }
-        effectiveModel = `${attempt.model.providerID}/${attempt.model.id}`;
+        effectiveModel = verifiedAttemptModel(attempt.model, sessionModel);
         usage.push(...attempt.usage);
         return attempt.text;
       },
@@ -208,6 +202,24 @@ export function validateV2Session(
   if (model.variant !== undefined && session.model.variant !== model.variant) {
     throw new Error("OpenCode 2 did not apply the requested reasoning variant.");
   }
+}
+
+export function verifiedAttemptModel(actual: ModelRef, requested: ModelRef): string {
+  if (actual.providerID !== requested.providerID) {
+    throw new Error(`OpenCode used an unexpected provider: ${actual.providerID}.`);
+  }
+  if (actual.id !== requested.id) {
+    throw new Error(`OpenCode used an unexpected model: ${actual.id}.`);
+  }
+  // Assistant messages may omit the variant even when the session confirmed it.
+  if (
+    requested.variant !== undefined &&
+    actual.variant !== undefined &&
+    actual.variant !== requested.variant
+  ) {
+    throw new Error(`OpenCode used an unexpected reasoning variant: ${actual.variant}.`);
+  }
+  return `${actual.providerID}/${actual.id}`;
 }
 
 function hasReadOnlyAgentPermissions(
