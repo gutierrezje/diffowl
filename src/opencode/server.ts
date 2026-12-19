@@ -1,4 +1,5 @@
 import { execa } from "execa";
+import { accessSync, constants, statSync } from "node:fs";
 import { access, realpath } from "node:fs/promises";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
@@ -283,7 +284,6 @@ export async function ensureServer(
 ): Promise<RunningServer & { stopStarted?: () => Promise<void> }> {
   signal?.throwIfAborted();
   return withPidLock(
-    port,
     dependencies,
     (record) => ensureLockedServer(port, dependencies, record, signal),
     signal,
@@ -305,6 +305,12 @@ async function ensureLockedServer(
     if (cliVersion) supportedMajor(cliVersion);
     if (!health.version || !cliVersion || health.version === cliVersion) return health;
   }
+  // A restart takes down a shared listener. Check the replacement can record
+  // its PID before signalling the existing server.
+  const directory = await dependencies.ensureDiffOwlDir();
+  if (!statSync(directory).isDirectory()) throw new Error(`Expected a directory at ${directory}.`);
+  accessSync(directory, constants.W_OK);
+  signal?.throwIfAborted();
   const expectedPid = health?.listenerPid;
   if (
     expectedPid !== undefined &&
@@ -320,7 +326,6 @@ async function ensureLockedServer(
     );
   }
 
-  await dependencies.ensureDiffOwlDir();
   const { command, major } = await resolveServerCommand(dependencies, signal);
   signal?.throwIfAborted();
   const environment = major === 2 ? await createV2ServerEnvironment(port) : {};
@@ -348,7 +353,7 @@ async function ensureLockedServer(
         ...running,
         stopStarted: async () => {
           await stopChild(child);
-          if (child.pid) await removeServerPid(port, dependencies, String(child.pid));
+          if (child.pid) await removeServerPid(dependencies, String(child.pid));
         },
       };
     }
@@ -407,7 +412,7 @@ export async function stopServer(
     ) {
       stopped = recorded;
     } else {
-      await removeServerPid(port, dependencies, recorded);
+      await removeServerPid(dependencies, recorded);
     }
   }
   if (stopped === undefined) {
@@ -421,7 +426,7 @@ export async function stopServer(
   signal?.throwIfAborted();
   if (stopped === undefined) return false;
   await waitUntilPortFree(port, dependencies, signal);
-  await removeServerPid(port, dependencies, stopped);
+  await removeServerPid(dependencies, stopped);
   return true;
 }
 

@@ -13,14 +13,10 @@ export function readServerPid(directory: string): string | null {
   }
 }
 
-export async function removeServerPid(
-  port: number,
-  dependencies: ServerDependencies,
-  recorded: string,
-) {
+export async function removeServerPid(dependencies: ServerDependencies, recorded: string) {
   // An external listener can be stopped in a checkout without .diffowl.
   if (existsSync(dependencies.getDiffOwlDir()))
-    await withPidLock(port, dependencies, (record) => record.remove(recorded));
+    await withPidLock(dependencies, (record) => record.remove(recorded));
 }
 
 export type PidRecord = {
@@ -28,11 +24,10 @@ export type PidRecord = {
   remove(expected: string): void;
 };
 
-// Checkouts share a listener by account and port. SQLite holds its OS lock
-// across awaits and releases it on process exit. This file is independent of
-// state.db. Only the checkout that launches the server writes a PID record.
+// Checkouts share listeners, and each checkout has one PID file across port
+// changes. One lock per account covers both. SQLite releases the OS lock on
+// process exit without holding a transaction on the findings database.
 export async function withPidLock<T>(
-  port: number,
   dependencies: ServerDependencies,
   update: (record: PidRecord) => T | Promise<T>,
   signal?: AbortSignal,
@@ -40,7 +35,7 @@ export async function withPidLock<T>(
   const directory = dependencies.getDiffOwlDir();
   const file = join(directory, "server.pid");
   const shared = await dependencies.ensureOpenCodeDirectory();
-  const lock = await openSqliteDatabase(join(shared, `${port}.lock`));
+  const lock = await openSqliteDatabase(join(shared, "server.lock"));
   try {
     const deadline = Date.now() + 90_000;
     for (;;) {
@@ -53,7 +48,7 @@ export async function withPidLock<T>(
         if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
         if (Date.now() >= deadline)
           throw new Error(
-            `Another OpenCode command is still using port ${port}. Retry when it finishes.`,
+            "Another OpenCode server command is still running. Retry when it finishes.",
           );
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
