@@ -11,28 +11,35 @@ export const EvalManifestCaseSchema = z.object({
   patch_hash: z.string(),
 });
 
-export const EvalRunManifestSchema = z.object({
-  corpus_version: z.string(),
-  cases: z.array(EvalManifestCaseSchema),
-  // Results captured before the backend was selectable ran on OpenCode.
-  backend: ReviewBackendSchema.default("opencode"),
-  model: z.string(),
-  reasoning: ReasoningVariantSchema.nullable(),
-  depth: ReviewContextDepthSchema,
-  min_confidence: ReviewConfidenceSchema,
-  // Results captured before review focus existed ran without one.
-  focus: z.array(ReviewFocusSchema).default([]),
-  trials: z.number().int().positive(),
-  mode: EvalReportModeSchema,
-  diffowl_version: z.string(),
-  node_version: z.string(),
-  // Results captured before this field existed recorded only opencode_version.
-  backend_version: z.string().nullable().default(null),
-  // Kept because earlier builds require it. Null when another backend ran.
-  opencode_version: z.string().nullable(),
-  started_at: z.string(),
-  finished_at: z.string(),
-});
+export const EvalRunManifestSchema = z
+  .object({
+    corpus_version: z.string(),
+    cases: z.array(EvalManifestCaseSchema),
+    // Results captured before the backend was selectable ran on OpenCode.
+    backend: ReviewBackendSchema.default("opencode"),
+    model: z.string(),
+    reasoning: ReasoningVariantSchema.nullable(),
+    depth: ReviewContextDepthSchema,
+    min_confidence: ReviewConfidenceSchema,
+    // Results captured before review focus existed ran without one.
+    focus: z.array(ReviewFocusSchema).default([]),
+    trials: z.number().int().positive(),
+    mode: EvalReportModeSchema,
+    diffowl_version: z.string(),
+    node_version: z.string(),
+    backend_version: z.string().nullable().optional(),
+    // Kept because earlier builds require it. Null when another backend ran.
+    opencode_version: z.string().nullable(),
+    started_at: z.string(),
+    finished_at: z.string(),
+  })
+  // Results captured before backend_version existed ran on OpenCode and
+  // recorded its version only as opencode_version.
+  .transform((manifest) => ({
+    ...manifest,
+    backend_version:
+      manifest.backend_version === undefined ? manifest.opencode_version : manifest.backend_version,
+  }));
 
 export type EvalReportMode = z.output<typeof EvalReportModeSchema>;
 export type EvalManifestCase = z.output<typeof EvalManifestCaseSchema>;

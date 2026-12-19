@@ -108,9 +108,14 @@ describe("buildEvalManifest", () => {
     expect(raw).not.toHaveProperty("backend");
     expect(EvalRunManifestSchema.parse(raw)).toMatchObject({
       backend: "opencode",
-      backend_version: null,
+      backend_version: "1.18.2",
       opencode_version: "1.18.2",
     });
+    // A recorded null is a fact about the run, not a missing field.
+    expect(
+      EvalRunManifestSchema.parse({ ...raw, backend: "codex", backend_version: null })
+        .backend_version,
+    ).toBeNull();
   });
 
   it("reads checked-in baselines recorded before review focus existed", async () => {
