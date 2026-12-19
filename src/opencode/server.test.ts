@@ -286,8 +286,12 @@ function stubLifecycleCommands(version: string, child = fakeServeChild(22222), l
         stdout: !listening ? "" : command === "lsof" ? "11111\n" : netstatLine(4096, 11111),
       });
     }
-    if (["ps", "powershell"].includes(command))
-      return Promise.resolve({ stdout: "opencode serve --port 4096" });
+    if (command === "readlink" || (command === "ps" && args?.includes("comm=")))
+      return Promise.resolve({ stdout: "/usr/bin/opencode" });
+    if (command === "cat")
+      return Promise.resolve({ stdout: ["opencode", "serve", "--port", "4096", ""].join("\0") });
+    if (command === "ps") return Promise.resolve({ stdout: "/usr/bin/opencode serve --port 4096" });
+    if (command === "powershell") return Promise.resolve({ stdout: "opencode serve --port 4096" });
     return Promise.resolve({ stdout: "" });
   });
   return child;
@@ -534,6 +538,22 @@ describe("ensureServer", () => {
 });
 
 describe("stopServer", () => {
+  it.each([
+    ["/bin/other", "serve"],
+    ["/bin/opencode serve", "--port"],
+    ["/bin/opencode", "web"],
+  ])("ignores a Linux listener running %s with first argument %s", async (image, first) => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    const outputs = new Map([
+      ["lsof", "11111"],
+      ["readlink", image],
+      ["cat", ["opencode", first, "/work/opencode serve", ""].join("\0")],
+    ]);
+    mocks.execa.mockImplementation(async (tool) => ({ stdout: outputs.get(tool) }));
+    await expect(stopServer(4096, dependencies)).resolves.toBe(false);
+    expect(mocks.kill).not.toHaveBeenCalled();
+  });
+
   it("leaves a managed server on the previous port running", async () => {
     pidFile.write("11111");
     stubLifecycleCommands("1.19.6");

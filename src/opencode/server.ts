@@ -1,6 +1,6 @@
 import { execa } from "execa";
-import { access, readFile, realpath } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { access, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
@@ -9,6 +9,7 @@ import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 import {
   DeletedListenerImageError,
   inspectCommand,
+  inspectServerArguments,
   installedVersion,
   listenerProcessId,
   listenerTimeoutMs,
@@ -602,40 +603,13 @@ async function stopOpenCodeProcess(
   managedPort?: number,
 ): Promise<"stopped" | "stale" | "unrelated"> {
   try {
-    const command =
-      process.platform === "win32"
-        ? await inspectCommand(
-            "powershell",
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              `Get-CimInstance Win32_Process -ErrorAction Stop -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
-            ],
-            dependencies,
-            signal,
-          )
-        : await inspectCommand("ps", ["-p", String(pid), "-o", "command="], dependencies, signal);
-    let line = command.trim();
-    if (!line) throw new Error("No command line returned.");
-    // ps flattens Unix paths and arguments. Recover the executable boundary
-    // before matching the subcommand, including when the path contains spaces.
-    if (process.platform !== "win32" && line.startsWith("/")) {
-      const image =
-        process.platform === "linux"
-          ? (await readFile(`/proc/${pid}/cmdline`, { encoding: "utf8", signal })).split("\0", 1)[0]
-          : (
-              await inspectCommand("ps", ["-p", String(pid), "-o", "comm="], dependencies, signal)
-            ).trim();
-      if (!image || !line.startsWith(image + " ")) return "stale";
-      line = basename(image) + line.slice(image.length);
-    }
-    const args =
-      /^(?:"(?:[^"]*[\\/])?opencode(?:\.exe)?"|(?:\S*[\\/])?opencode(?:\.exe)?)\s+(serve(?:\s.*)?)$/i.exec(
-        line,
-      )?.[1];
-    if (!args) return "stale";
-    if (managedPort !== undefined && args !== `serve --port ${managedPort}`) return "unrelated";
+    const args = await inspectServerArguments(pid, dependencies, signal);
+    if (args[0] !== "serve") return "stale";
+    if (
+      managedPort !== undefined &&
+      (args.length !== 3 || args[1] !== "--port" || args[2] !== String(managedPort))
+    )
+      return "unrelated";
   } catch (cause) {
     signal?.throwIfAborted();
     // Inspection can fail because the process has already exited.

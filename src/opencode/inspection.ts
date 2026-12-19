@@ -166,6 +166,52 @@ async function matchesOpenCodeImage(
   });
 }
 
+// Check the executable and arguments separately. A path or a later argument
+// can itself contain "opencode serve".
+export async function inspectServerArguments(
+  pid: number,
+  dependencies: ServerDependencies,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const run = async (tool: string, ...args: string[]) => {
+    const output = await inspectCommand(tool, args, dependencies, signal);
+    if (!output.trim()) throw new Error("No process information returned.");
+    return output;
+  };
+  const name = /^opencode(?:\.exe)?$/i;
+  if (process.platform === "linux") {
+    const proc = "/proc/" + pid;
+    const image = await run("readlink", proc + "/exe");
+    if (!name.test(posix.basename(image))) return [];
+    // argv[0] is chosen by the caller. Only the kernel image identifies the process.
+    const argv = await run("cat", proc + "/cmdline");
+    return argv.split("\0").slice(1, -1);
+  }
+
+  if (process.platform === "win32") {
+    const command = (
+      await run(
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-CimInstance Win32_Process -ErrorAction Stop -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty CommandLine`,
+      )
+    ).trim();
+    const executable = /^(?:"([^"]+)"|(\S+))\s+/.exec(command);
+    if (!executable || !name.test(win32.basename(executable[1] ?? executable[2] ?? ""))) return [];
+    return command.slice(executable[0].length).split(/\s+/);
+  }
+
+  // macOS ps does not quote paths that contain spaces.
+  const ps = (field: string) => run("ps", "-p", String(pid), "-o", field + "=");
+  const image = await ps("comm");
+  if (!name.test(posix.basename(image))) return [];
+  const command = await ps("command");
+  if (!command.startsWith(image + " ")) return [];
+  return command.slice(image.length + 1).split(/\s+/);
+}
+
 export async function installedVersion(dependencies: ServerDependencies, signal?: AbortSignal) {
   try {
     const installation = await withExecutableLookupDeadline(signal, (check) =>
