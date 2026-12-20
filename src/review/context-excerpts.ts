@@ -1,4 +1,5 @@
 export const MAX_AST_SYMBOL_CHARS = 8_000;
+export const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 
 export function truncateText(text: string, maxChars: number) {
   if (text.length <= maxChars) {

@@ -19,10 +19,25 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
       imports.push(node.getText(file));
       return;
     }
-    const named = namedDeclaration(ts, node);
-    if (named) {
-      const declarations = ts.isSourceFile(node.parent) ? topLevel : nested;
-      declarations.push({ ...named, from: node.getStart(file), to: node.getEnd() });
+    if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) {
+      const { flags, declarations } = node.declarationList;
+      const kind = flags & ts.NodeFlags.Const ? "const" : flags & ts.NodeFlags.Let ? "let" : "var";
+      for (const declaration of declarations) {
+        // A shared statement has no separate statement span for each declarator.
+        const span = declarations.length === 1 ? node : declaration;
+        topLevel.push({
+          name: declaration.name.getText(file),
+          kind,
+          from: span.getStart(file),
+          to: span.getEnd(),
+        });
+      }
+    } else {
+      const named = namedDeclaration(ts, node);
+      if (named) {
+        const declarations = ts.isSourceFile(node.parent) ? topLevel : nested;
+        declarations.push({ ...named, from: node.getStart(file), to: node.getEnd() });
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -32,11 +47,6 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
 }
 
 function namedDeclaration(ts: typeof tsType, node: tsType.Node) {
-  if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) {
-    const { flags, declarations } = node.declarationList;
-    const kind = flags & ts.NodeFlags.Const ? "const" : flags & ts.NodeFlags.Let ? "let" : "var";
-    return { kind, name: declarations.map((item) => item.name.getText()).join(", ") };
-  }
   const named = (kind: string, name: tsType.DeclarationName | undefined) =>
     name && ts.isIdentifier(name) ? { name: name.text, kind } : undefined;
   if (ts.isFunctionDeclaration(node)) return named("function", node.name);

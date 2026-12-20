@@ -676,11 +676,17 @@ describe("buildReviewContext", () => {
 
   it.each([
     { declaration: "export { calculate as quote };", term: "quote", clause: "{ quote }" },
+    {
+      declaration: "export { calculate as quote, limit };",
+      definition: "const limit = 4,\n  calculate = () => { return 1; };",
+      term: "quote",
+      clause: "{ quote }",
+    },
     { declaration: "export { calculate as default };", term: "default", clause: "quote" },
     { declaration: "export default calculate;", term: "calculate", clause: "quote" },
   ])(
     "prioritizes direct callers for $declaration under excerpt pressure",
-    async ({ declaration, term, clause }) => {
+    async ({ declaration, definition, term, clause }) => {
       const root = await createGitRepository();
       process.chdir(root);
       const source = [
@@ -688,7 +694,7 @@ describe("buildReviewContext", () => {
         "export const bravo = 1;",
         "export const charlie = 1;",
         "export const delta = 1;",
-        "function calculate() { return 1; }",
+        definition ?? "function calculate() { return 1; }",
         declaration,
         "",
       ].join("\n");
@@ -712,6 +718,29 @@ describe("buildReviewContext", () => {
       expect(renderReviewContext(context)).toContain("charge(quote());");
     },
   );
+
+  it("prioritizes a changed named export even when the default has the same display name", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      "function price() { return 0; }",
+      "export default price;",
+      "function quote() { return 1; }",
+      "export { quote as price };",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`default${i}.ts`, 'import price from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("return 1", "return 2"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(renderReviewContext(context)).toContain("charge(price());");
+  });
 
   it("separates aliased default imports from named exports and star re-exports", async () => {
     const root = await createGitRepository();
@@ -1313,6 +1342,22 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("173: Setting 173");
     expect(rendered).not.toContain("181: ");
     expect(rendered).not.toContain("Changed lines:");
+  });
+
+  it.each([
+    ["api.ts", "export", "function calculate() { return 1; }"],
+    ["api.py", "@cached", "def calculate(): return 1"],
+  ])("keeps the declaration when removing its prefix in %s", async (path, prefix, body) => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile(path, `\n${prefix}\n${body}\n`);
+    await commitAll(root, "base");
+    await writeFile(path, `\n${body}\n`);
+    await execa("git", ["add", path]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.changedFiles[0]?.astSymbols).toMatchObject([
+      { name: "calculate", startLine: 2 },
+    ]);
   });
 
   it("keeps a deletion boundary as nearby context without marking the next declaration changed", async () => {

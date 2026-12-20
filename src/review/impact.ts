@@ -354,39 +354,31 @@ function referenceQueries(
     const oid = graph.files.get(target);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
-    // Named exports use their public names, while named default declarations keep
-    // their declaration names. Imports of a default still use "default".
-    const exportsByTerm = new Map<string, Set<string>>();
-    const termsByLocalName = new Map<string, string[]>();
+    // A default declaration and a named export can share a display term.
+    // Rank their callers by public export name before grouping them for display.
+    const termsByExport = new Map<string, string>();
+    const changedLocals = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
+    const changed = new Set<string>();
     for (const binding of bindings.exports) {
       if (binding.kind === "star" || !binding.name) continue;
-      const names = exportsByTerm.get(binding.name) ?? new Set<string>();
-      names.add(binding.kind === "default" ? "default" : binding.name);
-      exportsByTerm.set(binding.name, names);
+      const name = binding.kind === "default" ? "default" : binding.name;
       const localName = binding.kind === "default" ? binding.name : binding.localName;
-      if (localName) {
-        const terms = termsByLocalName.get(localName) ?? [];
-        terms.push(binding.name);
-        termsByLocalName.set(localName, terms);
-      }
+      termsByExport.set(name, binding.name);
+      if (localName && changedLocals.has(localName)) changed.add(name);
     }
     const sites = importSitesByName(hits);
-    const changed = new Set(
-      changedFile.astSymbols.flatMap((symbol) => termsByLocalName.get(symbol.name) ?? []),
-    );
-    const candidates = new Set([...changed, ...exportsByTerm.keys()]);
-    let selected = 0;
-    for (const term of candidates) {
-      const names = exportsByTerm.get(term);
-      if (!names || term.length < 3) continue;
+    const candidates = new Set([...changed, ...termsByExport.keys()]);
+    const selected = new Set<string>();
+    for (const name of candidates) {
+      const term = termsByExport.get(name);
+      if (!term || term.length < 3 || (selected.size >= 4 && !selected.has(term))) continue;
       // A star re-export forwards named exports but excludes the default.
-      const direct = [...names].flatMap((name) => sites.direct.get(name) ?? []);
-      const stars = names.has(term) && term !== "default" ? sites.stars : [];
-      const indirect = sites.namespace.concat(stars);
+      const direct = sites.direct.get(name) ?? [];
+      const indirect = name === "default" ? sites.namespace : sites.namespace.concat(sites.stars);
       if (!direct.length && !indirect.length) continue;
-      const queries = changed.has(term) ? changedExports : fallback;
+      const queries = changed.has(name) ? changedExports : fallback;
       queries.push({ term, direct, hits: indirect });
-      if (++selected === 4) break;
+      selected.add(term);
     }
   }
   return modules.concat(changedExports, fallback);

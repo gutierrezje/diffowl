@@ -34,6 +34,23 @@ it("keeps TypeScript import-equals dependencies outside the changed lines", asyn
   expect(analysis.imports).toEqual([statement]);
 });
 
+it("keeps each changed top-level TypeScript declarator at its own source span", async () => {
+  const source = [
+    "export const alpha = 1,",
+    "  beta =",
+    "    2,",
+    "  gamma = 3;",
+    "export const alone = 4;",
+  ].join("\n");
+  const analysis = await analyzeSource("values.ts", source, [1, 3, 4, 5]);
+  expect(analysis.astSymbols).toMatchObject([
+    { name: "alpha", text: "alpha = 1", startLine: 1, endLine: 1 },
+    { name: "beta", text: "beta =\n    2", startLine: 2, endLine: 3 },
+    { name: "gamma", text: "gamma = 3", startLine: 4, endLine: 4 },
+    { name: "alone", text: "export const alone = 4;", startLine: 5, endLine: 5 },
+  ]);
+});
+
 it("distinguishes a failed parser from a language without one", async () => {
   const loader = vi.spyOn(grammars.get("go")!, "load").mockRejectedValue(new Error("unavailable"));
   try {

@@ -17,7 +17,7 @@ import {
   type DiffResult,
 } from "../git/diff.js";
 import { analyzeSource } from "./ast/index.js";
-import { truncateText } from "./context-excerpts.js";
+import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
@@ -55,7 +55,6 @@ const NEARBY_LINE_RADIUS = 10;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
 const MAX_INLINE_FILE_LINES = 80;
-const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 const MIN_CHANGED_RATIO_FOR_INLINE_CONTENT = 0.4;
 
 const LOCKFILE_EXCLUDES = new Set([
@@ -239,7 +238,7 @@ async function buildChangedFileContext(
   }
 
   const anchors = lines?.anchors ?? [];
-  const analysis = await analyzeSource(file.path, loaded.content, changedLines, anchors);
+  const analysis = await analyzeSource(file.path, loaded.content, changedLines, lines?.removed);
   const content = changedFileContent(
     file,
     loaded.content,
@@ -375,6 +374,7 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
 
 interface ChangedLines {
   added: number[];
+  removed: Map<number, string[]>;
   edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
@@ -428,11 +428,24 @@ function getChangedLinesByFile(rawDiff: string): Map<string, ChangedLines> {
     const prefix = line.slice(0, width);
     if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) continue;
     if (prefix.includes("+") || prefix.includes("-")) {
-      const lines = changed.get(currentPath) ?? { added: [], anchors: [], edits: [] };
-      lines.edits.push(line.slice(width));
+      const lines: ChangedLines = changed.get(currentPath) ?? {
+        added: [],
+        anchors: [],
+        edits: [],
+        removed: new Map(),
+      };
+      const text = line.slice(width);
+      lines.edits.push(text);
       // A run of removed lines points at a single position in the post-image.
       if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
-      if (prefix.includes("+")) lines.added.push(newLine);
+      if (prefix.includes("+")) {
+        lines.added.push(newLine);
+      } else {
+        const removed = lines.removed.get(newLine) ?? [];
+        // A combined diff has no single pre-image to reconstruct.
+        if (!combinedParentCount) removed.push(text);
+        lines.removed.set(newLine, removed);
+      }
       changed.set(currentPath, lines);
     }
     if (!prefix.includes("-")) newLine++;
