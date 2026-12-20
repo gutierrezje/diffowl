@@ -5,6 +5,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedDiff,
+  withStagedIndex,
   parseDiffPatches,
   type DiffFile,
   type DiffResult,
@@ -91,14 +92,17 @@ export async function loadReviewSnapshot(
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
     case "staged": {
-      const index = await readGitEntries(root, null);
+      const { index, diff } = await withStagedIndex(root, async (env) => ({
+        index: await readGitEntries(root, null, { env }),
+        diff: await getStagedDiff(root, { env }),
+      }));
       return {
         root,
         target,
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff: await getStagedDiff(root),
+        diff,
         source: createGitContextSource(root, { kind: "staged", index }),
       };
     }

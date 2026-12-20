@@ -1,7 +1,7 @@
 import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
@@ -218,7 +218,31 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
   return stdout.trim().split(/\s+/).slice(1);
 }
 
+/** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
+export async function withStagedIndex<T>(
+  root: string,
+  read: (env: NodeJS.ProcessEnv) => Promise<T>,
+) {
+  const { stdout: index } = await execa(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    { cwd: root },
+  );
+  const scratch = await mkdtemp(join(tmpdir(), "diffowl-index-"));
+  try {
+    const copy = join(scratch, "index");
+    await copyFile(index, copy).catch((error: NodeJS.ErrnoException) => {
+      // A new repository may not have an index yet. Git treats a missing index as empty.
+      if (error.code !== "ENOENT") throw error;
+    });
+    return await read({ GIT_INDEX_FILE: copy });
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
 export interface StagedDiffOptions {
+  env?: NodeJS.ProcessEnv;
   /**
    * Kills the git process and rejects after this many milliseconds. Off by default, because the
    * interactive review path should wait for whatever the repository's diff drivers need. Callers

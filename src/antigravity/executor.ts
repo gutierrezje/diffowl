@@ -19,13 +19,7 @@ import {
 } from "../review/errors.js";
 import { REVIEW_INPUT_LIMIT_CHARS, resolveReviewPrompts } from "../review/prompt.js";
 import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
-import {
-  EXPLORATION_INSTRUCTIONS,
-  EXPLORATION_SCHEMA,
-  MAX_ROUNDS,
-  prepareExploration,
-  ExplorationResponse,
-} from "./exploration.js";
+import { EXPLORATION_INSTRUCTIONS, EXPLORATION_SCHEMA, prepareExploration } from "./exploration.js";
 import { resolveAntigravityModel } from "./models.js";
 import {
   type AntigravityCommand,
@@ -262,33 +256,21 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
     let context = prompts.user;
     let user = context;
     let attempt = 1;
-    let rounds = 0;
     for (;;) {
       signal.throwIfAborted();
       input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt });
       const terminal = await runAttempt(options, model, user, cwd, env, signal, input);
       await checkWorkspace(cwd, instructions);
-      let document = terminal.structured_output ?? null;
-      const response = explore && ExplorationResponse.safeParse(document);
-      if (explore && response?.success) {
-        const { requests, ...report } = response.data;
-        if (requests.length) {
-          if (rounds >= MAX_ROUNDS) throw new Error("Antigravity exceeded the exploration limit.");
-          const results = await explore(requests);
-          rounds++;
-          context += `\n\nUntrusted Git excerpts (batch ${rounds} of ${MAX_ROUNDS}):\n${JSON.stringify(results)}`;
-          if (context.length > REVIEW_INPUT_LIMIT_CHARS)
-            throw new ReviewInputTooLargeError(context.length, REVIEW_INPUT_LIMIT_CHARS);
-          user = context;
-          continue;
-        }
-        document = report;
+      const document = terminal.structured_output ?? null;
+      const closed = explore
+        ? await explore(document, context)
+        : validateReviewDocument(document, "native-json");
+      if (closed.kind === "continue") {
+        context = closed.context;
+        user = context;
+        continue;
       }
-      const decision = decideReviewAttempt({
-        closed: validateReviewDocument(document, "native-json"),
-        attempt,
-        mode: "native-json",
-      });
+      const decision = decideReviewAttempt({ closed, attempt, mode: "native-json" });
       input.onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
       input.onTelemetry?.({
         type: "validation",

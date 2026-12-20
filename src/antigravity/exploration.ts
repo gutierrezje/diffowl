@@ -2,15 +2,21 @@ import { execa } from "execa";
 import { z } from "zod";
 import { MAX_CONTEXT_FILE_BYTES, reviewFileFilter } from "../review/context.js";
 import { isCodePath } from "../review/ast/index.js";
-import { readGitEntries } from "../review/context-source.js";
-import { REVIEW_DOCUMENT_OUTPUT_SCHEMA } from "../review/document.js";
+import { gitFileEntries, readGitEntries } from "../review/context-source.js";
+import {
+  type ClosedReview,
+  type JsonValue,
+  REVIEW_DOCUMENT_OUTPUT_SCHEMA,
+  validateReviewDocument,
+} from "../review/document.js";
+import { REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions } from "../review/types.js";
 
 const MAX_REQUESTS = 4;
 const MAX_SEARCH_FILES = 10_000;
 const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
 const MAX_MATCHES = 16;
-export const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 3;
 const Requests = z
   .array(
     z.strictObject({
@@ -21,7 +27,7 @@ const Requests = z
   )
   .max(MAX_REQUESTS);
 
-export const ExplorationResponse = z.object({ requests: Requests }).catchall(z.json());
+const ExplorationResponse = z.object({ requests: Requests }).catchall(z.json());
 
 export const EXPLORATION_SCHEMA = {
   ...REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -49,29 +55,48 @@ export async function prepareExploration(
   const staged = source.kind === "git-index";
   if (staged !== (review.target.kind === "staged"))
     throw new Error("Antigravity snapshot does not match the review target.");
-  const listing = await readGitEntries(root, staged ? null : source.sha, signal);
+  const listing = await readGitEntries(root, staged ? null : source.sha, { signal });
   if (staged && listing !== source.index)
     throw new Error(
       "The Git index changed while preparing the Antigravity review. Retry the review.",
     );
   const files = new Map<string, string>();
   const shouldReviewFile = reviewFileFilter(review.config);
-  for (const entry of listing.split("\0")) {
-    // Regular blobs only. Omit symlinks, submodules and unmerged index stages.
-    const match = /^100(?:644|755) (?:blob )?([a-f0-9]{40}|[a-f0-9]{64})(?: 0)?\t(.+)$/s.exec(
-      entry,
-    );
-    if (!match) continue;
-    const path = match[2]!;
+  for (const { mode, path, oid } of gitFileEntries(listing)) {
+    if (mode !== "100644" && mode !== "100755") continue;
     if (
       !isCodePath(path) ||
       /(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(path)
     )
       continue;
-    if (shouldReviewFile(path)) files.set(path, match[1]!);
+    if (shouldReviewFile(path)) files.set(path, oid);
   }
 
-  return async (requests: z.output<typeof Requests>) => {
+  let rounds = 0;
+  return async (
+    document: JsonValue,
+    context: string,
+  ): Promise<ClosedReview | { kind: "continue"; context: string }> => {
+    const response = ExplorationResponse.safeParse(document);
+    if (!response.success)
+      return invalidRequests("Supply a valid requests array. Use requests: [] for a final review.");
+    const { requests, ...report } = response.data;
+    if (!requests.length) return validateReviewDocument(report, "native-json");
+    if (rounds >= MAX_ROUNDS) throw new Error("Antigravity exceeded the exploration limit.");
+
+    const header = `\n\nUntrusted Git excerpts (batch ${rounds + 1} of ${MAX_ROUNDS}):\n`;
+    const notice = "\n[Excerpts truncated. Submit the review with requests: [].]";
+    const room = REVIEW_INPUT_LIMIT_CHARS - context.length - header.length;
+    if (room <= notice.length)
+      return invalidRequests("No more context fits. Submit the review with requests: [].");
+
+    const text = JSON.stringify(await lookup(requests));
+    rounds++;
+    const excerpt = text.length <= room ? text : text.slice(0, room - notice.length) + notice;
+    return { kind: "continue", context: context + header + excerpt };
+  };
+
+  async function lookup(requests: z.output<typeof Requests>) {
     const results = requests.map((request) => ({ request, matches: new Array<string>() }));
     const entries = new Map<string, string>();
     for (const { kind, value } of requests) {
@@ -119,7 +144,11 @@ export async function prepareExploration(
         break;
     }
     return results;
-  };
+  }
+}
+
+function invalidRequests(message: string): ClosedReview {
+  return { kind: "invalid", issues: [{ locator: "requests", message }] };
 }
 
 // The bulk reader drains skipped blobs. Check sizes first so a single oversized

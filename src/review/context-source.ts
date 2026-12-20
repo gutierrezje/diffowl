@@ -97,9 +97,23 @@ export function createGitContextSource(
   target: { kind: "staged"; index?: string } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
-  const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths);
+  const pinned =
+    target.kind === "staged" && target.index !== undefined
+      ? new Map(Array.from(gitFileEntries(target.index), (entry) => [entry.path, entry]))
+      : undefined;
+  const fileModes = async (paths: readonly string[]) => {
+    if (!pinned) return readGitFileModes(root, target, paths);
+    const modes = new Map<string, string>();
+    for (const path of paths) {
+      const entry = pinned.get(path);
+      if (entry) modes.set(path, entry.mode);
+    }
+    return modes;
+  };
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
-    const object = `${treeish}${path}`;
+    const object = pinned ? pinned.get(path)?.oid : `${treeish}${path}`;
+    if (!object)
+      return { status: "skipped", reason: "Git object unavailable in the staged snapshot" };
     try {
       const { stdout: sizeOutput } = await execa("git", ["cat-file", "-s", object], {
         cwd: root,
@@ -107,7 +121,7 @@ export function createGitContextSource(
       const size = Number(sizeOutput.trim());
       if (Number.isFinite(size) && size > maxBytes) return tooLarge(size, maxBytes);
 
-      const { stdout } = await execa("git", ["show", object], {
+      const { stdout } = await execa("git", ["cat-file", "blob", object], {
         cwd: root,
         maxBuffer: maxBytes,
         stripFinalNewline: false,
@@ -129,8 +143,7 @@ export function createGitContextSource(
       },
       async listModules(signal) {
         return parseModuleList(
-          target.index ?? (await readGitEntries(root, null, signal)),
-          /^(?:100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s,
+          target.index ?? (await readGitEntries(root, null, { signal })),
           signal,
         );
       },
@@ -146,11 +159,7 @@ export function createGitContextSource(
       return readGitModules(root, entries, maxBytes, signal);
     },
     async listModules(signal) {
-      return parseModuleList(
-        await readGitEntries(root, target.sha, signal),
-        /^\d+ blob ([0-9a-f]{40})\t(.*)$/s,
-        signal,
-      );
+      return parseModuleList(await readGitEntries(root, target.sha, { signal }), signal);
     },
   };
 }
@@ -241,28 +250,38 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
   return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
 }
 
-export async function readGitEntries(root: string, commit: string | null, signal?: AbortSignal) {
+/** NUL-delimited ls-tree or stage-zero ls-files entries. Ignore unmerged index stages. */
+export function* gitFileEntries(listing: string) {
+  for (const entry of listing.split("\0")) {
+    const match = /^(\d{6}) (?:(?:blob|commit) )?([0-9a-f]{40}|[0-9a-f]{64})(?: 0)?\t(.+)$/s.exec(
+      entry,
+    );
+    if (match) yield { mode: match[1]!, oid: match[2]!, path: match[3]! };
+  }
+}
+
+export async function readGitEntries(
+  root: string,
+  commit: string | null,
+  options: { signal?: AbortSignal | undefined; env?: NodeJS.ProcessEnv } = {},
+) {
   const args =
     commit === null
       ? ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"]
       : ["ls-tree", "-r", "-z", "--full-tree", commit, "--"];
-  const { stdout } = await execa("git", args, gitListOptions(root, signal));
+  const { stdout } = await execa("git", args, {
+    ...gitListOptions(root, options.signal),
+    ...(options.env && { env: options.env }),
+  });
   return stdout;
 }
 
-function parseModuleList(
-  stdout: string,
-  pattern: RegExp,
-  signal?: AbortSignal,
-): ReadonlyMap<string, string> {
+function parseModuleList(listing: string, signal?: AbortSignal) {
   const modules = new Map<string, string>();
-  for (const entry of stdout.split("\0")) {
+  for (const entry of gitFileEntries(listing)) {
     signal?.throwIfAborted();
-    const match = entry.match(pattern);
-    if (!match) continue;
-    const path = toPosixGitPath(match[2]!);
-    if (!isTsModulePath(path)) continue;
-    modules.set(path, match[1]!);
+    const path = toPosixGitPath(entry.path);
+    if (entry.mode !== "160000" && isTsModulePath(path)) modules.set(path, entry.oid);
   }
   return modules;
 }

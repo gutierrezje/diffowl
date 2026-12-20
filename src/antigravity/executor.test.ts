@@ -165,10 +165,32 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" });
     await writeFile(join(setup.directory, "sample.ts"), "later edit");
     await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
+    expect(await snapshot.source.read("sample.ts", 100)).toEqual({
+      status: "loaded",
+      content: "export const value = 1;\n",
+    });
     await expect(run(setup, "success", {}, { depth: "default", snapshot })).rejects.toThrow(
       "index changed",
     );
   });
+
+  it("requires an explicit final response and fits extra evidence around the complete diff", async () => {
+    const setup = await repository();
+    await writeFile(join(setup.directory, "sample.ts"), "start-of-excerpt" + "x".repeat(12_000));
+    await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
+    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" });
+    const options = { depth: "default", snapshot } as const;
+    const repaired = await run(setup, "missing-requests", {}, options);
+    expect(repaired.review.report.summary).toBe("Repaired review");
+    const evidence = join(setup.root, "bounded.json");
+    const userPrompt = "Complete diff".padEnd(REVIEW_INPUT_LIMIT_CHARS - 400, "x");
+    await run(setup, "bounded", { MOCK_AGY_EVIDENCE: evidence }, { ...options, userPrompt });
+    const { prompt } = JSON.parse(await readFile(evidence, "utf8"));
+    expect(prompt.message.content.startsWith(userPrompt)).toBe(true);
+    expect(prompt.message.content).toContain("start-of-excerpt");
+    expect(prompt.message.content).toContain("truncated");
+    expect(prompt.message.content.length).toBeLessThanOrEqual(REVIEW_INPUT_LIMIT_CHARS);
+  }, 15_000);
 
   it("never publishes an unfinished request loop as an empty review", async () => {
     const setup = await repository();

@@ -110,6 +110,16 @@ if (args.includes("--version")) {
       mode === "invalid" || ((mode === "retry" || mode === "retry-write") && !repairing)
         ? { summary: "Incomplete" }
         : { summary: repairing ? "Repaired review" : "Synthetic review", findings: [] };
+    const schema = JSON.parse(args[args.indexOf("--json-schema") + 1]);
+    if (schema.properties.requests && (mode !== "missing-requests" || repairing))
+      structured_output.requests = [];
+    if (mode === "bounded" && !prompt.message.content.includes("Untrusted Git excerpts")) {
+      structured_output = {
+        summary: "",
+        findings: [],
+        requests: [{ kind: "read", value: "sample.ts", line: 1 }],
+      };
+    }
     if (mode === "explore" || mode === "endless") {
       const content = prompt.message.content;
       const read = (value, line = 1) => ({ kind: "read", value, line });
