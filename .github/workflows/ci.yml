@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build & Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
@@ -46,6 +50,7 @@ jobs:
         run: pnpm install --frozen-lockfile ${{ matrix.os == 'windows-2022' && '--package-import-method=copy' || '' }}
 
       - name: Run linter & static typecheck
+        if: matrix.node-version == '22.14.0'
         run: pnpm run lint
 
       - name: Check formatting
