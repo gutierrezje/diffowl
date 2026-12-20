@@ -82,6 +82,23 @@ describe("OpenCode v1 reply ownership", () => {
       expect(extractSessionMessageResult({ data }, { promptId: "now" })).toMatchObject(expected);
     }
   });
+
+  it.each([false, true])(
+    "keeps the latest owned reply with no text (completed=$0)",
+    (completed) => {
+      const latest = reply("now", "B", "", {
+        finish: "",
+        time: completed ? { created: 2, completed: 3 } : { created: 2 },
+      });
+      latest.parts.length = 0;
+      expect(
+        extractSessionMessageResult(
+          { data: [reply("now", "A", valid("OLD")), latest] },
+          { promptId: "now" },
+        ),
+      ).toMatchObject({ kind: "text", messageId: "B", text: "", completed });
+    },
+  );
 });
 
 type Prompt = (send: SendEvent, parent: string) => void;
@@ -90,6 +107,45 @@ const rejectFirst: Prompt = (send, id) => stream(send, reply(id, "A", invalid, u
 const finish: Prompt = (send, id) => stream(send, reply(id, "C", valid("REPAIRED"), usage(3)));
 
 describe("OpenCode v1 retry transport", () => {
+  it.each([false, true])(
+    "keeps recovered parts when another part is cleared (previously present=$0)",
+    async (present) => {
+      let published = false;
+      let retries = 0;
+      const result = await review(
+        [
+          () => {},
+          (send, id) => {
+            retries++;
+            finish(send, id);
+          },
+        ],
+        {
+          onMessages: (res, id, send) => {
+            const recovered = reply(id, "A", valid("RECOVERED"), { finish: "" });
+            if (present)
+              recovered.parts.push({ ...recovered.parts[0]!, id: "another-part", text: "discard" });
+            json(res, [recovered]);
+            if (published) return;
+            published = true;
+            setTimeout(() => {
+              send({
+                type: "message.part.updated",
+                properties: {
+                  part: { ...recovered.parts[0], id: "another-part", text: "" },
+                },
+              });
+              send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
+              send(idle);
+            }, 25);
+          },
+        },
+      );
+      expect(result.review.report.summary).toBe("RECOVERED");
+      expect(retries).toBe(0);
+    },
+  );
+
   it.each([
     { previous: "OLDER", current: "NEWER" },
     { previous: "SUPERSEDED", current: "CURRENT" },

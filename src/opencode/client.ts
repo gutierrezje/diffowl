@@ -74,7 +74,12 @@ const TextPartSchema = z.object({
   messageID: z.string(),
   text: z.string(),
 });
-const SessionTextPartSchema = z.object({ type: z.literal("text"), text: z.string() });
+const SessionTextPartSchema = z.object({
+  type: z.literal("text"),
+  text: z.string(),
+  id: z.string().optional(),
+  messageID: z.string().optional(),
+});
 const StoredAssistantModelSchema = z.object({
   info: z.object({ providerID: z.string().min(1), modelID: z.string().min(1) }),
 });
@@ -383,6 +388,8 @@ export async function runReview(
       }),
     );
     let sessionFailure: Error | undefined;
+    const assistants = new Map<string, ReviewTextSource>();
+    const textParts = new Map<string, Map<string, string>>();
     const settlement = createReviewSettlementCoordinator({
       timeoutMs: remainingTimeoutMs(),
       reconcile: () =>
@@ -395,6 +402,17 @@ export async function runReview(
           usageByMessageId,
         ),
       onAbort: () => undefined,
+      onHistory: ({ messageId, parts, model, createdAt, completed }) => {
+        if (!messageId) return;
+        const source = assistants.get(messageId) ?? { messageId };
+        if (model !== undefined) source.model = model;
+        if (createdAt !== undefined) source.createdAt = createdAt;
+        source.completed ||= completed === true;
+        assistants.set(messageId, source);
+        if (!parts) return;
+        // Accepted history and subsequent stream updates share the same part identities.
+        textParts.set(messageId, new Map(parts));
+      },
       onText: (text) => {
         onProgress?.({
           type: "output",
@@ -434,8 +452,8 @@ export async function runReview(
       promise,
       settlement,
       onSessionFailure,
-      assistants: new Map<string, ReviewTextSource>(),
-      textParts: new Map<string, Map<string, string>>(),
+      assistants,
+      textParts,
     };
   };
 
@@ -703,18 +721,23 @@ export function extractSessionMessageResult(
 
     if (isIntermediateStep(info.finish)) return { kind: "intermediate", ...source, messageId };
     source.completed = info.time?.completed !== undefined || !!info.finish;
-    if (!Array.isArray(parts)) continue;
     const textParts: string[] = [];
-    for (const part of parts) {
+    const identifiedParts = new Map<string, string>();
+    for (const part of parts ?? []) {
       const parsedPart = SessionTextPartSchema.safeParse(part);
-      if (parsedPart.success) textParts.push(parsedPart.data.text);
+      if (!parsedPart.success) continue;
+      const { id, messageID, text } = parsedPart.data;
+      if (messageID !== undefined && messageID !== messageId) continue;
+      textParts.push(text);
+      if (id) identifiedParts.set(id, text);
     }
     const text = textParts.join("");
-    if (text) {
-      const model = StoredAssistantModelSchema.safeParse(data[index]);
-      if (model.success) source.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
-      return { kind: "text", text, ...source };
-    }
+    const model = StoredAssistantModelSchema.safeParse(data[index]);
+    if (model.success) source.model = `${model.data.info.providerID}/${model.data.info.modelID}`;
+    // Without complete, unique IDs, a later part update cannot be matched safely.
+    return identifiedParts.size === textParts.length && identifiedParts.size > 0
+      ? { kind: "text", text, ...source, parts: identifiedParts }
+      : { kind: "text", text, ...source };
   }
 
   return { kind: "empty" };

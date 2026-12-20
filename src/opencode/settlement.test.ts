@@ -275,6 +275,38 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each([
+    { last: empty, text: "" },
+    { last: saved, text: "partial B" },
+  ])(
+    "never falls back to A after the idle read observed B ($last.kind)",
+    async ({ last, text }) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const pending = deferred<ReconciliationResult>();
+      const idle = deferred<ReconciliationResult>();
+      let history = pending.promise;
+      const coordinator = createCoordinator(outcome, { reconcile: () => history });
+      const assertion = expect(outcome.promise).rejects.toThrow("Review timed out");
+      coordinator.acceptAssistantMessage(finished);
+      coordinator.setSessionIdle(true);
+      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
+      history = idle.promise;
+      pending.resolve(empty);
+      await vi.advanceTimersByTimeAsync(0);
+      coordinator.timeout();
+      history = Promise.resolve(last);
+      idle.resolve({
+        kind: "text",
+        messageId: "B",
+        createdAt: 3,
+        text,
+        completed: false,
+      });
+      await assertion;
+    },
+  );
+
   it("passes a completed unmarked reply to validation when the stream closes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();

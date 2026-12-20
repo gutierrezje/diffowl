@@ -30,15 +30,16 @@ export type ReviewTextSource = {
   createdAt?: number;
   completed?: boolean;
   intermediate?: boolean;
-  reconciled?: boolean;
 };
 
 export type ReconciliationResult =
   | { kind: "empty" }
   | { kind: "intermediate"; messageId: string; createdAt?: number }
-  | ({ kind: "text"; text: string } & ReviewTextSource)
+  | ({ kind: "text"; text: string; parts?: Map<string, string> } & ReviewTextSource)
   | ({ kind: "review-error"; error: Error } & ReviewTextSource)
   | { kind: "transport-error"; error: Error };
+
+type HistoryText = Extract<ReconciliationResult, { kind: "text" }>;
 
 type SettlementOutcome =
   | { kind: "resolve"; text: string; source?: ReviewTextSource }
@@ -52,6 +53,7 @@ export function createReviewSettlementCoordinator(options: {
   reconcile: () => Promise<ReconciliationResult>;
   onAbort: () => void;
   onText?: (text: string) => void;
+  onHistory?: (result: HistoryText) => void;
   resolve: (text: string, source?: ReviewTextSource) => void;
   reject: (error: Error) => void;
   reconciliationIntervalMs?: number;
@@ -122,7 +124,7 @@ export function createReviewSettlementCoordinator(options: {
     return true;
   };
 
-  const acceptText = (text: string | undefined, source?: ReviewTextSource) => {
+  const acceptText = (text: string | undefined, source?: ReviewTextSource | HistoryText) => {
     const incomingId = source?.messageId;
     if (settled) return false;
     if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
@@ -151,15 +153,16 @@ export function createReviewSettlementCoordinator(options: {
 
     // A read started before a finish event can contain the missing text
     // without the finish. Keep both observations for this message only.
-    const finalSnapshot = source?.reconciled && source.completed;
+    const history = source && "kind" in source && source.kind === "text" ? source : undefined;
+    const finalSnapshot = history?.completed;
     if (completion === "stored" && !finalSnapshot) return false;
     if (finalSnapshot) completion = "stored";
     else if (source?.completed) completion = "streamed";
     else if (source?.completed === false) completion ??= "streaming";
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
-    if (!source?.reconciled && text !== undefined) {
-      const previous = streamedText ?? (text === "" && fullResponse ? fullResponse : undefined);
+    if (!history && text !== undefined) {
+      const previous = streamedText ?? (fullResponse || undefined);
       if (previous !== undefined && text !== previous) {
         streamRevision = Symbol();
         if (withdrawn && !text.startsWith(previous) && !withdrawn.includes(previous)) {
@@ -169,20 +172,21 @@ export function createReviewSettlementCoordinator(options: {
       }
       streamedText = text;
     }
-    const candidate = source?.reconciled ? text : streamedText;
+    const candidate = history ? text : streamedText;
     if (
       candidate !== undefined &&
       candidate !== fullResponse &&
-      (!source?.reconciled || finalSnapshot || candidate.length >= fullResponse.length)
+      (!history || finalSnapshot || candidate.length >= fullResponse.length)
     ) {
-      if (source?.reconciled && incomingId === undefined) {
+      if (history && incomingId === undefined) {
         currentMessageId = undefined;
         currentCreatedAt = undefined;
-        currentModel = source.model;
+        currentModel = history.model;
       }
       fullResponse = candidate;
       options.onText?.(fullResponse);
     }
+    if (history && candidate === fullResponse) options.onHistory?.(history);
     if (incomingId !== undefined && source?.createdAt !== undefined)
       currentCreatedAt = source.createdAt;
     if (source?.model !== undefined && (incomingId !== undefined || candidate === fullResponse))
@@ -215,6 +219,17 @@ export function createReviewSettlementCoordinator(options: {
     };
     // A superseded step still identifies a tool, even if a refresh replaces this read.
     if (read.result.kind === "intermediate") intermediateIds.add(read.result.messageId);
+    // A newer unfinished reply supersedes the old finish even if a refresh fails.
+    const observed = usableResult(read);
+    if (
+      !settled &&
+      observed.kind === "text" &&
+      observed.completed === false &&
+      observed.messageId &&
+      observed.messageId !== currentMessageId
+    ) {
+      acceptText(observed.text, observed);
+    }
     return read;
   };
 
@@ -278,17 +293,6 @@ export function createReviewSettlementCoordinator(options: {
     try {
       const startedBeforeDeadline = !timeoutRequested;
       let poll = await readSnapshot();
-      // A newer unfinished reply supersedes the old finish even if a refresh fails.
-      const observed = usableResult(poll);
-      if (
-        !settled &&
-        observed.kind === "text" &&
-        observed.completed === false &&
-        observed.messageId &&
-        observed.messageId !== currentMessageId
-      ) {
-        acceptText(observed.text, { ...observed, reconciled: true });
-      }
       // Idle and the deadline can overlap. Each gets at most one refresh,
       // including when the deadline fires during the idle read.
       if (!settled && !timeoutRequested && idleAfterFinish && needsRefresh(poll)) {
@@ -306,8 +310,7 @@ export function createReviewSettlementCoordinator(options: {
         settle({ kind: "reject", error: result.error });
         return;
       }
-      if (result.kind === "text" && acceptText(result.text, { ...result, reconciled: true }))
-        return;
+      if (result.kind === "text" && acceptText(result.text, result)) return;
       // A poll already in flight at idle can miss a suffix saved just
       // before idle. Give history one read after that boundary before
       // using the finished stream reply, even if history is still partial.
