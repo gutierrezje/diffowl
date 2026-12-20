@@ -102,10 +102,13 @@ describe("repository guard", () => {
     const directory = await repository();
     const project = join(directory, "pkg");
     await mkdir(project);
-    await writeFile(join(directory, ".gitignore"), "*.ignored\n");
+    await writeFile(join(directory, ".gitignore"), "*.ignored\n.diffowl/\n");
     const files = ["local.ts", "../root.ts", "local.ignored", "../root.ignored"];
     for (const file of files) await writeFile(join(project, file), "before");
     const before = await captureRepositoryState(project, { ignoredPaths: "metadata" });
+    await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
+    await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "another review");
+    await writeFile(join(directory, ".diffowl", "state.db"), "state");
     for (const file of files) await writeFile(join(project, file), "after");
     const after = await captureRepositoryState(project, { ignoredPaths: "metadata" });
     expect(compareRepositoryStates(before, after)).toEqual({
@@ -120,6 +123,7 @@ describe("repository guard", () => {
     await mkdir(state);
     await writeFile(join(state, "server.pid"), "1");
     await git(directory, ["add", ".diffowl/server.pid"]);
+    await git(directory, ["commit", "-qm", "track server record"]);
     const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
     await writeFile(join(state, "server.pid"), "2");
     await writeFile(join(state, "server.lock"), "");
@@ -128,6 +132,16 @@ describe("repository guard", () => {
       kind: "changed",
       changedPaths: [".diffowl/server.pid"],
     });
+    await git(directory, ["rm", "--cached", ".diffowl/server.pid"]);
+    await mkdir(join(directory, ".git", "info"), { recursive: true });
+    for (const ignore of ["", ".diffowl/\n"]) {
+      await writeFile(join(directory, ".git", "info", "exclude"), ignore);
+      const removed = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(before, removed)).toEqual({
+        kind: "changed",
+        changedPaths: [".diffowl/server.pid"],
+      });
+    }
   });
 
   it("reports a commit-only mutation through the HEAD sentinel", async () => {

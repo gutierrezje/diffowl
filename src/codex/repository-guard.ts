@@ -96,16 +96,18 @@ export async function captureRepositoryState(
   options.signal?.throwIfAborted();
   const statuses = parseStatus(statusOutput, prefix);
   for (const path of ignoredOutput.split("\0")) {
-    if (path !== "") statuses.set(path, "!!");
+    if (path !== "" && !statuses.has(path)) statuses.set(path, "!!");
   }
-  if (options.ignoredPaths === "metadata") {
-    // Runtime files may be ignored or untracked. Keep tracked edits even
-    // when their paths coincide with another review's output.
-    for (const [path, status] of statuses) {
-      if ((status === "!!" || status === "??") && isReviewOutput(path)) statuses.delete(path);
-    }
+  // A hook can write state in the project or an enclosing checkout.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    const local = path.replace(/^(?:\.\.\/)+/, "");
+    if (
+      DIFFOWL_RUNTIME_PATHS.has(local) ||
+      (options.ignoredPaths === "metadata" && isReviewOutput(local))
+    )
+      statuses.delete(path);
   }
-  for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
   const paths = [...statuses.keys()].sort();
   // Large file trees can exceed the process's open-file limit.
   const entries: RepositoryStateEntry[] = [];
@@ -186,9 +188,11 @@ function parseStatus(output: string, prefix: string): Map<string, string> {
     const record = records[index];
     if (record === undefined || record === "") continue;
     const status = record.slice(0, 2);
-    const path = record.slice(3);
-    if (path === "") continue;
-    statuses.set(projectPath(path), status);
+    const path = projectPath(record.slice(3));
+    // git rm --cached can produce both a staged deletion and an untracked
+    // or ignored entry for one path. The tracked change takes precedence.
+    if (path === "" || (status === "??" && statuses.has(path))) continue;
+    statuses.set(path, status);
     if (status.includes("R") || status.includes("C")) {
       const original = records[index + 1];
       if (original !== undefined && original !== "") {
@@ -209,7 +213,7 @@ async function hashPath(
   options.signal?.throwIfAborted();
   const absolutePath = join(directory, path);
   try {
-    if (status === "!!" && options.ignoredPaths === "metadata") {
+    if (options.ignoredPaths === "metadata" && (status === "!!" || status.startsWith("D"))) {
       // Notice replacements, writes and permission changes without opening ignored files.
       const stats = await lstat(absolutePath, { bigint: true });
       return digest(
