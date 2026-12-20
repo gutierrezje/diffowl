@@ -229,6 +229,30 @@ describe("runEvalCaseTrial", () => {
     );
   });
 
+  it("keeps the executor's timings on baseline trials", async () => {
+    const evalCase = await loadEvalCase(join(corpusDir, "missing-validation"));
+    const reportTiming = { phase: "model", label: "Model", ms: 2 };
+    const executorTiming = { phase: "review-run", label: "Review run", ms: 5 };
+
+    const result = await runEvalCaseTrial(
+      evalCase,
+      { mode: "baseline" },
+      {
+        executor: {
+          execute: async () => ({
+            review: {
+              sessionId: "baseline-session",
+              report: { summary: "Baseline.", findings: [], timings: [reportTiming] },
+            },
+            timings: [executorTiming],
+          }),
+        },
+      },
+    );
+
+    expect(result.timings).toEqual(expect.arrayContaining([executorTiming, reportTiming]));
+  }, 30_000);
+
   it("routes multi-step diffowl cases through the identity runner", async () => {
     const evalCase = await loadEvalCase(join(corpusDir, "recognize-same-across-commits"));
     const runReview = vi.fn(

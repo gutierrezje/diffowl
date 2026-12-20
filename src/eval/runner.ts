@@ -412,7 +412,7 @@ async function runBaselineReview(
   const result: EvalReviewOutcome = {
     findings: filtered.findings,
     diagnostics: filtered.diagnostics,
-    timings: reviewResult.report.timings ?? [],
+    timings: [...execution.timings, ...(reviewResult.report.timings ?? [])],
     sessionId: reviewResult.sessionId,
     summary: reviewResult.report.summary,
   };

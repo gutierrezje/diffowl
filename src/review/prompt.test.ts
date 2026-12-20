@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import {
-  REVIEW_AGENT_NATIVE_JSON_PROMPT,
-  REVIEW_AGENT_PROMPT,
-  buildReviewPrompt,
-  resolveReviewPrompts,
-} from "./prompt.js";
+import { buildReviewPrompt, renderReviewAgentPrompt, resolveReviewPrompts } from "./prompt.js";
+
+const REVIEW_AGENT_PROMPT = renderReviewAgentPrompt("marker");
+const REVIEW_AGENT_NATIVE_JSON_PROMPT = renderReviewAgentPrompt("native-json");
 
 const config = {
   server: { port: 4096, auto_start: false },
