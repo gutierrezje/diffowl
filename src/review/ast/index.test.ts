@@ -51,6 +51,44 @@ it("keeps each changed top-level TypeScript declarator at its own source span", 
   ]);
 });
 
+it("distinguishes a shared variable prefix from a single initializer", async () => {
+  const source = "const\n  alpha = 1,\n  beta = 2;\n";
+  const names = async (added: number[], removed?: Map<number, string[]>) =>
+    (await analyzeSource("values.ts", source, added, removed)).astSymbols.map(
+      (symbol) => symbol.name,
+    );
+  expect(await names([2])).toEqual(["alpha"]);
+  expect(await names([1])).toEqual(["alpha", "beta"]);
+  expect(await names([], new Map([[1, ["export"]]]))).toEqual(["alpha", "beta"]);
+  const inline = await analyzeSource(
+    "values.ts",
+    "const alpha = 1,\n  beta = 2;\n",
+    [1],
+    new Map([[1, ["const alpha = 0,"]]]),
+  );
+  expect(inline.astSymbols.map((symbol) => symbol.name)).toEqual(["alpha"]);
+});
+
+it("reports a failed original parse while keeping the current outline", async () => {
+  const grammar = grammars.get("python")!;
+  const loader = vi
+    .spyOn(grammar, "load")
+    .mockResolvedValueOnce(await grammar.load())
+    .mockRejectedValueOnce(new Error("original unavailable"));
+  try {
+    const analysis = await analyzeSource(
+      "api.py",
+      "def calculate(): pass\n",
+      [],
+      new Map([[1, ["@cached"]]]),
+    );
+    expect(analysis.symbols).toEqual(["calculate"]);
+    expect(analysis.degradations).toEqual([{ code: "ast-parser-unavailable", count: 1 }]);
+  } finally {
+    loader.mockRestore();
+  }
+});
+
 it("distinguishes a failed parser from a language without one", async () => {
   const loader = vi.spyOn(grammars.get("go")!, "load").mockRejectedValue(new Error("unavailable"));
   try {

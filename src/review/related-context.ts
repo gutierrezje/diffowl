@@ -28,8 +28,8 @@ export async function findRelatedExcerpts(
   changed: ChangedFileContext[],
   changes: ReadonlyMap<string, { edits: string[] }>,
   include: (path: string) => boolean,
-): Promise<RelatedFileContext[]> {
-  if (!source.readCandidates) return [];
+): Promise<{ excerpts: RelatedFileContext[]; omitted: number }> {
+  if (!source.readCandidates) return { excerpts: [], omitted: 0 };
   const directories = new Map<string, Directory>();
   for (const { file, content, astSymbols } of changed) {
     if (file.status === "renamed" && include(file.oldPath))
@@ -40,7 +40,7 @@ export async function findRelatedExcerpts(
     for (const symbol of astSymbols) scope.declarations.add(symbol.name);
     collectIdentifiers(scope.identifiers, changes.get(file.path)?.edits ?? []);
   }
-  if (!directories.size) return [];
+  if (!directories.size) return { excerpts: [], omitted: 0 };
 
   const select = (paths: Iterable<string>) => {
     const preferred: string[] = [];
@@ -69,10 +69,13 @@ export async function findRelatedExcerpts(
     const match = matchExcerpt(result.path, result.content, scope);
     if (match) matches.push(match);
   }
-  return matches
-    .sort((a, b) => b.names - a.names || b.terms - a.terms)
-    .slice(0, MAX_EXCERPTS)
-    .map((match) => match.excerpt);
+  return {
+    excerpts: matches
+      .sort((a, b) => b.names - a.names || b.terms - a.terms)
+      .slice(0, MAX_EXCERPTS)
+      .map((match) => match.excerpt),
+    omitted: Math.max(0, matches.length - MAX_EXCERPTS),
+  };
 }
 
 // A deleted or renamed path can still appear in surviving source and build files.

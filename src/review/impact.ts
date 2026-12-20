@@ -34,7 +34,7 @@ const REFERENCE_SNIPPET_RADIUS = 2;
 const MAX_REFERENCE_SNIPPET_CHARS = 1_200;
 const MAX_REFERENCE_SNIPPET_FILE_BYTES = 256 * 1024;
 const MAX_PARSE_FILE_BYTES = 512 * 1024;
-const IMPACT_SCHEMA_VERSION = 3;
+const IMPACT_SCHEMA_VERSION = 4;
 
 const BlobCacheRecordSchema = z.object({
   version: z.literal(IMPACT_SCHEMA_VERSION),
@@ -82,6 +82,7 @@ type SnapshotKey =
 
 type ReferenceQuery = {
   term: string;
+  changed?: boolean;
   direct?: readonly ImportSiteHit[];
   hits: readonly ImportSiteHit[];
 };
@@ -314,8 +315,13 @@ async function referencesFromGraph(
   const pending: PendingReference[] = [];
   for (const [term, group] of terms) {
     const seen = new Set<string>();
-    const direct = group.flatMap((query) => query.direct ?? []);
-    for (const hit of direct.concat(group.flatMap((query) => query.hits))) {
+    const changed = group.filter((query) => query.changed);
+    const other = group.filter((query) => !query.changed);
+    const ranked = [changed, other].flatMap((queries) => [
+      ...queries.flatMap((query) => query.direct ?? []),
+      ...queries.flatMap((query) => query.hits),
+    ]);
+    for (const hit of ranked) {
       const key = [hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
@@ -358,16 +364,27 @@ function referenceQueries(
     // Rank their callers by public export name before grouping them for display.
     const termsByExport = new Map<string, string>();
     const changedLocals = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
+    const changedLines = [...changedFile.changedLines].sort((a, b) => a - b);
+    const changedLineSet = new Set(changedLines);
     const changed = new Set<string>();
     for (const binding of bindings.exports) {
       if (binding.kind === "star" || !binding.name) continue;
       const name = binding.kind === "default" ? "default" : binding.name;
       const localName = binding.kind === "default" ? binding.name : binding.localName;
       termsByExport.set(name, binding.name);
-      if (localName && changedLocals.has(localName)) changed.add(name);
+      const editedExport =
+        binding.kind === "named" &&
+        binding.statementLine !== undefined &&
+        (changedLineSet.has(binding.statementLine) ||
+          (binding.sourceLine !== undefined && changedLineSet.has(binding.sourceLine)) ||
+          intersectsChangedLines(changedLines, binding.line, binding.endLine ?? binding.line));
+      if ((localName && changedLocals.has(localName)) || editedExport) changed.add(name);
     }
     const sites = importSitesByName(hits);
-    const candidates = new Set([...changed, ...termsByExport.keys()]);
+    const changedNames = [...changed].sort(
+      (left, right) => Number(sites.direct.has(right)) - Number(sites.direct.has(left)),
+    );
+    const candidates = new Set([...changedNames, ...termsByExport.keys()]);
     const selected = new Set<string>();
     for (const name of candidates) {
       const term = termsByExport.get(name);
@@ -376,12 +393,27 @@ function referenceQueries(
       const direct = sites.direct.get(name) ?? [];
       const indirect = name === "default" ? sites.namespace : sites.namespace.concat(sites.stars);
       if (!direct.length && !indirect.length) continue;
-      const queries = changed.has(name) ? changedExports : fallback;
-      queries.push({ term, direct, hits: indirect });
+      const edited = changed.has(name);
+      const queries = edited ? changedExports : fallback;
+      queries.push({ term, changed: edited, direct, hits: indirect });
       selected.add(term);
     }
   }
+  changedExports.sort(
+    (left, right) => Number(Boolean(right.direct?.length)) - Number(Boolean(left.direct?.length)),
+  );
   return modules.concat(changedExports, fallback);
+}
+
+function intersectsChangedLines(lines: readonly number[], start: number, end: number): boolean {
+  let low = 0;
+  let high = lines.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (lines[middle]! < start) low = middle + 1;
+    else high = middle;
+  }
+  return low < lines.length && lines[low]! <= end;
 }
 
 function importSitesByName(hits: readonly ImportSiteHit[]) {

@@ -36,6 +36,10 @@ export async function analyzeSource(
 
   const parse = async (text: string) =>
     grammar ? parseWithGrammar(text, grammar) : parseTypeScript(path, text);
+  const parserFailure: ReviewContextDegradation = {
+    code: typescript ? "typescript-ast-unavailable" : "ast-parser-unavailable",
+    count: 1,
+  };
   let parsed: ParsedSource | undefined;
   try {
     parsed = await parse(content);
@@ -46,9 +50,7 @@ export async function analyzeSource(
     return {
       ...empty,
       diagnostics: [`Syntax parser unavailable for ${path}. Using diff and file context.`],
-      degradations: [
-        { code: typescript ? "typescript-ast-unavailable" : "ast-parser-unavailable", count: 1 },
-      ],
+      degradations: [parserFailure],
     };
   }
 
@@ -62,23 +64,45 @@ export async function analyzeSource(
   let omittedSymbols = 0;
   const added = new Set(addedLines);
   const starts = lineStarts(content);
-  let prefixes: Map<number, string> | undefined;
+  const degradations: ReviewContextDegradation[] = [];
+  let owners: Map<number, Set<string>> | undefined;
+  const overlaps = (first: number, last: number) => {
+    if (last < first) return false;
+    if (added.has(first)) return true;
+    for (let line = first + 1; line <= last; line++) {
+      if (added.has(line) || removed.has(line)) return true;
+    }
+    return false;
+  };
 
-  for (const { name, kind, from, to } of parsed.declarations) {
+  for (const { name, kind, from, to, sharedPrefix } of parsed.declarations) {
     if (!added.size && !removed.size) break;
     const startLine = lineNumber(starts, from);
     // Indentation-based grammars may include a final newline in the declaration.
     const text = content.slice(from, to).trimEnd();
     const endLine = lineNumber(starts, from + text.length - 1);
-    // A deletion just before a declaration can remove its modifier or an
-    // unrelated preceding declaration. Consult the original only in this case.
-    if (!added.has(startLine) && removed.get(startLine)?.length) {
-      prefixes ??= await removedPrefixes(content, added, removed, parse);
+    const first = sharedPrefix ? lineNumber(starts, sharedPrefix.from) : startLine;
+    let edited = overlaps(startLine, endLine);
+    if (!edited && sharedPrefix) {
+      const bindingLine = lineNumber(starts, sharedPrefix.to);
+      // The first initializer can change on the same line as an unchanged shared prefix.
+      const prefix = content.slice(starts[bindingLine - 1], sharedPrefix.to);
+      edited =
+        overlaps(first, bindingLine - 1) ||
+        (added.has(bindingLine) &&
+          !!prefix.trim() &&
+          !removed.get(bindingLine)?.[0]?.startsWith(prefix));
     }
-    let line =
-      added.has(startLine) || prefixes?.get(startLine) === name ? startLine : startLine + 1;
-    while (line <= endLine && !added.has(line) && !removed.has(line)) line++;
-    if (line > endLine) continue;
+    // At either edge, only the original span can tell which declaration lost lines.
+    const atBoundary = removed.has(first) || added.has(first - 1) || removed.has(endLine + 1);
+    if (!edited && !owners && removed.size && atBoundary) {
+      owners = await deletionOwners(content, added, removed, parse);
+      if (!owners) {
+        degradations.push(parserFailure);
+        owners = new Map();
+      }
+    }
+    if (!edited && !owners?.get(first)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
       omittedSymbols++;
       continue;
@@ -97,7 +121,6 @@ export async function analyzeSource(
   const symbols = [...names].slice(0, MAX_SUMMARY_ITEMS);
   truncatedEntries += names.size - symbols.length;
 
-  const degradations: ReviewContextDegradation[] = [];
   if (truncatedEntries > 0) {
     degradations.push({ code: "file-outline-truncated", count: truncatedEntries });
   }
@@ -111,42 +134,50 @@ export async function analyzeSource(
   return { imports, symbols, astSymbols, degradations };
 }
 
-async function removedPrefixes(
+async function deletionOwners(
   content: string,
   added: Set<number>,
   removed: ReadonlyMap<number, string[]>,
   parse: (text: string) => Promise<ParsedSource | undefined>,
 ) {
-  const prefixes = new Map<number, string>();
+  const owners = new Map<number, Set<string>>();
   const before: string[] = [];
+  // Indexed by original line number. A removed line has no surviving position.
+  const surviving = new Map<number, number>();
   let deletedBytes = 0;
-  const boundaries = new Map<number, { anchor: number; lastRemoved: number }>();
   for (const [index, text] of content.split("\n").entries()) {
     const anchor = index + 1;
     const deleted = removed.get(anchor);
     if (deleted) {
-      const boundary = { anchor, lastRemoved: before.length + deleted.length };
       for (const line of deleted) {
         deletedBytes += Buffer.byteLength(line) + 1;
-        if (deletedBytes > MAX_CONTEXT_FILE_BYTES) return prefixes;
+        if (deletedBytes > MAX_CONTEXT_FILE_BYTES) return owners;
         before.push(line);
-        if (!added.has(anchor)) boundaries.set(before.length, boundary);
       }
     }
-    if (!added.has(anchor)) before.push(text);
-  }
-  const original = before.join("\n");
-  if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return prefixes;
-  const parsed = await parse(original).catch(() => undefined);
-  if (!parsed) return prefixes;
-  const starts = lineStarts(original);
-  for (const { name, from, to } of parsed.declarations) {
-    const boundary = boundaries.get(lineNumber(starts, from));
-    if (boundary && lineNumber(starts, to - 1) > boundary.lastRemoved) {
-      prefixes.set(boundary.anchor, name);
+    if (!added.has(anchor)) {
+      before.push(text);
+      surviving.set(before.length, anchor);
     }
   }
-  return prefixes;
+  if (!deletedBytes) return owners;
+  const original = before.join("\n");
+  if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return owners;
+  const parsed = await parse(original).catch(() => undefined);
+  if (!parsed) return;
+  const starts = lineStarts(original);
+  for (const { name, from, to, sharedPrefix } of parsed.declarations) {
+    let first = lineNumber(starts, sharedPrefix?.from ?? from);
+    const last = lineNumber(starts, from + original.slice(from, to).trimEnd().length - 1);
+    if (surviving.has(first) && surviving.has(last)) continue;
+    while (first <= last && !surviving.has(first)) first++;
+    if (first > last) continue;
+    const anchor = surviving.get(first)!;
+    const names = owners.get(anchor) ?? new Set<string>();
+    names.add(name);
+    owners.set(anchor, names);
+  }
+  return owners;
 }
 
 function lineStarts(content: string) {

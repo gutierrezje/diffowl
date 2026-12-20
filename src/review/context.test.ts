@@ -719,6 +719,28 @@ describe("buildReviewContext", () => {
     },
   );
 
+  it("prioritizes a changed re-export over earlier exports in a barrel", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
+      'export { price } from "./fees.js";',
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    await writeFile("fees.ts", "export const price = 1;\n");
+    await writeFile("costs.ts", "export const price = 2;\n");
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`barrel${i}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price);\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("fees", "costs"));
+    await execa("git", ["add", "api.ts"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(renderReviewContext(context)).toContain("charge(price);");
+  });
+
   it("prioritizes a changed named export even when the default has the same display name", async () => {
     const root = await createGitRepository();
     process.chdir(root);
@@ -734,12 +756,14 @@ describe("buildReviewContext", () => {
       await writeFile(`default${i}.ts`, 'import price from "./api.js";\n');
     }
     await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price());\n');
+    await writeFile("z-barrel.ts", 'export * from "./api.js";\n// public prices\n');
     await commitAll(root, "base");
     await writeFile("api.ts", source.replace("return 1", "return 2"));
     await execa("git", ["add", "api.ts"]);
 
     const context = await buildReviewContext({ kind: "staged" }, config);
     expect(renderReviewContext(context)).toContain("charge(price());");
+    expect(renderReviewContext(context)).toContain("// public prices");
   });
 
   it("separates aliased default imports from named exports and star re-exports", async () => {
@@ -1039,7 +1063,7 @@ describe("buildReviewContext", () => {
     await writeFile(
       blobPath,
       `${JSON.stringify({
-        version: 3,
+        version: 4,
         parserVersion: "0.0.0-mismatch",
         oid,
         exports: [],
@@ -1345,35 +1369,64 @@ describe("buildReviewContext", () => {
   });
 
   it.each([
-    ["api.ts", "export", "function calculate() { return 1; }"],
-    ["api.py", "@cached", "def calculate(): return 1"],
-  ])("keeps the declaration when removing its prefix in %s", async (path, prefix, body) => {
-    const root = await createGitRepository();
-    process.chdir(root);
-    await writeFile(path, `\n${prefix}\n${body}\n`);
-    await commitAll(root, "base");
-    await writeFile(path, `\n${body}\n`);
-    await execa("git", ["add", path]);
-    const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(context.changedFiles[0]?.astSymbols).toMatchObject([
-      { name: "calculate", startLine: 2 },
-    ]);
-  });
+    ["api.ts", "export", "function calculate() { return 1; }", ""],
+    ["api.py", "@cached", "def calculate(): return 1", ""],
+    ["api.py", "@cached", "def calculate(): return 1", "# caching disabled\n"],
+  ])(
+    "keeps the declaration when removing its prefix in %s",
+    async (path, prefix, body, replacement) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await writeFile(path, `\n${prefix}\n${body}\n`);
+      await commitAll(root, "base");
+      await writeFile(path, `\n${replacement}${body}\n`);
+      await execa("git", ["add", path]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(context.changedFiles[0]?.astSymbols).toMatchObject([
+        { name: "calculate", startLine: replacement ? 3 : 2 },
+      ]);
+    },
+  );
 
-  it("keeps a deletion boundary as nearby context without marking the next declaration changed", async () => {
-    const root = await createGitRepository();
-    process.chdir(root);
-    const survivor = "def untouched():\n    return 1\n" + "# padding\n".repeat(110);
-    await writeFile("api.py", "def removed():\n    return 0\n" + survivor);
-    await writeFile("caller.py", "untouched()\n");
-    await commitAll(root, "base");
-    await writeFile("api.py", survivor);
-    await execa("git", ["add", "api.py"]);
-    const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(context.changedFiles[0]?.astSymbols).toEqual([]);
-    expect(context.relatedFiles).toEqual([]);
-    expect(renderReviewContext(context)).toContain("1: def untouched():");
-  });
+  it.each([0, 3])(
+    "retains the owner of a deleted final return with diff.context=%i",
+    async (radius) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await execa("git", ["config", "diff.context", String(radius)]);
+      const first = "def calculate():\n    prepare()\n";
+      const next = "def unchanged():\n    return 1\n";
+      await writeFile("api.py", first + "    return 2\n" + next);
+      await writeFile("caller.py", "calculate()\n");
+      await commitAll(root, "base");
+      await writeFile("api.py", first + next);
+      await execa("git", ["add", "api.py"]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      if (!radius) expect(context.diff.raw).toContain("+2,0 @@");
+      expect(context.changedFiles[0]?.astSymbols.map((s) => s.name)).toEqual(["calculate"]);
+      expect(context.relatedFiles.map((file) => file.path)).toEqual(["caller.py"]);
+    },
+  );
+
+  it.each([0, 3])(
+    "keeps neighboring declarations unchanged for a whole deletion with diff.context=%i",
+    async (radius) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await execa("git", ["config", "diff.context", String(radius)]);
+      const previous = "def previous():\n    return 3\n";
+      const survivor = "def untouched():\n    return 1\n" + "# padding\n".repeat(110);
+      await writeFile("api.py", previous + "def removed():\n    return 0\n" + survivor);
+      await writeFile("caller.py", "untouched()\n");
+      await commitAll(root, "base");
+      await writeFile("api.py", previous + survivor);
+      await execa("git", ["add", "api.py"]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(context.changedFiles[0]?.astSymbols).toEqual([]);
+      expect(context.relatedFiles).toEqual([]);
+      expect(renderReviewContext(context)).toContain("3: def untouched():");
+    },
+  );
 
   it("keeps empty changed files as successfully loaded content", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
@@ -2304,7 +2357,8 @@ describe("buildReviewContext", () => {
       expect(file.content).toContain('1: const api = @import("engine.zig");');
       expect(file.content.length).toBeLessThanOrEqual(1600);
     }
-    expect(context.degradations).toEqual([{ code: "related-file-truncated", count: 4 }]);
+    // Four truncated excerpts and two matches beyond the file limit.
+    expect(context.degradations).toEqual([{ code: "related-file-truncated", count: 6 }]);
 
     const unavailable = {
       ...snapshot.source,

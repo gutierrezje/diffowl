@@ -175,11 +175,13 @@ export async function buildReviewContextFromDiff(
     diagnostics,
     changedFileResults.flatMap((result) => result.diagnostics),
   );
-  const relatedFiles =
+  const related =
     depth === "shallow"
-      ? []
+      ? { files: [], omitted: 0 }
       : await buildRelatedFileContexts(source, changedFiles, changedLines, config, diagnostics);
-  const truncatedRelatedFiles = relatedFiles.filter((file) => file.truncated).length;
+  const relatedFiles = related.files;
+  const truncatedRelatedFiles =
+    relatedFiles.filter((file) => file.truncated).length + related.omitted;
   if (truncatedRelatedFiles > 0) {
     degradations.push({ code: "related-file-truncated", count: truncatedRelatedFiles });
   }
@@ -270,7 +272,7 @@ async function buildRelatedFileContexts(
   changes: Map<string, ChangedLines>,
   config: DiffOwlConfig,
   diagnostics: string[],
-): Promise<RelatedFileContext[]> {
+): Promise<{ files: RelatedFileContext[]; omitted: number }> {
   const seen = new Set(files.map(({ file }) => toPosixGitPath(file.path)));
   const related: RelatedFileContext[] = [];
   const testScope = {
@@ -299,19 +301,19 @@ async function buildRelatedFileContexts(
   }
 
   try {
-    const excerpts = await findRelatedExcerpts(
+    const supplemental = await findRelatedExcerpts(
       source,
       files,
       changes,
       (path) => !seen.has(path) && shouldReviewFile(path, config),
     );
-    related.push(...excerpts);
+    return { files: related.concat(supplemental.excerpts), omitted: supplemental.omitted };
   } catch {
     diagnostics.push(
       "Could not collect supplemental related files. Review continued with the available context.",
     );
   }
-  return related;
+  return { files: related, omitted: 0 };
 }
 
 function shouldReviewFile(
@@ -408,16 +410,17 @@ function getChangedLinesByFile(rawDiff: string): Map<string, ChangedLines> {
       continue;
     }
 
-    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
     if (hunkMatch) {
-      newLine = Number(hunkMatch[1]);
+      // An empty range identifies the line immediately before the deletion.
+      newLine = Number(hunkMatch[1]) + (hunkMatch[2] === "0" ? 1 : 0);
       combinedParentCount = undefined;
       continue;
     }
 
-    const combinedHunkMatch = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? \1/);
+    const combinedHunkMatch = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? \1/);
     if (combinedHunkMatch) {
-      newLine = Number(combinedHunkMatch[2]);
+      newLine = Number(combinedHunkMatch[2]) + (combinedHunkMatch[3] === "0" ? 1 : 0);
       combinedParentCount = combinedHunkMatch[1]!.length - 1;
       continue;
     }

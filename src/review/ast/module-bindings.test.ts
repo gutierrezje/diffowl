@@ -64,7 +64,7 @@ describe("parseModuleBindings", () => {
     ]);
     expect(bindings?.exports).toEqual([
       { kind: "star", from: "./shared.js", line: 5 },
-      { kind: "named", name: "Account", line: 6 },
+      { kind: "named", name: "Account", line: 6, endLine: 6, statementLine: 6, sourceLine: 6 },
       { kind: "named", name: "calculateTotal", localName: "calculateTotal", line: 7 },
       { kind: "default", name: "createTotal", line: 8 },
     ]);
@@ -82,15 +82,66 @@ describe("parseModuleBindings", () => {
       ].join("\n"),
     });
     expect(bindings?.exports).toEqual([
-      { kind: "named", name: "quote", localName: "calculate", line: 2 },
-      { kind: "named", name: "default", localName: "calculate", line: 2 },
-      { kind: "named", name: "forwarded", line: 3 },
-      { kind: "named", name: "namespace", line: 4 },
+      {
+        kind: "named",
+        name: "quote",
+        localName: "calculate",
+        line: 2,
+        endLine: 2,
+        statementLine: 2,
+      },
+      {
+        kind: "named",
+        name: "default",
+        localName: "calculate",
+        line: 2,
+        endLine: 2,
+        statementLine: 2,
+      },
+      { kind: "named", name: "forwarded", line: 3, endLine: 3, statementLine: 3, sourceLine: 3 },
+      { kind: "named", name: "namespace", line: 4, endLine: 4, statementLine: 4, sourceLine: 4 },
     ]);
     expect(
       parseModuleBindings({ path: "src/example.ts", oid, content: "export default calculate;" })
         ?.exports,
     ).toEqual([{ kind: "default", name: "calculate", line: 1 }]);
+  });
+
+  it("tracks individual specifiers and the shared source of multiline named re-exports", () => {
+    const bindings = parseModuleBindings({
+      path: "src/example.ts",
+      oid,
+      content: [
+        "export {",
+        "  calculate as quote,",
+        "  total as price,",
+        "} from",
+        "  './remote.js';",
+      ].join("\n"),
+    });
+    expect(bindings?.exports).toEqual([
+      { kind: "named", name: "quote", line: 2, endLine: 2, statementLine: 1, sourceLine: 5 },
+      { kind: "named", name: "price", line: 3, endLine: 3, statementLine: 1, sourceLine: 5 },
+    ]);
+  });
+
+  it("tracks a multiline local export specifier independently of its siblings", () => {
+    const bindings = parseModuleBindings({
+      path: "src/example.ts",
+      oid,
+      content: ["export {", "  first,", "  calculate as", "    quote,", "};"].join("\n"),
+    });
+    expect(bindings?.exports).toEqual([
+      { kind: "named", name: "first", localName: "first", line: 2, endLine: 2, statementLine: 1 },
+      {
+        kind: "named",
+        name: "quote",
+        localName: "calculate",
+        line: 3,
+        endLine: 4,
+        statementLine: 1,
+      },
+    ]);
   });
 });
 
