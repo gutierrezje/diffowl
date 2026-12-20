@@ -56,6 +56,11 @@
   },
   "dependencies": {
     "@cursor/sdk": "1.0.31",
+    "@lezer/common": "^1.5.7",
+    "@lezer/go": "^1.0.3",
+    "@lezer/java": "^1.2.4",
+    "@lezer/python": "^1.1.22",
+    "@lezer/rust": "^1.0.3",
     "@opencode-ai/sdk": "^1.15.11",
     "@opencode/client": "2.5.1",
     "chalk": "^5.6.2",

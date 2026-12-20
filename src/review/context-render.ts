@@ -1,5 +1,6 @@
-import { extname } from "node:path";
 import { parseCombinedDiffLine, parseGitDiffLine } from "../git/diff.js";
+import { MAX_AST_SYMBOL_CHARS, truncateText } from "./context-excerpts.js";
+import { languageForPath } from "./language.js";
 import type {
   RenderedReviewContext,
   RenderReviewContextOptions,
@@ -7,7 +8,6 @@ import type {
   ReviewContextDegradationCode,
 } from "./context-types.js";
 
-const MAX_AST_SYMBOL_CHARS = 8_000;
 const MAX_QUICK_DIFF_CHARS = 12_000;
 const MAX_QUICK_SYMBOL_CHARS = 4_000;
 const MAX_QUICK_FILE_CHARS = 4_000;
@@ -87,16 +87,21 @@ export function renderReviewContextDocument(
       `Status: ${fileContext.file.status}; additions: ${fileContext.file.additions}; deletions: ${fileContext.file.deletions}`,
     );
 
+    const outline: string[] = [];
     if (fileContext.imports.length > 0) {
-      lines.push("");
-      lines.push("Imports:");
-      lines.push(fileContext.imports.map((line) => `- ${line}`).join("\n"));
+      outline.push("Imports:", ...fileContext.imports.map((line) => `- ${line}`));
     }
-
     if (fileContext.symbols.length > 0) {
+      if (outline.length > 0) outline.push("");
+      outline.push("Symbols:", ...fileContext.symbols.map((name) => `- ${name}`));
+    }
+    if (outline.length > 0) {
       lines.push("");
-      lines.push("Symbols:");
-      lines.push(fileContext.symbols.map((symbol) => `- ${symbol}`).join("\n"));
+      pushExcerpt({
+        text: outline.join("\n"),
+        omission: "_File outline omitted to fit the review input budget._",
+        code: "render-file-truncated",
+      });
     }
 
     lines.push("");
@@ -115,7 +120,7 @@ export function renderReviewContextDocument(
         });
       }
       for (const symbol of renderedSymbols) {
-        lines.push(`#### ${symbol.kind} ${symbol.name} (${symbol.startLine}-${symbol.endLine})`);
+        const heading = `#### ${symbol.kind} ${symbol.name} (${symbol.startLine}-${symbol.endLine})`;
         const renderedSymbol = truncateText(
           symbol.text,
           shallow ? MAX_QUICK_SYMBOL_CHARS : MAX_AST_SYMBOL_CHARS,
@@ -123,7 +128,8 @@ export function renderReviewContextDocument(
         if (renderedSymbol.truncated) {
           degradations.push({ code: "render-ast-symbol-truncated", count: 1 });
         }
-        const symbolText = fence(renderedSymbol.text, languageForPath(fileContext.file.path));
+        const symbolText =
+          heading + "\n" + fence(renderedSymbol.text, languageForPath(fileContext.file.path));
         pushExcerpt({
           text: symbol.truncated ? `${symbolText}\n_Symbol content truncated._` : symbolText,
           omission: "_Symbol excerpt omitted to fit the review input budget._",
@@ -136,7 +142,9 @@ export function renderReviewContextDocument(
     if (fileContext.content.status === "skipped") {
       lines.push(`_File content skipped: ${fileContext.content.reason}._`);
     } else {
-      switch (fileContext.content.render) {
+      const render = fileContext.content.render;
+      switch (shallow && render === "nearby" ? "diff-only" : render) {
+        case "nearby":
         case "full": {
           const renderedFile = shallow
             ? truncateText(fileContext.content.text, MAX_QUICK_FILE_CHARS)
@@ -144,7 +152,10 @@ export function renderReviewContextDocument(
           if (renderedFile.truncated) {
             degradations.push({ code: "render-file-truncated", count: 1 });
           }
-          const fileText = fence(renderedFile.text, languageForPath(fileContext.file.path));
+          const fileText =
+            render === "nearby"
+              ? "Nearby lines (numbered):\n" + fence(renderedFile.text)
+              : fence(renderedFile.text, languageForPath(fileContext.file.path));
           pushExcerpt({
             text: fileContext.content.truncated
               ? `${fileText}\n_File content truncated._`
@@ -322,26 +333,6 @@ function formatLineRange(start: number, end: number): string {
   return start === end ? String(start) : `${start}-${end}`;
 }
 
-function truncateText(text: string, maxChars: number) {
-  if (text.length <= maxChars) {
-    return { text, truncated: false };
-  }
-  return {
-    text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
-    truncated: true,
-  };
-}
-
 function fence(content: string, language = ""): string {
   return `\`\`\`${language}\n${content.replaceAll("```", "'''")}\n\`\`\``;
-}
-
-function languageForPath(path: string): string {
-  const ext = extname(path).slice(1);
-  if (ext === "ts" || ext === "tsx") return "ts";
-  if (ext === "js" || ext === "jsx") return "js";
-  if (ext === "json") return "json";
-  if (ext === "md") return "md";
-  if (ext === "yml" || ext === "yaml") return "yaml";
-  return "";
 }

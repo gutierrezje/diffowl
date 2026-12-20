@@ -54,11 +54,13 @@ Branch review matches the committed diff of a pull request. Commit review and br
 
 ## Review context
 
-Every review gets the diff and bounded excerpts of the changed files. At the default depth, the reviewer can also read and search the repository through its backend's tools. See [Backend tool policies](#backend-tool-policies).
+DiffOwl reads each changed file from the selected Git snapshot. You can review a mix of languages without installing project toolchains. For Python, Go, Rust, Java, JavaScript, and TypeScript, DiffOwl extracts imports and declarations that contain changed lines.
 
-TypeScript reviews also get the changed AST symbols, related tests, and bounded import references. The structured import-reference section exists only for TypeScript.
+At the default depth, DiffOwl keeps the complete collected diff. For small edits in large files without a matching declaration, it includes up to ten lines on either side of each change. This works with any text format. Overlapping excerpts appear once.
 
-The default depth keeps the complete diff. `--depth shallow` caps the diff at 12K characters and builds less context, so the review finishes sooner. Use it first when a review times out.
+DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. For TypeScript modules, it also lists references from relative imports and re-exports. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
+
+`--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related tests, and import references.
 
 ## Findings
 

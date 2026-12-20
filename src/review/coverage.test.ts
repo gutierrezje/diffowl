@@ -9,9 +9,29 @@ import { removeTempDir } from "../test/helpers.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 5 without focus when focus is unset", () => {
+  it("includes the language-aware context version and focus in the policy hash", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
-    const legacy = createHash("sha256")
+    const expected = createHash("sha256")
+      .update(
+        JSON.stringify({
+          version: 6,
+          depth: "default",
+          include: config.include,
+          exclude: config.exclude,
+          rules: config.rules,
+          minConfidence: config.min_confidence,
+          skipDocOnly: config.skip_doc_only,
+          focus: config.focus,
+        }),
+      )
+      .digest("hex");
+
+    expect(reviewPolicySha256(config, "default")).toBe(expected);
+  });
+
+  it("does not reuse checkpoints from before language-aware context", () => {
+    const config = DiffOwlConfigSchema.parse({});
+    const version5 = createHash("sha256")
       .update(
         JSON.stringify({
           version: 5,
@@ -25,26 +45,7 @@ describe("reviewPolicySha256", () => {
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).toBe(legacy);
-  });
-
-  it("does not reuse version 3 checkpoints, which treated reference excerpts as required", () => {
-    const config = DiffOwlConfigSchema.parse({});
-    const version3 = createHash("sha256")
-      .update(
-        JSON.stringify({
-          version: 3,
-          depth: "default",
-          include: config.include,
-          exclude: config.exclude,
-          rules: config.rules,
-          minConfidence: config.min_confidence,
-          skipDocOnly: config.skip_doc_only,
-        }),
-      )
-      .digest("hex");
-
-    expect(reviewPolicySha256(config, "default")).not.toBe(version3);
+    expect(reviewPolicySha256(config, "default")).not.toBe(version5);
   });
 });
 

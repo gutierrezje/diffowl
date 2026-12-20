@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -462,6 +463,34 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("### Import references");
     expect(context.diagnostics).toEqual([]);
     expect(rendered).not.toContain("Context diagnostics");
+  });
+
+  it("keeps importers of exported functions beyond the display limit for class methods", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const methods = Array.from({ length: 35 }, (_, i) => `  method${i}() { return 1; }`);
+    const source = [
+      "export class Cache {",
+      ...methods,
+      "}",
+      "export const host = 'localhost';",
+      "export const port = 5432;",
+      "export const user = 'app';",
+      "export function connect() {",
+      "  return 1;",
+      "}",
+      "",
+    ].join("\n");
+    await writeFile("db.ts", source);
+    await writeFile("caller.ts", 'import { connect } from "./db.js";\nconnect();\n');
+    await commitAll(root, "base");
+    await writeFile("db.ts", source.replaceAll("return 1", "return 2"));
+    await execa("git", ["add", "db.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "connect")?.matches).toContainEqual(
+      expect.objectContaining({ path: "caller.ts" }),
+    );
   });
 
   it("does not match User when an importer only names Username", async () => {
@@ -1060,23 +1089,53 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("File content skipped: file too large for context");
   });
 
-  it("does not count an unused shortened file copy as missing review input", async () => {
+  it("shows nearby lines for a small change beyond the file prefix in any language", async () => {
     const root = await createGitRepository();
     process.chdir(root);
-    await writeFile("README.md", `# Original\n${"Unchanged documentation.\n".repeat(800)}`);
-    await execa("git", ["add", "."]);
-    await execa("git", ["commit", "-m", "documentation"]);
-    await writeFile("README.md", `# Updated\n${"Unchanged documentation.\n".repeat(800)}`);
+    const lines = Array.from({ length: 800 }, (_, i) => "Unchanged directive " + (i + 1));
+    await writeFile("deploy.custom", lines.join("\n"));
+    await commitAll(root, "base");
+    lines[700] = "first change";
+    lines[705] = "second change";
+    lines[750] = "third change";
+    await writeFile("deploy.custom", lines.join("\n"));
     await execa("git", ["add", "."]);
 
     const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(context.changedFiles[0]!.content).toMatchObject({
-      status: "loaded",
-      render: "diff-only",
-      truncated: true,
-    });
-    expect(renderReviewContext(context)).toContain("+# Updated");
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("+first change");
+    expect(rendered).toContain("694: Unchanged directive 694");
+    expect(rendered.match(/709: Unchanged directive 709/g)).toHaveLength(1);
+    expect(rendered).toContain("760: Unchanged directive 760");
+    expect(rendered).not.toContain("Unchanged directive 101");
+    expect(renderReviewContext(context, { depth: "shallow" })).not.toContain(
+      "Unchanged directive 694",
+    );
     expect(context.degradations).not.toContainEqual({ code: "changed-file-truncated", count: 1 });
+  });
+
+  it("anchors deletion-only edits without reporting unchanged post-image lines as additions", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const body = "    # before the check\n".repeat(120);
+    await writeFile(
+      "guard.py",
+      "def validate(value):\n" + body + "    assert value\n    return value\n",
+    );
+    const settings = Array.from({ length: 180 }, (_, i) => "Setting " + (i + 1)).join("\n") + "\n";
+    await writeFile("rules.conf", settings + "deny all\n");
+    await commitAll(root, "base");
+    await writeFile("guard.py", "def validate(value):\n" + body + "    return value\n");
+    await writeFile("rules.conf", settings);
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.changedFiles.flatMap((file) => file.changedLines)).toEqual([]);
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("function validate (1-122)");
+    expect(rendered).toContain("173: Setting 173");
+    expect(rendered).not.toContain("181: ");
+    expect(rendered).not.toContain("Changed lines:");
   });
 
   it("keeps empty changed files as successfully loaded content", async () => {
@@ -1461,7 +1520,7 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("Changed lines: 1, 2, 3");
   });
 
-  it("omits large non-TypeScript file content when a small part changed", async () => {
+  it("keeps supplemental context local to the changed section of a large document", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
     tempDirs.push(root);
     process.chdir(root);
@@ -1495,8 +1554,8 @@ describe("buildReviewContext", () => {
     const rendered = renderReviewContext(context);
 
     expect(rendered).toContain("Updated documentation line 80");
-    expect(rendered).toContain("Full file content omitted because the diff already shows");
-    expect(rendered).not.toContain("Stable documentation line 1\nStable documentation line 2");
+    expect(rendered).toContain("Stable documentation line 70");
+    expect(rendered).not.toContain("Stable documentation line 1\n");
   });
 
   it("does not list block-scoped const declarations as file symbols", async () => {
@@ -1628,6 +1687,7 @@ describe("buildReviewContext", () => {
       truncated: true,
       text: expect.not.stringContaining("afterContextLimit"),
     });
+    expect(context.changedFiles[0]!.symbols).toContain("afterContextLimit");
     expect(context.changedFiles[0]!.astSymbols).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "afterContextLimit", startLine: functionLine }),
@@ -1683,57 +1743,113 @@ describe("buildReviewContext", () => {
     ).toEqual(expect.arrayContaining(files.map(([, name]) => name)));
   });
 
-  it("diagnoses unsupported code ASTs without warning for documentation files", async () => {
-    const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
-    tempDirs.push(root);
+  it("uses each language's declarations, imports and tests from the staged snapshot", async () => {
+    const root = await createGitRepository();
     process.chdir(root);
-
-    await mkdir("src");
-    await writeFile(
-      "src/example.py",
-      "def calculate_total(value):\n    return value + 2\n",
-      "utf-8",
-    );
-    await writeFile("README.md", "# Fixture\n\nUpdated docs.\n", "utf-8");
-
-    const context = await buildReviewContextFromDiff(
+    const cases = [
       {
-        root: process.cwd(),
-        target: { kind: "commit", ref: "HEAD" },
-        diff: {
-          raw: [
-            "diff --git a/src/example.py b/src/example.py",
-            "--- a/src/example.py",
-            "+++ b/src/example.py",
-            "@@ -1,2 +1,2 @@",
-            " def calculate_total(value):",
-            "-    return value + 1",
-            "+    return value + 2",
-            "diff --git a/README.md b/README.md",
-            "--- a/README.md",
-            "+++ b/README.md",
-            "@@ -1,3 +1,3 @@",
-            " # Fixture",
-            "",
-            "-Old docs.",
-            "+Updated docs.",
-          ].join("\n"),
-          summary: "~ src/example.py (+1/-1)\n~ README.md (+1/-1)",
-          files: [
-            { path: "src/example.py", status: "modified", additions: 1, deletions: 1 },
-            { path: "README.md", status: "modified", additions: 1, deletions: 1 },
-          ],
-        },
+        path: "prices.py",
+        test: "tests/test_prices.py",
+        language: "python",
+        prelude: "from decimal import Decimal",
+        name: "price",
+        kind: "function",
+        before: "@cached\nasync def price(value):",
+        body: "    return value + 1",
+        after: "\ndef other(): pass",
       },
-      config,
-      "shallow",
-    );
+      {
+        path: "balance.go",
+        test: "balance_test.go",
+        language: "go",
+        prelude: 'package bank\nimport (\n  "math"\n)',
+        name: "Balance",
+        kind: "method",
+        before: "func (a Account) Balance(value int) int {",
+        body: "  return value + 1",
+        after: "}",
+      },
+      {
+        path: "src/fees.rs",
+        test: "tests/fees.rs",
+        language: "rust",
+        prelude: "use std::io;",
+        name: "fee",
+        kind: "function",
+        before: "pub fn fee(value: i32) -> i32 {",
+        body: "    value + 1",
+        after: "}",
+      },
+      {
+        path: "src/main/java/shop/Cart.java",
+        test: "src/test/java/shop/CartTest.java",
+        language: "java",
+        prelude: "import java.util.List;",
+        name: "total",
+        kind: "method",
+        before: "class Cart {\n  public int total(int value) {",
+        body: "    return value + 1;",
+        after: "  }\n}",
+      },
+    ];
+    for (const item of cases) {
+      for (const path of [item.path, item.test]) await mkdir(dirname(path), { recursive: true });
+      await writeFile(item.path, [item.prelude, item.before, item.body, item.after, ""].join("\n"));
+      await writeFile(item.test, "TEST_IN_INDEX");
+    }
+    await commitAll(root, "base");
+    for (const item of cases) {
+      await writeFile(
+        item.path,
+        [item.prelude, item.before, item.body.replace("+ 1", "+ 2"), item.after, ""].join("\n"),
+      );
+      await writeFile(item.test, "UNSTAGED_TEST");
+      await execa("git", ["add", item.path]);
+      await writeFile(item.path, "UNSTAGED_SOURCE");
+    }
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    const rendered = renderReviewContext(context);
+    for (const item of cases) {
+      const file = context.changedFiles.find(({ file }) => file.path === item.path)!;
+      expect(file.symbols).toContain(item.name);
+      expect(file.imports).toEqual([item.prelude.replace("package bank\n", "")]);
+      const symbol = file.astSymbols.find((symbol) => symbol.name === item.name)!;
+      expect(symbol.kind).toBe(item.kind);
+      expect(symbol.text).toContain("value + 2");
+      expect(symbol.text).not.toContain("def other");
+      expect(rendered).toContain("```" + item.language + "\n");
+      expect(context.relatedFiles).toContainEqual(
+        expect.objectContaining({ path: item.test, content: "TEST_IN_INDEX" }),
+      );
+    }
+    expect(
+      context.changedFiles.find(({ file }) => file.path === "prices.py")!.astSymbols,
+    ).toMatchObject([
+      { name: "price", startLine: 2, endLine: 4, text: expect.stringContaining("@cached") },
+    ]);
+    expect(rendered).not.toContain("UNSTAGED");
+    expect(context.degradations).toEqual([]);
+    expect(existsSync(join(root, ".diffowl/impact"))).toBe(false);
+  });
+
+  it("reviews unparsed code without blocking coverage or inventing JavaScript metadata", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("example.rb", "def calculate_total(value)\n  value + 2\nend\n");
+    await writeFile("README.md", "# Fixture\n\nimport imaginary\nexport const fake = 1;\n");
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
     const rendered = renderReviewContext(context);
 
-    expect(context.diagnostics).toEqual(["Reviewing from diff and file context only."]);
-    expect(rendered).toContain("Context diagnostics");
-    expect(rendered).toContain("Reviewing from diff and file context only.");
+    expect(rendered).toContain("value + 2");
+    expect(rendered).toContain("export const fake");
+    expect(rendered).not.toContain("Imports:");
+    expect(rendered).not.toContain("Symbols:");
     expect(rendered).not.toContain("Changed AST symbols");
+    expect(context.diagnostics).toHaveLength(1);
+    expect(context.diagnostics[0]).toContain("ruby");
+    expect(context.degradations).toEqual([]);
   });
 
   it("does not classify shell files as C headers by suffix", async () => {

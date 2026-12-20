@@ -58,7 +58,7 @@ export type ChangedFileContent =
       status: "loaded";
       text: string;
       truncated: boolean;
-      render: "full" | "diff-only" | "ast-symbols";
+      render: "full" | "nearby" | "diff-only" | "ast-symbols";
     };
 
 export interface AstSymbolContext {

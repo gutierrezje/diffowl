@@ -99,6 +99,8 @@ export async function buildReferenceContexts(
   diagnostics: string[],
   degradations: ReviewContextDegradation[] = [],
 ): Promise<ReferenceContext[]> {
+  if (!changedFiles.some(({ file }) => isTsModulePath(file.path))) return [];
+
   const typescript = loadTypescript();
   if (!typescript) {
     addDiagnostic(
@@ -369,8 +371,13 @@ function referenceQueries(
       }),
     );
 
-    for (const symbol of changedFile.symbols.slice(0, 4)) {
-      if (symbol.length < 3 || !exportedNames.has(symbol)) continue;
+    // A file outline can be full of methods. Only exported names spend the query budget.
+    const candidates = new Set([
+      ...changedFile.astSymbols.map((symbol) => symbol.name),
+      ...exportedNames,
+    ]);
+    const symbols = [...candidates].filter((name) => name.length >= 3 && exportedNames.has(name));
+    for (const symbol of symbols.slice(0, 4)) {
       addQuery({ term: symbol, target: changedFile.file.path, symbol });
     }
   }

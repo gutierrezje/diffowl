@@ -1,4 +1,4 @@
-import { basename, posix } from "node:path";
+import { basename } from "node:path";
 import picomatch from "picomatch";
 import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
 import {
@@ -11,20 +11,24 @@ import {
   type DiffFile,
   type DiffResult,
 } from "../git/diff.js";
-import { extractAstSymbols } from "./ast/index.js";
+import { analyzeSource } from "./ast/index.js";
+import { truncateText } from "./context-excerpts.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
   toPosixGitPath,
   type ReviewContextSource,
+  type ContextSourceRead,
 } from "./context-source.js";
 import type {
+  ChangedFileContent,
   ChangedFileContext,
   RelatedFileContext,
   ReviewContext,
   ReviewContextDegradation,
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
+import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
@@ -40,6 +44,7 @@ export type {
 export type { ReviewTarget } from "./target.js";
 
 const MAX_FILE_CHARS = 12_000;
+const NEARBY_LINE_RADIUS = 10;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
 const MAX_INLINE_FILE_LINES = 80;
@@ -52,10 +57,6 @@ const LOCKFILE_EXCLUDES = new Set([
   "yarn.lock",
   "bun.lockb",
 ]);
-
-type TextFileResult =
-  | { status: "loaded"; content: string; fullContent: string; truncated: boolean }
-  | { status: "skipped"; reason: string };
 
 export interface LoadedReviewSnapshot {
   root: string;
@@ -151,7 +152,7 @@ export async function buildReviewContextFromDiff(
   const changedLines = getChangedLinesByFile(diffResult.raw);
   const changedFileResults = await Promise.all(
     reviewableFiles.map((file) =>
-      buildChangedFileContext(source, file, changedLines.get(file.path) ?? []),
+      buildChangedFileContext(source, file, changedLines.get(file.path)),
     ),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
@@ -200,13 +201,18 @@ export async function buildReviewContextFromDiff(
 async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
-  changedLines: number[],
+  lines: ChangedLines | undefined,
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
-  if (file.status === "deleted") {
+  const changedLines = lines?.added ?? [];
+  const loaded =
+    file.status === "deleted"
+      ? { status: "skipped" as const, reason: "deleted file" }
+      : await readTextFile(source, file.path);
+  if (loaded.status === "skipped") {
     return {
       fileContext: {
         file,
@@ -214,66 +220,38 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: { status: "skipped", reason: "deleted file" },
+        content: loaded,
       },
       diagnostics: [],
-      degradations: [],
+      degradations:
+        file.status === "deleted" ? [] : [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
 
-  const contentResult = await readTextFile(source, file.path, MAX_FILE_CHARS);
-  if (contentResult.status === "skipped") {
-    return {
-      fileContext: {
-        file,
-        imports: [],
-        symbols: [],
-        changedLines,
-        astSymbols: [],
-        content: { status: "skipped", reason: contentResult.reason },
-      },
-      diagnostics: [],
-      degradations: [{ code: "changed-file-unavailable", count: 1 }],
-    };
-  }
-
-  const analysisContent = contentResult.fullContent;
-  const astResult = extractAstSymbols(file.path, analysisContent, changedLines);
+  const anchors = lines?.anchors ?? [];
+  const analysis = await analyzeSource(file.path, loaded.content, anchors);
+  const content = changedFileContent(file, loaded.content, anchors, analysis.astSymbols.length);
   const degradations: ReviewContextDegradation[] = [];
-  const render =
-    astResult.symbols.length > 0
-      ? "ast-symbols"
-      : shouldRenderFullFileContent(file, analysisContent)
-        ? "full"
-        : "diff-only";
-  if (contentResult.truncated && render === "full") {
+  if (content.truncated && (content.render === "full" || content.render === "nearby")) {
     degradations.push({ code: "changed-file-truncated", count: 1 });
   }
-  const truncatedSymbols = astResult.symbols.filter((symbol) => symbol.truncated).length;
+  const truncatedSymbols = analysis.astSymbols.filter((symbol) => symbol.truncated).length;
   if (truncatedSymbols > 0) {
     degradations.push({ code: "ast-symbol-truncated", count: truncatedSymbols });
   }
-  if (astResult.degradationCode !== undefined) {
-    degradations.push({ code: astResult.degradationCode, count: 1 });
+  if (analysis.degradationCode !== undefined) {
+    degradations.push({ code: analysis.degradationCode, count: 1 });
   }
   return {
     fileContext: {
       file,
-      imports: extractImports(analysisContent),
-      symbols: mergeSymbols(
-        extractSymbols(analysisContent),
-        astResult.symbols.map((symbol) => symbol.name),
-      ),
+      imports: analysis.imports,
+      symbols: analysis.symbols,
       changedLines,
-      astSymbols: astResult.symbols,
-      content: {
-        status: "loaded",
-        text: contentResult.content,
-        truncated: contentResult.truncated,
-        render,
-      },
+      astSymbols: analysis.astSymbols,
+      content,
     },
-    diagnostics: astResult.diagnostics ?? [],
+    diagnostics: analysis.diagnostics ?? [],
     degradations,
   };
 }
@@ -282,24 +260,25 @@ async function buildRelatedFileContexts(
   source: ReviewContextSource,
   files: DiffFile[],
 ): Promise<RelatedFileContext[]> {
-  const seen = new Set<string>();
+  const seen = new Set(files.map((file) => toPosixGitPath(file.path)));
   const related: RelatedFileContext[] = [];
 
   for (const file of files) {
     if (file.status === "deleted") continue;
 
-    for (const candidate of testCandidates(file.path)) {
+    for (const candidate of testCandidates(toPosixGitPath(file.path))) {
       if (seen.has(candidate)) continue;
       seen.add(candidate);
 
-      const result = await readTextFile(source, candidate, MAX_RELATED_FILE_CHARS);
+      const result = await readTextFile(source, candidate);
       if (result.status === "skipped") continue;
 
+      const excerpt = truncateText(result.content, MAX_RELATED_FILE_CHARS);
       related.push({
         path: candidate,
         reason: `Likely test file for ${file.path}`,
-        content: result.content,
-        truncated: result.truncated,
+        content: excerpt.text,
+        truncated: excerpt.truncated,
       });
     }
   }
@@ -318,47 +297,42 @@ function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
   return !config.exclude.some((pattern) => picomatch.isMatch(path, pattern));
 }
 
-async function readTextFile(
-  source: ReviewContextSource,
-  path: string,
-  maxChars: number,
-): Promise<TextFileResult> {
+async function readTextFile(source: ReviewContextSource, path: string): Promise<ContextSourceRead> {
   const raw = await source.read(path, MAX_CONTEXT_FILE_BYTES);
   if (raw.status === "skipped") return raw;
   if (raw.content.includes("\0")) return { status: "skipped", reason: "binary file" };
 
-  const result = truncateText(raw.content, maxChars);
-  return {
-    status: "loaded",
-    content: result.text,
-    fullContent: raw.content,
-    truncated: result.truncated,
-  };
+  return raw;
 }
 
-function extractImports(content: string): string[] {
-  return content
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("import ") || /^export\s+.*\sfrom\s+/.test(line))
-    .slice(0, 30);
-}
-
-function extractSymbols(content: string): string[] {
-  const symbols = new Set<string>();
-  const patterns = [
-    /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:export\s+)?(?:class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=/gm,
-  ];
-
-  for (const pattern of patterns) {
-    for (const match of content.matchAll(pattern)) {
-      symbols.add(match[1]!);
-    }
+function changedFileContent(
+  file: DiffFile,
+  content: string,
+  anchors: number[],
+  symbolCount: number,
+): Extract<ChangedFileContent, { status: "loaded" }> {
+  const copy = truncateText(content, MAX_FILE_CHARS);
+  if (symbolCount > 0) return { status: "loaded", render: "ast-symbols", ...copy };
+  if (shouldRenderFullFileContent(file, content))
+    return { status: "loaded", render: "full", ...copy };
+  if (file.status === "added" || anchors.length === 0) {
+    return { status: "loaded", render: "diff-only", ...copy };
   }
 
-  return [...symbols].slice(0, 30);
+  // Git lists post-image lines in order. Emit overlapping windows only once.
+  const lines = content.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  const nearby: string[] = [];
+  let next = 1;
+  for (const line of anchors) {
+    next = Math.max(next, line - NEARBY_LINE_RADIUS);
+    const end = Math.min(lines.length, line + NEARBY_LINE_RADIUS);
+    while (next <= end) {
+      nearby.push(`${next}: ${lines[next - 1]}`);
+      next++;
+    }
+  }
+  return { status: "loaded", render: "nearby", ...truncateText(nearby.join("\n"), MAX_FILE_CHARS) };
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
@@ -375,18 +349,14 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
   return changedLineCount / totalLines >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
 }
 
-function mergeSymbols(...groups: string[][]): string[] {
-  const symbols = new Set<string>();
-  for (const group of groups) {
-    for (const symbol of group) {
-      symbols.add(symbol);
-    }
-  }
-  return [...symbols].slice(0, 30);
+interface ChangedLines {
+  added: number[];
+  /** Post-image lines for excerpts, including the surviving line at each deletion. */
+  anchors: number[];
 }
 
-function getChangedLinesByFile(rawDiff: string): Map<string, number[]> {
-  const changed = new Map<string, number[]>();
+function getChangedLinesByFile(rawDiff: string): Map<string, ChangedLines> {
+  const changed = new Map<string, ChangedLines>();
   let currentPath: string | undefined;
   let newLine: number | undefined;
   let combinedParentCount: number | undefined;
@@ -429,63 +399,20 @@ function getChangedLinesByFile(rawDiff: string): Map<string, number[]> {
 
     if (!currentPath || newLine === undefined) continue;
 
-    if (combinedParentCount !== undefined) {
-      const prefix = line.slice(0, combinedParentCount);
-      if (prefix.length !== combinedParentCount || !/^[ +-]+$/.test(prefix)) continue;
-      if (prefix.includes("+")) {
-        const lines = changed.get(currentPath) ?? [];
-        lines.push(newLine);
-        changed.set(currentPath, lines);
-        newLine++;
-      } else if (/^ +$/.test(prefix)) {
-        newLine++;
-      }
-      continue;
-    }
-
-    if (line.startsWith("+++")) {
-      continue;
-    }
-
-    if (line.startsWith("+")) {
-      const lines = changed.get(currentPath) ?? [];
-      lines.push(newLine);
+    const width = combinedParentCount ?? 1;
+    const prefix = line.slice(0, width);
+    if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) continue;
+    if (prefix.includes("+") || prefix.includes("-")) {
+      const lines = changed.get(currentPath) ?? { added: [], anchors: [] };
+      // A run of removed lines points at a single position in the post-image.
+      if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
+      if (prefix.includes("+")) lines.added.push(newLine);
       changed.set(currentPath, lines);
-      newLine++;
-      continue;
     }
-
-    if (line.startsWith("-")) {
-      continue;
-    }
-
-    newLine++;
+    if (!prefix.includes("-")) newLine++;
   }
 
   return changed;
-}
-
-function testCandidates(path: string): string[] {
-  const normalized = toPosixGitPath(path);
-  const dir = posix.dirname(normalized);
-  const ext = posix.extname(normalized);
-  const base = posix.basename(normalized, ext);
-  return [
-    posix.join(dir, `${base}.test${ext}`),
-    posix.join(dir, `${base}.spec${ext}`),
-    posix.join(dir, "__tests__", `${base}.test${ext}`),
-    posix.join(dir, "__tests__", `${base}.spec${ext}`),
-  ];
-}
-
-function truncateText(text: string, maxChars: number) {
-  if (text.length <= maxChars) {
-    return { text, truncated: false };
-  }
-  return {
-    text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
-    truncated: true,
-  };
 }
 
 function addUniqueDiagnostics(target: string[], diagnostics: string[]): void {
