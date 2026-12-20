@@ -362,12 +362,11 @@ function referenceQueries(
     for (const term of candidates) {
       const names = exportsByTerm.get(term);
       if (!names || term.length < 3) continue;
-      let matches = sites.namespace;
-      for (const name of names) {
-        // A star re-export forwards every named export except default.
-        const stars = name === "default" ? [] : sites.stars;
-        matches = matches.concat(stars, sites.direct.get(name) ?? []);
-      }
+      // Spend the excerpt budget on explicit imports first. A star re-export
+      // only forwards the term if it has a named export as well.
+      const direct = [...names].flatMap((name) => sites.direct.get(name) ?? []);
+      const stars = names.has(term) && term !== "default" ? sites.stars : [];
+      const matches = direct.concat(sites.namespace, stars);
       if (!matches.length) continue;
       const queries = changed.has(term) ? changedExports : fallback;
       queries.push({ term, hits: matches });

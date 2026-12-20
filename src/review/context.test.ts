@@ -696,6 +696,24 @@ describe("buildReviewContext", () => {
     expect(callers("View")).toEqual(["barrel.ts"]);
   });
 
+  it("retains direct caller code when star re-exports could fill the excerpt budget", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("prices.ts", "export const price = 1;\n");
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`barrel${i}.ts`, 'export * from "./prices.js";\n');
+    }
+    await writeFile("caller.ts", 'import { price } from "./prices.js";\ncharge(price);\n');
+    await commitAll(root, "base");
+    await writeFile("prices.ts", "export const price = 2;\n");
+    await execa("git", ["add", "prices.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("charge(price);");
+    expect(rendered).toContain("barrel7.ts:1:");
+  });
+
   it("keeps later changed files when an earlier module has hundreds of importers", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src/importers"), { recursive: true });
