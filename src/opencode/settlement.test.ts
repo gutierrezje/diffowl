@@ -195,6 +195,7 @@ describe("createReviewSettlementCoordinator", () => {
     { boundary: "idle", first: "empty" },
     { boundary: "timeout", first: "empty" },
     { boundary: "idle then timeout", first: "stale" },
+    { boundary: "idle", first: "empty before any text" },
   ])(
     "recovers the current reply across $boundary when a changing stream races $first history",
     async ({ boundary, first }) => {
@@ -204,7 +205,12 @@ describe("createReviewSettlementCoordinator", () => {
       const idle = deferred<ReconciliationResult>();
       let history = pending.promise;
       const coordinator = createCoordinator(outcome, { reconcile: () => history });
-      coordinator.acceptText("FINAL", { messageId: "A", completed: true });
+      coordinator.acceptAssistantMessage({
+        text: first === "empty before any text" ? undefined : "FINAL",
+        messageId: "A",
+        completed: true,
+        error: undefined,
+      });
       if (boundary === "timeout") coordinator.timeout();
       else coordinator.setSessionIdle(true);
       coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
@@ -215,7 +221,7 @@ describe("createReviewSettlementCoordinator", () => {
         text: final,
       };
       history = boundary === "idle then timeout" ? idle.promise : Promise.resolve(saved);
-      pending.resolve(first === "empty" ? { kind: "empty" } : { ...saved, text: stale });
+      pending.resolve(first === "stale" ? { ...saved, text: stale } : { kind: "empty" });
       if (boundary === "idle then timeout") {
         await vi.advanceTimersByTimeAsync(0);
         history = Promise.resolve(saved);

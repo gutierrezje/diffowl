@@ -208,16 +208,29 @@ export function createReviewSettlementCoordinator(options: {
     return {
       messageAtRequest: currentMessageId,
       revisionAtRequest: streamRevision,
+      hadText: streamedText !== undefined,
       idleAtRequest: idleAfterFinish,
       result: await options.reconcile(),
     };
   };
 
-  const invalidated = (read: Awaited<ReturnType<typeof readSnapshot>>) =>
-    streamRevision !== undefined &&
-    read.revisionAtRequest !== streamRevision &&
-    ((read.result.kind === "text" && read.result.messageId === currentMessageId) ||
-      (read.result.kind === "empty" && read.messageAtRequest === currentMessageId));
+  const invalidated = (read: Awaited<ReturnType<typeof readSnapshot>>) => {
+    const changed = read.revisionAtRequest !== streamRevision;
+    // A first part can race a complete history entry, but makes a prior
+    // empty read stale even if no text has been replaced yet.
+    if (read.result.kind === "empty") {
+      return (
+        read.messageAtRequest === currentMessageId &&
+        (changed || (!read.hadText && streamedText !== undefined))
+      );
+    }
+    return (
+      read.result.kind === "text" &&
+      read.result.messageId === currentMessageId &&
+      streamRevision !== undefined &&
+      changed
+    );
+  };
 
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
