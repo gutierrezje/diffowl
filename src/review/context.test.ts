@@ -1977,6 +1977,7 @@ describe("buildReviewContext", () => {
     await mkdir("lib");
     await writeFile("lib/Kernel.h", "int run();\n");
     await writeFile("lib/Kernel.cpp", '#include "Kernel.h"\nint run() { return 7; }\n');
+    await writeFile("lib/Kernel.cxx", '#include "Kernel.h"\nlong run() { return 8; }\n');
     await writeFile("lib/secret.cpp", '#include "Kernel.h"\nEXCLUDED\n');
     await writeFile("lib/Kernel.test.h", "EXCLUDED_TEST");
     await writeFile("lib/other.cpp", '#include "MyKernel.h"\n');
@@ -1996,6 +1997,7 @@ describe("buildReviewContext", () => {
     expect(context.relatedFiles.map((file) => file.path).sort()).toEqual([
       "CMakeLists.txt",
       "lib/Kernel.cpp",
+      "lib/Kernel.cxx",
     ]);
     expect(rendered).toContain("2: int run() { return 7; }");
     expect(rendered).toContain("1: add_library(app lib/Kernel.h lib/Kernel.cpp)");
@@ -2006,7 +2008,60 @@ describe("buildReviewContext", () => {
       [],
     );
     const scoped = await buildReviewContextFromDiff(snapshot, { ...policy, include: ["lib/**"] });
-    expect(scoped.relatedFiles.map((file) => file.path)).toEqual(["lib/Kernel.cpp"]);
+    expect(scoped.relatedFiles.map((file) => file.path)).toEqual([
+      "lib/Kernel.cpp",
+      "lib/Kernel.cxx",
+    ]);
+  });
+
+  it("collects source excerpts and import references in SHA-256 repositories", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-sha256-"));
+    tempDirs.push(root);
+    process.chdir(root);
+    await execa("git", ["init", "--object-format=sha256"]);
+    await writeFile("kernel.cpp", '#include "kernel.h"\n');
+    await writeFile(
+      "caller.ts",
+      "import { calculateTotal } from './fees.js';\ncalculateTotal();\n",
+    );
+    await commitAll(root, "base");
+    await writeFile("kernel.h", "int run();\n");
+    await writeFile("fees.ts", "export function calculateTotal() { return 3; }\n");
+    await execa("git", ["add", "fees.ts", "kernel.h"]);
+    for (const target of [{ kind: "staged" }, { kind: "commit", ref: "HEAD" }] as const) {
+      if (target.kind === "commit") await commitAll(root, "change");
+      const context = await buildReviewContext(target, config);
+      expect(context.degradations).toEqual([]);
+      expect(context.relatedFiles.map((file) => file.path)).toContain("kernel.cpp");
+      expect(context.references.flatMap((ref) => ref.matches.map((match) => match.path))).toContain(
+        "caller.ts",
+      );
+    }
+  });
+
+  it("matches short declaration names as whole identifiers", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("file.go", "package fs\nfunc Open() bool {\n return true\n}\n");
+    await writeFile("read.go", "package fs\nfunc read() { Open() }\n");
+    await writeFile("decoy.go", "package fs\nfunc decoy() { ReOpen() }\n");
+    await commitAll(root, "base");
+    await writeFile("file.go", "package fs\nfunc Open() bool {\n return false\n}\n");
+    await execa("git", ["add", "file.go"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toMatchObject([{ path: "read.go", reason: "Mentions Open" }]);
+  });
+
+  it("omits evidence when the only match cannot fit in the numbered excerpt", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("huge.cpp", "Unrelated\n" + " ".repeat(2000) + '#include "Api.h"\n');
+    await writeFile("crowded.cpp", "packet_width" + " ".repeat(1575) + '\n#include "Api.h"\n');
+    await commitAll(root, "base");
+    await writeFile("Api.h", "int run(int packet_width);\n");
+    await execa("git", ["add", "Api.h"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toEqual([]);
   });
 
   it("uses the name of an enclosing declaration for a body-only change", async () => {

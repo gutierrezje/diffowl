@@ -10,7 +10,6 @@ const MAX_CANDIDATE_BYTES = 128 * 1024;
 const MAX_EXCERPTS = 4;
 const MAX_EXCERPT_CHARS = 1_600;
 const MAX_IDENTIFIERS = 64;
-const IDENTIFIER = /\b[A-Za-z]\w{4,79}\b/g;
 const BUILD_FILES = new Set(["BUILD", "BUILD.bazel", "CMakeLists.txt", "Makefile", "meson.build"]);
 
 interface Directory {
@@ -69,10 +68,12 @@ export async function findRelatedExcerpts(
       if (!scope) continue;
       const { name, base, ext } = posix.parse(path);
       const build = BUILD_FILES.has(base);
+      const sameStem = scope.buildInputs.has(name);
       const sibling =
-        scope.filenames.size && (scope.extensions.has(ext) || codeLanguageForPath(path));
+        scope.filenames.size &&
+        (sameStem || scope.extensions.has(ext) || codeLanguageForPath(path));
       if (!build && !sibling) continue;
-      const group = build || scope.buildInputs.has(name) ? preferred : siblings;
+      const group = build || sameStem ? preferred : siblings;
       if (group.length < MAX_CANDIDATES && include(path)) group.push(path);
     }
     return [...preferred, ...siblings].slice(0, MAX_CANDIDATES);
@@ -96,14 +97,31 @@ function collectIdentifiers(identifiers: Set<string>, edits: string[]) {
   // Prefer compound names so common keywords and short variables don't match.
   for (const line of edits) {
     if (identifiers.size >= MAX_IDENTIFIERS) return;
-    for (const word of line.match(IDENTIFIER) ?? []) {
-      if (word.length >= 8 && /_[A-Za-z]{2}|[a-z][A-Z]/.test(word)) identifiers.add(word);
+    for (const word of line.match(/\b[A-Za-z]\w{7,79}\b/g) ?? []) {
+      if (/_[A-Za-z]{2}|[a-z][A-Z]/.test(word)) identifiers.add(word);
       if (identifiers.size >= MAX_IDENTIFIERS) return;
     }
   }
 }
 
 function matchExcerpt(path: string, content: string, scope: Directory) {
+  const matches = findMatches(path, content, scope);
+  if (!matches.names.size && matches.terms.size < 2) return;
+  const excerpt = nearbyLines(content, matches.anchors, MAX_EXCERPT_CHARS, 6);
+  // On overflow the reason must still be backed by the lines the reviewer sees.
+  const { names, terms } = excerpt.truncated ? findMatches(path, excerpt.text, scope) : matches;
+  if (!names.size && terms.size < 2) return;
+  const reason = names.size
+    ? `Mentions ${[...names].slice(0, 3).join(", ")}`
+    : `Shares identifiers with changed lines: ${[...terms].slice(0, 3).join(", ")}`;
+  return {
+    names: names.size,
+    terms: terms.size,
+    excerpt: { path, reason, content: excerpt.text, truncated: excerpt.truncated },
+  };
+}
+
+function findMatches(path: string, content: string, scope: Directory) {
   const build = BUILD_FILES.has(posix.basename(path));
   const filenames = build ? scope.buildInputs : scope.filenames;
   const names = new Set<string>();
@@ -118,7 +136,7 @@ function matchExcerpt(path: string, content: string, scope: Directory) {
       }
     }
     if (!build) {
-      for (const word of line.match(IDENTIFIER) ?? []) {
+      for (const word of line.match(/[\p{ID_Continue}$]+/gu) ?? []) {
         if (scope.declarations.has(word)) {
           names.add(word);
           hit = true;
@@ -130,14 +148,5 @@ function matchExcerpt(path: string, content: string, scope: Directory) {
     }
     if (hit) anchors.push(index + 1);
   }
-  if (!names.size && terms.size < 2) return;
-  const excerpt = nearbyLines(content, anchors, MAX_EXCERPT_CHARS, 6);
-  const reason = names.size
-    ? `Mentions ${[...names].slice(0, 3).join(", ")}`
-    : `Shares identifiers with changed lines: ${[...terms].slice(0, 3).join(", ")}`;
-  return {
-    names: names.size,
-    terms: terms.size,
-    excerpt: { path, reason, content: excerpt.text, truncated: excerpt.truncated },
-  };
+  return { names, terms, anchors };
 }

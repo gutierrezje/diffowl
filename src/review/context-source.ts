@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
-import { isTsModulePath } from "./ast/module-bindings.js";
+import { GIT_OBJECT_ID, isTsModulePath } from "./ast/module-bindings.js";
 
 const GitExitErrorSchema = z.object({
   exitCode: z.unknown(),
@@ -201,14 +201,14 @@ async function listGitBlobs(
       : ["ls-tree", "-r", "-z", "--full-tree", target.sha, "--"];
   const pattern =
     target.kind === "staged"
-      ? /^(100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s
-      : /^(100644|100755|120000) blob ([0-9a-f]{40})\t(.*)$/s;
+      ? /^(100644|100755|120000) (\S+) 0\t(.*)$/s
+      : /^(100644|100755|120000) blob (\S+)\t(.*)$/s;
   const { stdout } = await execa("git", args, gitListOptions(root, signal));
   const modules = new Map<string, string>();
   for (const entry of stdout.split("\0")) {
     signal?.throwIfAborted();
     const match = entry.match(pattern);
-    if (!match) continue;
+    if (!match || !GIT_OBJECT_ID.test(match[2]!)) continue;
     const path = match[3]!;
     if (include(path, match[1]!)) modules.set(path, match[2]!);
   }

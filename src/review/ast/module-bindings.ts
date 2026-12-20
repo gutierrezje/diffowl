@@ -12,10 +12,8 @@ const ESM_EXTENSION_REWRITES = new Map<string, readonly string[]>([
   [".cjs", [".cts"]],
 ]);
 
-export const BlobOidSchema = z
-  .string()
-  .regex(/^[0-9a-f]{40}$/)
-  .brand<"BlobOid">();
+export const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const BlobOidSchema = z.string().regex(GIT_OBJECT_ID).brand<"BlobOid">();
 const PositiveLineSchema = z.number().int().positive();
 
 export const ExportBindingSchema = z.discriminatedUnion("kind", [
