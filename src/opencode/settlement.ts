@@ -119,7 +119,7 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const finishStoredReply = () => {
-    if (!sessionIdle || completion !== "stored" || !fullResponse) return false;
+    if (!sessionIdle || completion !== "stored") return false;
     resolveCurrent();
     return true;
   };
@@ -162,8 +162,9 @@ export function createReviewSettlementCoordinator(options: {
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
     if (!history && text !== undefined) {
-      const previous = streamedText ?? (fullResponse || undefined);
-      if (previous !== undefined && text !== previous) {
+      // The latest draft can include parts recovered from a poll.
+      const previous = fullResponse;
+      if (text !== previous && (previous || streamedText !== undefined)) {
         streamRevision = Symbol();
         if (withdrawn && !text.startsWith(previous) && !withdrawn.includes(previous)) {
           if (withdrawn.length < MAX_WITHDRAWN_DRAFTS) withdrawn.push(previous);
@@ -248,14 +249,9 @@ export function createReviewSettlementCoordinator(options: {
     // earlier reads even if the stream returns to the same prefix.
     if (streamRevision && read.revisionAtRequest !== streamRevision) return { kind: "empty" };
     const current = streamedText;
-    if (
-      result.completed ||
-      completion !== "streamed" ||
-      current === undefined ||
-      result.text === current
-    )
-      return result;
-    // Only recover a missing suffix when it cannot be an earlier draft.
+    if (result.completed || current === undefined || result.text === current) return result;
+    // An unfinished poll may add a missing suffix, never replace the stream.
+    // Reject old drafts before they can be reused by a metadata-only finish.
     const candidate = result.text;
     const extendsStream =
       candidate.startsWith(current) &&
@@ -383,6 +379,7 @@ export function createReviewSettlementCoordinator(options: {
       // Stream closure is final for the session. Reconcile any pending
       // response without waiting for an idle event that can no longer arrive.
       sessionIdle = true;
+      if (finishStoredReply()) return;
       if (completion === "streaming" || completion === "streamed") {
         if (completion === "streamed") reconcileFinishedStream();
         else void reconcile();

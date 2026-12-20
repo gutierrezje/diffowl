@@ -307,20 +307,35 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
-  it("passes a completed unmarked reply to validation when the stream closes", async () => {
+  it.each(["idle", "close"])(
+    "passes a completed invalid reply to validation at %s",
+    async (event) => {
+      vi.useFakeTimers();
+      for (const text of ["missing marker", ""]) {
+        const outcome = deferred<string>();
+        const coordinator = createCoordinator(outcome, {
+          reconcile: async () => ({ ...saved, text }),
+        });
+        coordinator.acceptText("missing", { messageId: "A", completed: false });
+        if (event === "idle") coordinator.setSessionIdle(true);
+        else coordinator.finish();
+        await Promise.all([expect(outcome.promise).resolves.toBe(text), vi.runAllTimersAsync()]);
+      }
+    },
+  );
+
+  it("does not restore a cleared suffix from unfinished history", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
     const coordinator = createCoordinator(outcome, {
-      reconcile: async () => ({
-        kind: "text",
-        messageId: "A",
-        completed: true,
-        text: "missing marker",
-      }),
+      reconcile: async () => ({ ...saved, completed: false }),
     });
-    coordinator.acceptText("missing", { messageId: "A", completed: false });
-    coordinator.finish();
-    await expect(outcome.promise).resolves.toBe("missing marker");
+    coordinator.acceptText("FINAL", unfinished);
+    await vi.advanceTimersToNextTimerAsync();
+    coordinator.acceptText("FINAL", unfinished);
+    coordinator.acceptAssistantMessage(metadata);
+    coordinator.setSessionIdle(true);
+    await expect(outcome.promise).resolves.toBe("FINAL");
   });
 
   it.each([true, false])(

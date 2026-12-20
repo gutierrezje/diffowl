@@ -169,6 +169,29 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
+  it("keeps a streamed replacement when an unfinished poll repeats the old draft", async () => {
+    let sentDraft = false;
+    const result = await review(
+      [
+        (send, id) => {
+          stream(send, reply(id, "A", valid("SUPERSEDED"), { finish: "" }));
+          stream(send, reply(id, "A", valid("CURRENT"), { finish: "" }));
+        },
+      ],
+      {
+        onMessages: (res, id, send) => {
+          if (!sentDraft) {
+            sentDraft = true;
+            return json(res, [reply(id, "A", valid("SUPERSEDED"), { finish: "" })]);
+          }
+          send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
+          json(res, []);
+        },
+      },
+    );
+    expect(result.review.report.summary).toBe("CURRENT");
+  });
+
   it.each(["stream", "history"])("retries when the server clears a draft from %s", async (from) => {
     let clear: (() => void) | undefined;
     const result = await review(
