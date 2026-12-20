@@ -26,6 +26,7 @@ import type {
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
 import type { ReviewTarget } from "./target.js";
+import type { ReviewBackend } from "./backend-selection.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
 export type {
@@ -89,13 +90,23 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
+  reviewer?: { backend: ReviewBackend; depth: ReviewContextDepth },
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
     case "staged": {
-      const { index, diff } = await withStagedIndex(root, async (env) => ({
-        index: await readGitEntries(root, null, { env }),
-        diff: await getStagedDiff(root, { env }),
-      }));
+      // Only Antigravity's read/search protocol needs a complete pinned blob inventory.
+      const pin = reviewer?.backend === "antigravity" && reviewer.depth === "default";
+      const { index, diff } = pin
+        ? await withStagedIndex(root, async (env) => {
+            const diff = await getStagedDiff(root, { env });
+            // A truncated diff can still reach the reviewer without any parsed files.
+            const index =
+              diff.files.length || diff.diagnostics?.length
+                ? await readGitEntries(root, null, { env })
+                : undefined;
+            return { diff, index };
+          })
+        : { diff: await getStagedDiff(root), index: undefined };
       return {
         root,
         target,

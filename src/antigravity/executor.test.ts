@@ -15,6 +15,7 @@ import { getInstalledAntigravityVersion } from "./runtime.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
+const reviewer = { backend: "antigravity", depth: "default" } as const;
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   vi.unstubAllEnvs();
@@ -138,7 +139,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await put("untracked.ts", forbidden);
     const evidence = join(root, "request.json");
     for (const [snapshot, expected] of [
-      [await loadReviewSnapshot(directory, { kind: "staged" }), "staged"],
+      [await loadReviewSnapshot(directory, { kind: "staged" }, reviewer), "staged"],
       [await loadReviewSnapshot(directory, { kind: "commit", ref: sha }), "committed"],
     ] as const) {
       const result = await run(
@@ -162,7 +163,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
 
   it("rejects an index that changed between diff collection and review", async () => {
     const setup = await repository();
-    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" });
+    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" }, reviewer);
     await writeFile(join(setup.directory, "sample.ts"), "later edit");
     await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
     expect(await snapshot.source.read("sample.ts", 100)).toEqual({
@@ -178,7 +179,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     const setup = await repository();
     await writeFile(join(setup.directory, "sample.ts"), "start-of-excerpt" + "x".repeat(12_000));
     await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
-    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" });
+    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" }, reviewer);
     const options = { depth: "default", snapshot } as const;
     const repaired = await run(setup, "missing-requests", {}, options);
     expect(repaired.review.report.summary).toBe("Repaired review");
@@ -194,7 +195,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
 
   it("never publishes an unfinished request loop as an empty review", async () => {
     const setup = await repository();
-    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" });
+    const snapshot = await loadReviewSnapshot(setup.directory, { kind: "staged" }, reviewer);
     await expect(run(setup, "endless", {}, { depth: "default", snapshot })).rejects.toThrow(
       "exploration limit",
     );

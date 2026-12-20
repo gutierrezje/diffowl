@@ -94,7 +94,7 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
 
 export function createGitContextSource(
   root: string,
-  target: { kind: "staged"; index?: string } | { kind: "commit"; sha: string },
+  target: { kind: "staged"; index?: string | undefined } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
   const pinned =
@@ -286,17 +286,19 @@ function parseModuleList(listing: string, signal?: AbortSignal) {
   return modules;
 }
 
-async function* readGitModules(
+export async function* readGitModules(
   root: string,
   entries: ReadonlyMap<string, string>,
   maxBytes: number,
   signal: AbortSignal,
+  env?: NodeJS.ProcessEnv,
 ): AsyncIterable<ContextSourceModuleRead> {
   if (entries.size === 0) return;
   signal.throwIfAborted();
 
   const subprocess = execa("git", ["cat-file", "--batch"], {
     cwd: root,
+    ...(env && { env }),
     buffer: false,
     stripFinalNewline: false,
     cancelSignal: signal,

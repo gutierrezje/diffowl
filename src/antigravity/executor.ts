@@ -138,7 +138,9 @@ async function execute(
     try {
       outcome = { result: await executeReview(options, input, controller.signal) };
     } catch (error) {
-      outcome = { error: error instanceof Error ? error : new Error(String(error)) };
+      // Git and the CLI can reject with process errors when the shared deadline fires.
+      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
     const cleanup = new AbortController();
     let cleanupTimer: NodeJS.Timeout | undefined;

@@ -2,7 +2,7 @@ import { execa } from "execa";
 import { z } from "zod";
 import { MAX_CONTEXT_FILE_BYTES, reviewFileFilter } from "../review/context.js";
 import { isCodePath } from "../review/ast/index.js";
-import { gitFileEntries, readGitEntries } from "../review/context-source.js";
+import { gitFileEntries, readGitEntries, readGitModules } from "../review/context-source.js";
 import {
   type ClosedReview,
   type JsonValue,
@@ -12,6 +12,8 @@ import {
 import { REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions } from "../review/types.js";
 
+// An exploration request must never download missing objects in a partial clone.
+const LOCAL_GIT = { GIT_NO_LAZY_FETCH: "1" };
 const MAX_REQUESTS = 4;
 const MAX_SEARCH_FILES = 10_000;
 const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
@@ -55,7 +57,10 @@ export async function prepareExploration(
   const staged = source.kind === "git-index";
   if (staged !== (review.target.kind === "staged"))
     throw new Error("Antigravity snapshot does not match the review target.");
-  const listing = await readGitEntries(root, staged ? null : source.sha, { signal });
+  const listing = await readGitEntries(root, staged ? null : source.sha, {
+    signal,
+    env: LOCAL_GIT,
+  });
   if (staged && listing !== source.index)
     throw new Error(
       "The Git index changed while preparing the Antigravity review. Retry the review.",
@@ -111,7 +116,13 @@ export async function prepareExploration(
       }
     }
     const selected = await limitBlobs(root, entries, signal);
-    for await (const file of source.readModules(selected, MAX_CONTEXT_FILE_BYTES, signal)) {
+    for await (const file of readGitModules(
+      root,
+      selected,
+      MAX_CONTEXT_FILE_BYTES,
+      signal,
+      LOCAL_GIT,
+    )) {
       if (file.status !== "loaded" || file.content.includes("\0")) continue;
       const lines = file.content.split(/\r?\n/);
       for (const { request, matches } of results) {
@@ -155,7 +166,7 @@ function invalidRequests(message: string): ClosedReview {
 // object cannot force a multi-gigabyte read.
 async function limitBlobs(root: string, entries: Map<string, string>, signal: AbortSignal) {
   if (!entries.size) return entries;
-  const { stdout } = await execa("git", ["cat-file", "--batch-check"], {
+  const { stdout } = await execa("git", ["--no-lazy-fetch", "cat-file", "--batch-check"], {
     cwd: root,
     cancelSignal: signal,
     input: [...entries.values()].join("\n") + "\n",
@@ -164,6 +175,10 @@ async function limitBlobs(root: string, entries: Map<string, string>, signal: Ab
   let remaining = MAX_SEARCH_BYTES;
   for (const [path, oid] of entries) {
     const [id, type, size] = (headers.next().value ?? "").split(" ");
+    if (id === oid && type === "missing" && size === undefined) {
+      entries.delete(path);
+      continue;
+    }
     const bytes = Number(size);
     if (id !== oid || type !== "blob" || !Number.isSafeInteger(bytes) || bytes < 0)
       throw new Error("Cannot verify the size of an Antigravity review blob.");

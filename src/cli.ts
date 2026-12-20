@@ -445,32 +445,26 @@ program
     let interruptExitCode: number | undefined;
     let interruptForceExit: ReturnType<typeof setTimeout> | undefined;
     let interruptMessage: string | undefined;
-    // Register signal handlers immediately after spinner starts so they
-    // cover the entire review lifecycle (context build, server connect, SSE).
-    // discardStdin: false above ensures the terminal delivers SIGINT natively
-    // instead of routing through stdin-discarder's raw-mode byte conversion.
-    process.once("SIGINT", () => {
-      interruptExitCode = 130;
-      interruptMessage = "Review cancelled by user (Ctrl+C).";
-      interruptForceExit = handleReviewInterrupt({
-        cancelController,
-        spinner,
-        jsonMode,
-        message: interruptMessage,
-        forceExitCode: options.hook ? 0 : interruptExitCode,
-      });
-    });
-    process.once("SIGTSTP", () => {
-      interruptExitCode = 146;
-      interruptMessage = "Review cancelled by user (Ctrl+Z).";
-      interruptForceExit = handleReviewInterrupt({
-        cancelController,
-        spinner,
-        jsonMode,
-        message: interruptMessage,
-        forceExitCode: options.hook ? 0 : interruptExitCode,
-      });
-    });
+    // Execa's signal-exit listener re-sends a signal if no other listener remains.
+    // Keep ours registered through this dispatch so we can journal cancellation.
+    for (const [signal, key, code] of [
+      ["SIGINT", "C", 130],
+      ["SIGTSTP", "Z", 146],
+    ] as const) {
+      const interrupt = () => {
+        process.nextTick(() => process.off(signal, interrupt));
+        interruptExitCode = code;
+        interruptMessage = `Review cancelled by user (Ctrl+${key}).`;
+        interruptForceExit = handleReviewInterrupt({
+          cancelController,
+          spinner,
+          jsonMode,
+          message: interruptMessage,
+          forceExitCode: options.hook ? 0 : code,
+        });
+      };
+      process.on(signal, interrupt);
+    }
 
     try {
       const executor = createSelectedReviewExecutor(
