@@ -144,6 +144,20 @@ describe("repository guard", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "does not open an ignored replacement after a staged rename",
+    async () => {
+      const directory = await repository();
+      await git(directory, ["mv", "tracked.txt", "renamed.txt"]);
+      await writeFile(join(directory, ".gitignore"), "tracked.txt\n");
+      await writeFile(join(directory, "tracked.txt"), "private", { mode: 0 });
+      const snapshot = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(snapshot.entries).toContainEqual(
+        expect.objectContaining({ path: "tracked.txt", status: "R " }),
+      );
+    },
+  );
+
   it("reports a commit-only mutation through the HEAD sentinel", async () => {
     const directory = await repository();
     const before = await captureRepositoryState(directory);

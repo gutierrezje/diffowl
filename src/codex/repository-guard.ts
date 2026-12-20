@@ -95,8 +95,11 @@ export async function captureRepositoryState(
     ]);
   options.signal?.throwIfAborted();
   const statuses = parseStatus(statusOutput, prefix);
-  for (const path of ignoredOutput.split("\0")) {
-    if (path !== "" && !statuses.has(path)) statuses.set(path, "!!");
+  // An ignored replacement can share a staged deletion or rename's path.
+  // Keep its read policy independent of the status shown in diagnostics.
+  const ignored = new Set(ignoredOutput.split("\0").filter(Boolean));
+  for (const path of ignored) {
+    if (!statuses.has(path)) statuses.set(path, "!!");
   }
   // A hook can write state in the project or an enclosing checkout.
   for (const [path, status] of statuses) {
@@ -117,7 +120,9 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        return { path, status, sha256: await hashPath(directory, path, status, options) };
+        const metadataOnly = options.ignoredPaths === "metadata" && ignored.has(path);
+        const sha256 = await hashPath(directory, path, status, metadataOnly, options.signal);
+        return { path, status, sha256 };
       }),
     );
     entries.push(...batch);
@@ -208,16 +213,17 @@ async function hashPath(
   directory: string,
   path: string,
   status: string,
-  options: RepositoryStateOptions,
+  metadataOnly: boolean,
+  signal?: AbortSignal,
 ): Promise<string> {
-  options.signal?.throwIfAborted();
+  signal?.throwIfAborted();
   const absolutePath = join(directory, path);
   try {
-    if (options.ignoredPaths === "metadata" && (status === "!!" || status.startsWith("D"))) {
+    if (metadataOnly) {
       // Notice replacements, writes and permission changes without opening ignored files.
       const stats = await lstat(absolutePath, { bigint: true });
       return digest(
-        `ignored\0${stats.dev}\0${stats.ino}\0${stats.mode}\0${stats.size}\0${stats.mtimeNs}\0${stats.ctimeNs}`,
+        `ignored\0${status}\0${stats.dev}\0${stats.ino}\0${stats.mode}\0${stats.size}\0${stats.mtimeNs}\0${stats.ctimeNs}`,
       );
     }
     const stats = await lstat(absolutePath);
@@ -225,7 +231,7 @@ async function hashPath(
       return digest(`symlink\0${status}\0${await readlink(absolutePath)}`);
     }
     if (stats.isFile()) {
-      return hashFile(absolutePath, status, stats.mode, options.signal);
+      return hashFile(absolutePath, status, stats.mode, signal);
     }
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
