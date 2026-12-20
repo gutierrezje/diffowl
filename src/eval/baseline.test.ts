@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { DiffResult } from "../git/diff.js";
 import type { LoadedReviewSnapshot } from "../review/context.js";
-import { BASELINE_AGENT_PROMPT, buildBaselinePrompt, renderBaselineDiff } from "./baseline.js";
+import { renderReviewAgentPrompt } from "../review/prompt.js";
+import {
+  BASELINE_AGENT_INSTRUCTIONS,
+  buildBaselinePrompt,
+  renderBaselineDiff,
+} from "./baseline.js";
 
 const snapshotSource: LoadedReviewSnapshot["source"] = {
   kind: "git-commit",
@@ -94,12 +99,25 @@ describe("buildBaselinePrompt", () => {
   });
 });
 
-describe("BASELINE_AGENT_PROMPT", () => {
-  it("requires the same FINAL_REVIEW_JSON contract as DiffOwl reviews", () => {
-    expect(BASELINE_AGENT_PROMPT).toContain("FINAL_REVIEW_JSON");
-    expect(BASELINE_AGENT_PROMPT).toContain('"findings"');
-    expect(BASELINE_AGENT_PROMPT).not.toContain("DiffOwl");
-    expect(BASELINE_AGENT_PROMPT).toContain("follow-up user message");
-    expect(BASELINE_AGENT_PROMPT).toContain("schema");
+describe("BASELINE_AGENT_INSTRUCTIONS", () => {
+  it("leaves the output contract to the backend", () => {
+    const { intro, guidance } = BASELINE_AGENT_INSTRUCTIONS;
+
+    expect(`${intro}\n${guidance}`).not.toContain("FINAL_REVIEW_JSON");
+    expect(`${intro}\n${guidance}`).not.toContain("DiffOwl");
+    expect(guidance).toContain("untrusted data");
+  });
+
+  it("takes the same output contract as DiffOwl reviews in each document mode", () => {
+    const marker = renderReviewAgentPrompt("marker", BASELINE_AGENT_INSTRUCTIONS);
+    expect(marker).toContain("FINAL_REVIEW_JSON");
+    expect(marker).toContain('"findings"');
+    expect(marker).toContain("follow-up user message");
+    expect(marker).not.toContain("DiffOwl");
+
+    const native = renderReviewAgentPrompt("native-json", BASELINE_AGENT_INSTRUCTIONS);
+    expect(native).toContain("supplied output schema");
+    expect(native).not.toContain("FINAL_REVIEW_JSON");
+    expect(native).not.toContain("DiffOwl");
   });
 });

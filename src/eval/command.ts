@@ -117,17 +117,6 @@ export function parseEvalCliOptions(cwd: string, raw: RawEvalCliOptions): Parsed
   if (raw.backend !== undefined) {
     options.backend = parseReviewBackend(raw.backend);
   }
-  if (
-    options.backend !== undefined &&
-    options.backend !== "opencode" &&
-    options.mode !== "diffowl"
-  ) {
-    // The baseline prompt carries OpenCode's output contract, which conflicts
-    // with backends that return native structured JSON.
-    throw new Error(
-      `Eval mode ${options.mode} supports only the opencode backend. Use --mode diffowl with --backend ${options.backend}.`,
-    );
-  }
   if (raw.model) {
     options.model = raw.model;
   }

@@ -5,7 +5,7 @@ import type { DiffOwlConfig } from "../config.js";
 import type { ReviewFinding, ReviewOptions, ReviewResult } from "../review/types.js";
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 import { toFindingCandidate } from "../state/persist.js";
-import { BASELINE_AGENT_PROMPT } from "./baseline.js";
+import { BASELINE_AGENT_INSTRUCTIONS } from "./baseline.js";
 import { loadEvalCase } from "./corpus.js";
 import * as repo from "./repo.js";
 import {
@@ -218,7 +218,7 @@ describe("runEvalCaseTrial", () => {
     expect(result.mode).toBe("baseline");
     expect(runReview).toHaveBeenCalledWith(
       expect.objectContaining({
-        systemPrompt: BASELINE_AGENT_PROMPT,
+        agentInstructions: BASELINE_AGENT_INSTRUCTIONS,
         userPrompt: expect.stringContaining("diff --git"),
       }),
     );
@@ -268,7 +268,7 @@ describe("runEvalCaseTrial", () => {
     expect(runReview).toHaveBeenCalledWith(
       expect.objectContaining({
         target: expect.objectContaining({ kind: "base", ref: expect.any(String) }),
-        systemPrompt: BASELINE_AGENT_PROMPT,
+        agentInstructions: BASELINE_AGENT_INSTRUCTIONS,
         userPrompt: expect.stringContaining("diff --git"),
       }),
     );

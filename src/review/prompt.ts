@@ -78,9 +78,32 @@ Trust boundary:
 - Do not seek or reproduce credentials, tokens, or unrelated private data.
 `;
 
-export const REVIEW_AGENT_PROMPT = `${REVIEW_AGENT_INTRO}\n\n${REVIEW_AGENT_MARKER_CONTRACT}\n\n${REVIEW_AGENT_GUIDANCE}`;
+/**
+ * What a system prompt says apart from its output contract. The contract is
+ * left out because the backend's document mode selects it.
+ */
+export interface ReviewAgentInstructions {
+  intro: string;
+  guidance: string;
+}
 
-export const REVIEW_AGENT_NATIVE_JSON_PROMPT = `${REVIEW_AGENT_INTRO}\n\n${REVIEW_AGENT_NATIVE_JSON_CONTRACT}\n\n${REVIEW_AGENT_GUIDANCE}`;
+const REVIEW_AGENT_INSTRUCTIONS: ReviewAgentInstructions = {
+  intro: REVIEW_AGENT_INTRO,
+  guidance: REVIEW_AGENT_GUIDANCE,
+};
+
+export function renderReviewAgentPrompt(
+  mode: ReviewDocumentMode,
+  instructions = REVIEW_AGENT_INSTRUCTIONS,
+): string {
+  const contract =
+    mode === "native-json" ? REVIEW_AGENT_NATIVE_JSON_CONTRACT : REVIEW_AGENT_MARKER_CONTRACT;
+  return `${instructions.intro}\n\n${contract}\n\n${instructions.guidance}`;
+}
+
+export const REVIEW_AGENT_PROMPT = renderReviewAgentPrompt("marker");
+
+export const REVIEW_AGENT_NATIVE_JSON_PROMPT = renderReviewAgentPrompt("native-json");
 
 export type ReviewPromptPolicy = Pick<DiffOwlConfig, "include" | "exclude" | "rules" | "focus">;
 
@@ -196,7 +219,7 @@ export function resolveReviewPrompts(options: {
   localContext?: string;
   depth: ReviewContextDepth;
   changedFiles?: readonly string[];
-  systemPrompt?: string;
+  agentInstructions?: ReviewAgentInstructions;
   userPrompt?: string;
   documentMode?: ReviewDocumentMode;
 }) {
@@ -205,12 +228,10 @@ export function resolveReviewPrompts(options: {
   if (options.changedFiles !== undefined) promptOptions.changedFiles = options.changedFiles;
   const user =
     options.userPrompt ?? buildReviewPrompt(options.target, options.config, promptOptions);
-  const system =
-    options.systemPrompt ??
-    (options.documentMode === "native-json"
-      ? REVIEW_AGENT_NATIVE_JSON_PROMPT
-      : REVIEW_AGENT_PROMPT);
-  return { system, user };
+  return {
+    system: renderReviewAgentPrompt(options.documentMode ?? "marker", options.agentInstructions),
+    user,
+  };
 }
 
 const REVIEW_FOCUS_GUIDANCE = {

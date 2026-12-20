@@ -25,10 +25,10 @@ Changing any fixture or corpus README updates `hashCorpus()`. After corpus edits
 Requires a model via `DIFFOWL_EVAL_MODEL` or `--model`.
 
 Reviews run on OpenCode unless you pass `--backend codex`, `cursor`, or
-`claude`. Those backends have no default model, so name one. They support
-`--mode diffowl` only, because the baseline prompt carries OpenCode's output
-contract. The results manifest records the backend and its installed version,
-and `--compare` warns when two runs used different backends.
+`claude`. Those backends have no default model, so name one. Both arms run on
+the selected backend, and each backend attaches its own output contract to
+both prompts. The results manifest records the backend and its installed
+version, and `--compare` warns when two runs used different backends.
 
 ```bash
 export DIFFOWL_EVAL_MODEL="provider/model"

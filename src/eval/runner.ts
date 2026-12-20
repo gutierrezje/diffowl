@@ -24,7 +24,11 @@ import { createSingleReviewAssignment } from "../review/provenance.js";
 import { BACKEND_DEFAULT_REASONING, selectReasoningVariant } from "../review/reasoning.js";
 import type { AssignedReviewExecutor } from "../review/types.js";
 import type { ReviewUsage } from "../review/usage.js";
-import { BASELINE_AGENT_PROMPT, buildBaselinePrompt, renderBaselineDiff } from "./baseline.js";
+import {
+  BASELINE_AGENT_INSTRUCTIONS,
+  buildBaselinePrompt,
+  renderBaselineDiff,
+} from "./baseline.js";
 import type { EvalCase } from "./case-types.js";
 import { applyCaseStep, copyCaseBase } from "./corpus.js";
 import {
@@ -384,7 +388,7 @@ async function runBaselineReview(
     directory: materialized.workDir,
     config,
     depth,
-    systemPrompt: BASELINE_AGENT_PROMPT,
+    agentInstructions: BASELINE_AGENT_INSTRUCTIONS,
     userPrompt: buildBaselinePrompt(
       materialized.target,
       renderBaselineDiff(snapshot, depth),

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ReviewConfidenceSchema, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
+import type { ReviewAgentInstructions } from "./prompt.js";
 import type { ReviewTarget } from "./target.js";
 import type { ReviewUsage } from "./usage.js";
 import type {
@@ -67,7 +68,8 @@ export interface ReviewOptions {
   /** Reviewed changed paths; path-scoped rules are sent only when one matches. */
   changedFiles?: string[];
   depth: ReviewContextDepth;
-  systemPrompt?: string;
+  /** Replaces DiffOwl's instructions. The backend still attaches its own output contract. */
+  agentInstructions?: ReviewAgentInstructions;
   userPrompt?: string;
   onProgress?: (event: ReviewProgressEvent) => void;
   signal?: AbortSignal;
