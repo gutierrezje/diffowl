@@ -188,6 +188,32 @@ describe("review readiness", () => {
     });
   });
 
+  it("covers an excluded repair without covering an earlier code change", async () => {
+    const checkpoint = await reviewBranch();
+    await writeFile(join(root, "price.ts"), "export const price = 13;\n");
+    await git("commit", "-am", "change price");
+    const gap = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.test.ts"), "export {};\n");
+    await git("add", "price.test.ts");
+    await git("commit", "-m", "add test");
+    const repair = await pipelineReview([], { kind: "last-commit" });
+    if (repair.kind !== "skipped") throw new Error("Expected a skipped review");
+    expect(repair.reason).toBe("all-files-excluded");
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "stale-coverage",
+      coverage: { repair_review_ids: [repair.persisted.reviewId], uncovered_commits: [gap] },
+    });
+
+    const middle = await reviewCommit(gap);
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: {
+        checkpoint_review_id: checkpoint,
+        repair_review_ids: [middle, repair.persisted.reviewId],
+      },
+    });
+  });
+
   it("does not treat an isolated commit review as a full branch checkpoint", async () => {
     await reviewCommit(head);
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
@@ -589,6 +615,20 @@ describe("review readiness", () => {
     });
   });
 
+  it("does not publish coverage for a cancelled file exclusion", async () => {
+    await writeFile(join(root, "price.test.ts"), "export {};\n");
+    await git("add", "price.test.ts");
+    await git("commit", "-m", "add test");
+    const cancel = new AbortController();
+    await expect(
+      pipelineReview([], { kind: "base", ref: head }, root, undefined, cancel),
+    ).rejects.toThrow(ReviewCancelledError);
+    expect(await getReadiness({ projectRoot: root, base: head })).toMatchObject({
+      result: "not-ready",
+      coverage: { checkpoint_review_id: null },
+    });
+  });
+
   it.each(["provider", "database"] as const)(
     "rejects a late success when cancellation wins during %s work",
     async (phase) => {
@@ -674,6 +714,11 @@ describe("review readiness", () => {
       },
       {
         ...defaultReviewPipelineDeps,
+        persistSkippedReview(dir, input) {
+          const pending = defaultReviewPipelineDeps.persistSkippedReview(dir, input);
+          cancel?.abort();
+          return pending;
+        },
         persistCanonicalReview(dir, input) {
           const pending = defaultReviewPipelineDeps.persistCanonicalReview(dir, input);
           cancel?.abort();

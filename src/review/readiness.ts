@@ -9,7 +9,12 @@ import {
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
-import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
+import {
+  ALL_FILES_EXCLUDED,
+  blockingContextDegradations,
+  readReviewCheckout,
+  reviewPolicySha256,
+} from "./coverage.js";
 import { readReadinessQueue } from "./readiness-runtime.js";
 import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
@@ -398,8 +403,8 @@ function selectCoverage(
       review.policySha256 === policy &&
       review.inputVerified === 1 &&
       review.reportPath !== null &&
-      review.outcome === "completed" &&
-      review.skippedReason === null,
+      ((review.outcome === "completed" && review.skippedReason === null) ||
+        (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED)),
   );
   const branchReviews = valid.filter(
     (review) =>

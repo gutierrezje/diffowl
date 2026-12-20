@@ -530,30 +530,9 @@ program
         process.exit(0);
       }
 
-      if (outcome.kind === "skipped" && outcome.reason === "empty-diff") {
-        spinner?.stop();
-        await emitReviewJsonSuccess({
-          diffOwlDir,
-          reviewId: outcome.persisted.reviewId,
-          persisted: outcome.persisted,
-          suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
-          verbose,
-          timings: outcome.timings,
-          selection,
-          effectiveModel: null,
-        });
-        if (options.hook) {
-          await writeHookStatus(0, hookCommit);
-        }
-        process.exit(0);
-      }
-
-      if (outcome.kind === "skipped" && outcome.reason === "documentation-only") {
+      if (outcome.kind === "skipped") {
         spinner?.stop();
         printReviewExecutionDetails(selection, null, jsonMode);
-        if (!jsonMode) {
-          console.warn(chalk.yellow("Documentation-only changes detected. Skipping review."));
-        }
         if (jsonMode) {
           await emitReviewJsonSuccess({
             diffOwlDir,
@@ -566,7 +545,8 @@ program
             effectiveModel: null,
           });
         } else {
-          console.log(chalk.dim(`Report saved: ${outcome.reportPath}`));
+          console.warn(chalk.yellow(outcome.summary));
+          if (outcome.reportPath) console.log(chalk.dim(`Report saved: ${outcome.reportPath}`));
         }
         if (options.hook) {
           await writeHookStatus(0, hookCommit);
@@ -574,9 +554,6 @@ program
         process.exit(0);
       }
 
-      if (outcome.kind !== "completed") {
-        process.exit(0);
-      }
       const report = outcome.report;
       spinner?.succeed("Review complete.");
       if (!jsonMode) {

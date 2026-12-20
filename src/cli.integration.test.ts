@@ -48,6 +48,7 @@ const ReviewTargetDocumentSchema = z.object({
   diff_hash: z.string(),
 });
 const CliReviewSchema = z.object({
+  id: z.string(),
   model: z.string(),
   backend: z.enum(["opencode", "codex", "cursor", "claude", "antigravity"]),
   requested_model: z.string(),
@@ -2077,6 +2078,56 @@ describe("diffowl CLI", () => {
     });
 
     expect(stdout).toContain("No changes to review");
+  });
+
+  it("covers a fully excluded branch without a provider", async () => {
+    const repo = await createRepo("diffowl-cli-excluded-", { localModel: false });
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await writeFile(join(repo, ".diffowl.yml"), 'exclude: ["**/*.test.*"]\n');
+    await commitAll(repo, "base");
+    await execa("git", ["checkout", "-b", "feature"], { cwd: repo });
+    await mkdir(join(repo, ".github", "workflows"), { recursive: true });
+    await writeFile(join(repo, ".github", "workflows", "ci.yml"), "name: CI\n");
+    await writeFile(join(repo, "readiness.test.ts"), "export {};\n");
+    await commitAll(repo, "update workflow and tests");
+
+    const options = { cwd: repo, env: { DIFFOWL_CODEX_EXECUTABLE: join(repo, "absent-provider") } };
+    const result = await execa(
+      process.execPath,
+      [
+        cliPath,
+        "review",
+        "--base",
+        "main",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+        "--format",
+        "json",
+      ],
+      options,
+    );
+    const { review } = CliReviewWithReportDocumentSchema.parse(JSON.parse(result.stdout));
+    expect(review).toMatchObject({
+      status: "skipped",
+      skipped_reason: "all-files-excluded",
+      execution: null,
+      session_id: "",
+    });
+    const report = await readFile(review.report_path, "utf8");
+    expect(report).toContain(".github/workflows/ci.yml");
+    expect(report).toContain("readiness.test.ts");
+
+    const proof = await execa(
+      process.execPath,
+      [cliPath, "readiness", "--base", "main", "--format", "json"],
+      options,
+    );
+    expect(JSON.parse(proof.stdout)).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: review.id, repair_review_ids: [], uncovered_commits: [] },
+    });
   });
 
   it("persists an empty branch diff in JSON mode", async () => {

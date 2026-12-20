@@ -69,9 +69,15 @@ not enter the provider-neutral readiness domain.
 
 Provider execution success alone is insufficient: a canonical review must have
 been durably published, have accountable findings, and have acceptable input
-evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
-persisted attempts do not establish coverage. Intentional policy exclusions
-must be distinguished from collection failures and truncated review inputs.
+evidence. A failed, timed-out, cancelled, malformed, or incompletely persisted
+attempt cannot establish coverage.
+
+When the file filters exclude every path in a complete, nonempty committed
+diff, DiffOwl publishes an `all-files-excluded` report without starting a
+provider. The report can serve as a branch checkpoint or cover an exact repair
+under the same policy. A truncated diff cannot prove that every path was
+excluded. Empty diffs and reviews skipped solely by `skip_doc_only` still
+provide no coverage.
 
 Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
 (including shallow-depth symbol selection), and import-reference source
@@ -291,7 +297,9 @@ a policy hash, whether context was pinned to the reviewed commit while the
 reviewer's checkout stayed clean at that same commit before and after execution
 without blocking context degradation, and the untracked actionable-output count. Publication inserts this evidence transactionally with
 the report locator. Older successful reviews have no retroactively invented
-coverage evidence. Staged and skipped reviews establish no committed coverage.
+coverage evidence. Staged reviews establish no committed coverage. For an
+`all-files-excluded` report, DiffOwl verifies the Git source against the target
+commit and records coverage with the report path. There is no provider execution.
 A commit or branch review runs the provider in a disposable detached worktree of
 the reviewed commit, so pre-collected context and supplemental provider file
 tools read the same revision. Edits and commits in the launching checkout during

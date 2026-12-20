@@ -39,6 +39,7 @@ import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
   renderReviewContextDocument,
+  shouldReviewFile,
   type LoadedReviewSnapshot,
 } from "./context.js";
 import type { ReviewTarget } from "./target.js";
@@ -59,7 +60,12 @@ import { REVIEW_INPUT_LIMIT_CHARS, reviewPromptFrameChars } from "./prompt.js";
 import { reasoningVariant } from "./reasoning.js";
 import { createReviewExecutionTelemetry } from "./execution-telemetry.js";
 import type { ReviewExecutionRecord } from "../state/types.js";
-import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
+import {
+  ALL_FILES_EXCLUDED,
+  blockingContextDegradations,
+  readReviewCheckout,
+  reviewPolicySha256,
+} from "./coverage.js";
 import { openReviewCheckout, type ReviewCheckout } from "./checkout.js";
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 
@@ -85,7 +91,8 @@ export type ReviewPipelineOutcome =
     }
   | {
       kind: "skipped";
-      reason: "empty-diff" | "documentation-only";
+      reason: "empty-diff" | "documentation-only" | typeof ALL_FILES_EXCLUDED;
+      summary: string;
       persisted: PersistReviewRunResult;
       reportPath: string | null;
       timings: ReviewTiming[];
@@ -341,9 +348,9 @@ async function runReviewInCheckout(
   const persistStart = performance.now();
   const persistInput = {
     operation,
+    ...(input.signal && { signal: input.signal }),
     source: {
       kind: "running-execution",
-      ...(input.signal && { signal: input.signal }),
       executionId: executionJournal.executionId,
       execution: execution.runtimeProvenance,
       telemetry: executionJournal.snapshot(),
@@ -545,6 +552,7 @@ export async function runReviewSkipChecks(
   });
   const skippedReview = {
     operation,
+    ...(input.signal && { signal: input.signal }),
     model: input.executor.assignment.selection.requestedModel,
     reasoning: reasoningVariant(input.executor.assignment.reasoning) ?? null,
     depth: input.depth,
@@ -554,7 +562,7 @@ export async function runReviewSkipChecks(
     findings: [],
   };
 
-  // A truncated prefix cannot establish that the diff is empty or documentation-only.
+  // A truncated prefix cannot establish that every changed file is out of scope.
   if (diff.diagnostics?.length) {
     return { kind: "continue", snapshot, timings, operation };
   }
@@ -573,6 +581,7 @@ export async function runReviewSkipChecks(
     return {
       kind: "skipped",
       reason: "empty-diff",
+      summary,
       persisted: await deps.persistSkippedReview(input.diffOwlDir, {
         ...skippedReview,
         summary,
@@ -583,18 +592,24 @@ export async function runReviewSkipChecks(
     };
   }
 
-  if (!input.config.skip_doc_only || !isDocOnlyDiff(diff)) {
+  const allExcluded =
+    diff.files.length > 0 && diff.files.every((file) => !shouldReviewFile(file.path, input.config));
+  if (!allExcluded && !(input.config.skip_doc_only && isDocOnlyDiff(diff))) {
     return { kind: "continue", snapshot, timings, operation };
   }
 
+  const reason = allExcluded ? ALL_FILES_EXCLUDED : "documentation-only";
+  const summary = allExcluded
+    ? "All changed files were excluded by the review policy. No code review performed."
+    : "Documentation-only changes detected. No code review performed.";
   const persisted = await deps.persistSkippedReview(input.diffOwlDir, {
     ...skippedReview,
-    summary: "Documentation-only changes detected. No code review performed.",
-    skippedReason: "documentation-only",
+    summary,
+    skippedReason: reason,
   });
   try {
     const reportPath = await deps.writeMarkdownReport(
-      buildDocOnlySkipMarkdown(diff),
+      buildSkippedReviewMarkdown(diff, summary),
       buildReportMetadata({
         operation,
         reviewId: persisted.reviewId,
@@ -602,8 +617,17 @@ export async function runReviewSkipChecks(
         projectRoot: input.projectRoot,
       }),
     );
-    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, { reportPath });
-    return { kind: "skipped", reason: "documentation-only", persisted, reportPath, timings };
+    const publication: UpdatePersistedReviewInput = { reportPath };
+    // Filtering uses only the complete, commit-pinned diff. No reviewer checkout is involved.
+    if (allExcluded && snapshot.source.kind === "git-commit") {
+      publication.coverage = {
+        policySha256: reviewPolicySha256(input.config, input.depth),
+        inputVerified: snapshot.source.sha === snapshot.targetCommit,
+        untrackedActionableCount: 0,
+      };
+    }
+    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, publication);
+    return { kind: "skipped", reason, summary, persisted, reportPath, timings };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, {
@@ -635,12 +659,15 @@ function buildReportMetadata(input: {
   };
 }
 
-export function buildDocOnlySkipMarkdown(diff: {
-  files: { path: string; additions: number; deletions: number }[];
-}): string {
+function buildSkippedReviewMarkdown(
+  diff: {
+    files: { path: string; additions: number; deletions: number }[];
+  },
+  summary: string,
+): string {
   return [
     "### Summary",
-    "Documentation-only changes detected. No code review performed.",
+    summary,
     "",
     "### Changed Files",
     ...diff.files.map((file) => `- ${file.path} (+${file.additions}/-${file.deletions})`),

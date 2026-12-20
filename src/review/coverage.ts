@@ -4,6 +4,8 @@ import type { DiffOwlConfig, ReviewContextDepth } from "../config.js";
 import { childEnvironment, disposableCheckoutGit } from "../git/environment.js";
 import type { ReviewContextDegradation } from "./context-types.js";
 
+export const ALL_FILES_EXCLUDED = "all-files-excluded";
+
 export interface ReviewCoverageEvidence {
   policySha256: string;
   inputVerified: boolean;

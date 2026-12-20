@@ -349,7 +349,7 @@ async function buildRelatedFileContexts(
   return related;
 }
 
-function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
+export function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
   if (LOCKFILE_EXCLUDES.has(basename(path))) return false;
 
   const include = config.include.length > 0 ? config.include : ["**/*"];
