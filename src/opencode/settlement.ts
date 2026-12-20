@@ -209,6 +209,7 @@ export function createReviewSettlementCoordinator(options: {
       messageAtRequest: currentMessageId,
       revisionAtRequest: streamRevision,
       hadText: streamedText !== undefined,
+      completionAtRequest: completion,
       idleAtRequest: idleAfterFinish,
       result: await options.reconcile(),
     };
@@ -219,32 +220,47 @@ export function createReviewSettlementCoordinator(options: {
 
   type HistoryRead = Awaited<ReturnType<typeof readSnapshot>>;
 
-  const supersededRead = ({ result, messageAtRequest, revisionAtRequest }: HistoryRead) => {
-    if (result.kind === "empty" || result.kind === "transport-error") return false;
+  // A read rejected here is also unavailable for the final idle or deadline check.
+  const usableResult = (read: HistoryRead): ReconciliationResult => {
+    const { result } = read;
+    if (result.kind === "empty" || result.kind === "transport-error") return result;
     const order = messageOrder(result);
-    if (order === "stale" || (order === "unknown" && messageAtRequest !== currentMessageId))
-      return true;
-    // A first part can race a complete history entry. A later replacement
-    // invalidates the read even if the stream returns to the same prefix.
-    return (
-      result.kind === "text" &&
-      order === "current" &&
-      streamRevision !== undefined &&
-      revisionAtRequest !== streamRevision
-    );
+    if (order === "stale" || (order === "unknown" && read.messageAtRequest !== currentMessageId)) {
+      return { kind: "empty" };
+    }
+    if (result.kind !== "text" || order !== "current") return result;
+    // A first part can race a complete history entry. Replacements invalidate
+    // earlier reads even if the stream returns to the same prefix.
+    if (streamRevision && read.revisionAtRequest !== streamRevision) return { kind: "empty" };
+    const current = streamedText;
+    if (
+      result.completed ||
+      completion !== "streamed" ||
+      current === undefined ||
+      result.text === current
+    )
+      return result;
+    // Only recover a missing suffix when it cannot be an earlier draft.
+    const candidate = result.text;
+    const extendsStream =
+      candidate.startsWith(current) &&
+      withdrawn?.every(
+        (draft) =>
+          draft.length <= current.length ||
+          (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
+      );
+    return extendsStream ? result : { kind: "empty" };
   };
 
   const needsRefresh = (read: HistoryRead) => {
     const advanced =
       read.messageAtRequest !== currentMessageId ||
       read.revisionAtRequest !== streamRevision ||
+      read.completionAtRequest !== completion ||
       (!read.hadText && streamedText !== undefined);
-    return (
-      advanced &&
-      (read.result.kind === "empty" ||
-        read.result.kind === "transport-error" ||
-        supersededRead(read))
-    );
+    if (!advanced) return false;
+    const result = usableResult(read);
+    return result.kind === "empty" || result.kind === "transport-error";
   };
 
   const reconcile = async () => {
@@ -265,30 +281,7 @@ export function createReviewSettlementCoordinator(options: {
       // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
       const snapshot = cause ? poll : latest;
-      let result: ReconciliationResult = supersededRead(snapshot)
-        ? { kind: "empty" }
-        : snapshot.result;
-      if (
-        result.kind === "text" &&
-        result.messageId &&
-        result.messageId === currentMessageId &&
-        !result.completed &&
-        completion === "streamed" &&
-        streamedText !== undefined &&
-        result.text !== streamedText
-      ) {
-        // Only fill an unambiguous missing suffix from unfinished history.
-        const current = streamedText;
-        const candidate = result.text;
-        const extendsStream =
-          candidate.startsWith(current) &&
-          withdrawn?.every(
-            (draft) =>
-              draft.length <= current.length ||
-              (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
-          );
-        if (!extendsStream) result = { kind: "empty" };
-      }
+      const result = usableResult(snapshot);
       if (result.kind === "intermediate") acceptText("", { ...result, intermediate: true });
       if (result.kind === "review-error") {
         settle({ kind: "reject", error: result.error });

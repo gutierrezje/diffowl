@@ -189,54 +189,57 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  const finished = {
+    messageId: "A",
+    createdAt: 2,
+    completed: true,
+    error: undefined,
+    text: "FINAL",
+  };
+  const metadata = { ...finished, text: undefined };
+  const unfinished = { ...finished, completed: false, text: "FINAL_REVIEW" };
+  const empty = { kind: "empty" } as const;
+  const saved = { kind: "text", messageId: "A", completed: true, text: final } as const;
+  const replaced = { ...saved, text: stale };
+  const shorter = { ...saved, completed: false, text: "FINAL" };
+  const older = { ...replaced, messageId: "old", createdAt: 1 };
+  const tool = { kind: "intermediate", messageId: "tool", createdAt: 1 } as const;
+
   it.each([
-    { boundary: "idle", first: "stale" },
-    { boundary: "timeout", first: "stale" },
-    { boundary: "idle", first: "empty" },
-    { boundary: "timeout", first: "empty" },
-    { boundary: "idle then timeout", first: "stale" },
-    { boundary: "idle", first: "empty before any text" },
-    { boundary: "timeout", first: "empty before any ID" },
-    { boundary: "idle", first: "older reply" },
-    { boundary: "idle", first: "older step" },
+    { boundary: "idle", initial: finished, read: replaced },
+    { boundary: "timeout", initial: finished, read: replaced },
+    { boundary: "idle", initial: finished, read: empty },
+    { boundary: "timeout", initial: finished, read: empty },
+    { boundary: "idle then timeout", initial: finished, read: replaced },
+    { boundary: "idle", initial: metadata, read: empty },
+    { boundary: "timeout", initial: undefined, read: empty },
+    { boundary: "idle", initial: metadata, read: older },
+    { boundary: "idle", initial: metadata, read: tool },
+    { boundary: "idle", initial: metadata, read: shorter },
+    { boundary: "timeout", initial: unfinished, read: empty },
   ])(
-    "recovers the current reply across $boundary when a changing stream races $first history",
-    async ({ boundary, first }) => {
+    "recovers the current reply across $boundary when the stream advances during $read.kind history (case $#)",
+    async ({ boundary, initial, read }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
       const pending = deferred<ReconciliationResult>();
       const idle = deferred<ReconciliationResult>();
       let history = pending.promise;
       const coordinator = createCoordinator(outcome, { reconcile: () => history });
-      if (first !== "empty before any ID") {
-        coordinator.acceptAssistantMessage({
-          text: first === "stale" || first === "empty" ? "FINAL" : undefined,
-          messageId: "A",
-          createdAt: 2,
-          completed: true,
-          error: undefined,
-        });
-      }
+      if (initial) coordinator.acceptAssistantMessage(initial);
       if (boundary === "timeout") coordinator.timeout();
       else coordinator.setSessionIdle(true);
-      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
-      const saved: ReconciliationResult = {
-        kind: "text",
+      coordinator.acceptText("FINAL_REVIEW", {
         messageId: "A",
-        completed: true,
-        text: final,
-      };
+        completed: initial?.completed === false,
+      });
       history = boundary === "idle then timeout" ? idle.promise : Promise.resolve(saved);
-      if (first === "older step")
-        pending.resolve({ kind: "intermediate", messageId: "tool", createdAt: 1 });
-      else if (first === "older reply")
-        pending.resolve({ ...saved, messageId: "old", createdAt: 1, text: stale });
-      else pending.resolve(first === "stale" ? { ...saved, text: stale } : { kind: "empty" });
+      pending.resolve(read);
       if (boundary === "idle then timeout") {
         await vi.advanceTimersByTimeAsync(0);
         history = Promise.resolve(saved);
         coordinator.timeout();
-        idle.resolve({ kind: "empty" });
+        idle.resolve(empty);
       }
       await expect(outcome.promise).resolves.toBe(final);
     },
