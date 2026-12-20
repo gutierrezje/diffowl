@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
-import { emptyBlobIds, parseDiff, type DiffResult } from "./patch.js";
+import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
 export {
   parseDiff,
@@ -241,7 +241,7 @@ export async function getStagedDiff(
 
 export class StagedDiffChangedError extends Error {}
 
-/** Old staged reviews used Git's configured prefixes and submodule format. */
+/** Old staged reviews used Git's configured prefixes, submodule format and relative paths. */
 export async function getLegacyStagedDiff(
   cwd: string | undefined,
   current: string,
@@ -254,7 +254,7 @@ export async function getLegacyStagedDiff(
   };
   const config = await execa(
     "git",
-    ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix|submodule)$"],
+    ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix|submodule|relative)$"],
     {
       cwd: cwd ?? process.cwd(),
       timeout: remaining(),
@@ -264,6 +264,25 @@ export async function getLegacyStagedDiff(
   if (config.exitCode === 1) return null;
   if (config.failed) throw config;
 
+  let relativePrefix = "";
+  if (/^diff\.relative(?:\s|$)/m.test(config.stdout)) {
+    const relative = await execa("git", ["config", "--type=bool", "--get", "diff.relative"], {
+      cwd: cwd ?? process.cwd(),
+      timeout: remaining(),
+    });
+    if (relative.stdout === "true") {
+      const prefix = await execa("git", ["rev-parse", "--show-prefix"], {
+        cwd: cwd ?? process.cwd(),
+        timeout: remaining(),
+        stripFinalNewline: false,
+      });
+      relativePrefix = prefix.stdout.replace(/\n$/, "");
+      if (relativePrefix.includes("\uFFFD")) {
+        throw new Error("Cannot compare a non-UTF-8 Git working directory");
+      }
+    }
+  }
+
   // Git emits one colon-prefixed raw record per change before the diffstat.
   // Full object IDs, modes and paths identify the patch even if a hook swaps
   // the index for one read and restores it before the next.
@@ -272,7 +291,12 @@ export async function getLegacyStagedDiff(
     const { stdout, diagnostics } = await collectGitDiff(
       [...STAGED_DIFF, "--raw", "--no-abbrev"],
       cwd,
-      { timeoutMs: remaining(), legacyFormat, records },
+      {
+        timeoutMs: remaining(),
+        legacyFormat,
+        records,
+        recordPrefix: relativePrefix ? (legacyFormat ? relativePrefix : "") : undefined,
+      },
     );
     if (diagnostics.length) throw new Error(diagnostics.join(" "));
     return { records: records.digest("hex"), patch: stdout };
@@ -287,9 +311,36 @@ export async function getLegacyStagedDiff(
 
 // Consume the raw preamble before Execa applies the patch byte limit.
 // A single record can span chunks, and the first patch chunk can also contain records.
-function separateRawRecords(records: Hash): Transform {
+function separateRawRecords(records: Hash, prefix?: string): Transform {
   let lineStart = true;
   let inPatch = false;
+  let pending: Buffer = Buffer.alloc(0);
+  const hashRecords = (chunk: Buffer) => {
+    if (prefix === undefined) {
+      records.update(chunk);
+      return;
+    }
+    // Git quotes tabs, newlines and other special path bytes in raw records. Decode
+    // each complete record before adding the working-directory prefix.
+    const data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    let start = 0;
+    for (let end = data.indexOf(0x0a); end !== -1; end = data.indexOf(0x0a, start)) {
+      const line = data.subarray(start, end);
+      const text = line.toString("utf8");
+      if (!Buffer.from(text).equals(line)) throw new Error("Cannot compare a non-UTF-8 Git path");
+      const [header, ...paths] = text.split("\t");
+      if (!header?.startsWith(":") || paths.length < 1 || paths.length > 2) {
+        throw new Error("Invalid Git raw diff record");
+      }
+      const names = paths.map((path) => unescapePath(path));
+      if (names.some((path) => path.includes("\uFFFD"))) {
+        throw new Error("Cannot compare a non-UTF-8 Git path");
+      }
+      records.update(JSON.stringify([header, ...names.map((path) => prefix + path)]) + "\n");
+      start = end + 1;
+    }
+    pending = data.subarray(start);
+  };
   return new Transform({
     transform(chunk: Buffer, _encoding, done) {
       if (inPatch) return done(null, chunk);
@@ -303,8 +354,13 @@ function separateRawRecords(records: Hash): Transform {
         lineStart = newline !== -1;
         offset = lineStart ? newline + 1 : chunk.length;
       }
-      records.update(chunk.subarray(0, offset));
-      done(null, chunk.subarray(offset));
+      try {
+        hashRecords(chunk.subarray(0, offset));
+        if (inPatch && pending.length) throw new Error("Incomplete Git raw diff record");
+        done(null, chunk.subarray(offset));
+      } catch (error) {
+        done(error instanceof Error ? error : new Error(String(error)));
+      }
     },
   });
 }
@@ -324,7 +380,14 @@ async function collectGitDiff(
     env,
     legacyFormat,
     records,
-  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; legacyFormat?: boolean; records?: Hash } = {},
+    recordPrefix,
+  }: {
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    legacyFormat?: boolean;
+    records?: Hash;
+    recordPrefix?: string | undefined;
+  } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
     "-c",
@@ -334,7 +397,7 @@ async function collectGitDiff(
     subcommand,
     "--no-ext-diff",
     "--no-color",
-    "--no-relative",
+    ...(legacyFormat ? [] : ["--no-relative"]),
     ...(legacyFormat ? [] : ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]),
     "--ignore-submodules=none",
     ...options,
@@ -343,7 +406,7 @@ async function collectGitDiff(
     maxBuffer: MAX_DIFF_OUTPUT_BYTES,
     stripFinalNewline: false,
   };
-  if (records) spawnOptions.stdout = { transform: separateRawRecords(records) };
+  if (records) spawnOptions.stdout = { transform: separateRawRecords(records, recordPrefix) };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }

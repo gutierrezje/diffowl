@@ -237,7 +237,7 @@ async function listIndexModules(
 ): Promise<ReadonlyMap<string, string>> {
   const { stdout } = await execa(
     "git",
-    ["ls-files", "-s", "-z", "--cached", "--"],
+    ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"],
     gitListOptions(root, signal),
   );
   return parseModuleList(stdout, /^(?:100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s, signal);
