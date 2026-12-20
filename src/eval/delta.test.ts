@@ -56,6 +56,40 @@ describe("computeCaseModeDelta", () => {
 });
 
 describe("computeCorpusModeDelta", () => {
+  const costs = [null, 0, 1];
+  const pairs = costs.flatMap((diffowl) => costs.map((baseline) => ({ diffowl, baseline })));
+
+  it.each(pairs.flatMap((first) => pairs.map((second) => [first, second])))(
+    "compares only complete cost pairs for %j and %j",
+    (first, second) => {
+      const cases = [first, second];
+      const metrics = (caseId: string, cost: number | null) =>
+        makeCaseMetrics({
+          caseId,
+          usage: { meanCost: cost, totalCost: cost, meanTokens: 100, coverage: 1 },
+        });
+      const deltas = cases.map(({ diffowl, baseline }, i) =>
+        computeCaseModeDelta(metrics(String(i), diffowl), metrics(String(i), baseline)),
+      );
+
+      // Average individual differences independently of the corpus subtraction.
+      const complete = cases.flatMap(({ diffowl, baseline }) =>
+        diffowl === null || baseline === null
+          ? []
+          : [{ diffowl, baseline, delta: diffowl - baseline }],
+      );
+      const mean = (field: "diffowl" | "baseline" | "delta") =>
+        complete.length
+          ? complete.reduce((sum, pair) => sum + pair[field], 0) / complete.length
+          : null;
+      expect(computeCorpusModeDelta(deltas).usageMeanCost).toEqual({
+        diffowl: mean("diffowl"),
+        baseline: mean("baseline"),
+        delta: mean("delta"),
+      });
+    },
+  );
+
   it("averages case deltas across the corpus", () => {
     const first = computeCaseModeDelta(
       makeCaseMetrics({ caseId: "a", precision: { mean: 1, stddev: 0, values: [1] } }),

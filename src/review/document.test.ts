@@ -331,6 +331,58 @@ describe("parseStructuredReview", () => {
   });
 });
 
+describe.each(["marker", "native-json"] as const)("finding deduplication in %s mode", (mode) => {
+  const finding = {
+    severity: "warning",
+    file: "src/a.ts",
+    line: 1,
+    title: "Missing check",
+    body: "First body",
+    confidence: "high",
+    evidence: "First evidence",
+  };
+  function parseFindings(findings: object[]) {
+    const json = JSON.stringify({ summary: "Review", findings });
+    const inspection =
+      mode === "marker"
+        ? inspectReviewText(`${REVIEW_JSON_MARKER}\n${json}`)
+        : inspectNativeReviewText(json);
+    if (inspection.kind !== "valid") throw new Error("Expected a valid review");
+    return inspection.report.findings;
+  }
+
+  it("preserves distinct findings in either order", () => {
+    const pairs = [{ severity: "info" }, { file: "src/b.ts" }, { line: 2 }, { title: "other" }].map(
+      (change) => [finding, { ...finding, ...change }] as const,
+    );
+    for (const [file, firstLine, secondLine, title] of [
+      ["src/a.ts", 1, 2, "missing"],
+      ["src/part:other.ts", 8, 13, "missing: check"],
+    ] as const) {
+      // Moving a numeric segment across the path and title boundaries must not merge findings.
+      const first = { ...finding, file, line: firstLine, title: `${secondLine}:${title}` };
+      const second = { ...finding, file: `${file}:${firstLine}`, line: secondLine, title };
+      pairs.push([first, second]);
+    }
+    for (const [first, second] of pairs) {
+      expect(parseFindings([first, second])).toEqual([first, second]);
+      expect(parseFindings([second, first])).toEqual([second, first]);
+    }
+  });
+
+  it("keeps the first finding when normalized identities match", () => {
+    const equivalent = {
+      ...finding,
+      severity: mode === "marker" ? "WARNING" : "warning",
+      file: "./src\\a.ts",
+      line: mode === "marker" ? "01" : 1,
+      title: "  Missing check  ",
+    };
+    const duplicate = { ...finding, body: "Second body", confidence: "low", evidence: null };
+    expect(parseFindings([equivalent, duplicate])).toEqual([finding]);
+  });
+});
+
 describe("inspectNativeReviewText", () => {
   it("validates a complete marker-free review document", () => {
     expect(inspectNativeReviewText('{"summary":"No issues.","findings":[]}')).toEqual({

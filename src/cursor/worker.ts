@@ -27,11 +27,25 @@ async function main(): Promise<void> {
   const request = CursorStartSchema.parse(first.value);
   let agent: SDKAgent | undefined;
   let activeRun: Run | undefined;
+  let cancellation: Promise<void> | undefined;
   let cancelled = false;
   let cancelFailure: Error | undefined;
-  const cancel = async (): Promise<void> => {
+  const cancelActiveRun = () => {
+    // Claim the run before yielding. IPC and teardown must await the same cancellation,
+    // even if wait() returns while cancel() is still pending.
+    if (activeRun) {
+      const run = activeRun;
+      activeRun = undefined;
+      cancellation = run.cancel();
+    }
+    return cancellation;
+  };
+  const cancel = () => {
     cancelled = true;
-    if (activeRun) await activeRun.cancel();
+    return cancelActiveRun();
+  };
+  const throwIfCancelled = () => {
+    if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
   };
   // Receive cancellation even while create(), send(), or stream() is awaiting the SDK.
   void (async () => {
@@ -51,7 +65,7 @@ async function main(): Promise<void> {
   let effectiveModel: string | null = null;
   try {
     const model = await resolveModel(request.model);
-    if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
+    throwIfCancelled();
     agent = await Agent.create({
       model: { id: model },
       tools: CURSOR_READ_ONLY_TOOLS,
@@ -67,10 +81,11 @@ async function main(): Promise<void> {
     await sendMessage({ kind: "session", id: agent.agentId });
     let prompt = request.prompt;
     for (let attempt = 1; ; attempt++) {
-      if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
-      activeRun = await agent.send(prompt);
-      if (cancelled) await activeRun.cancel();
-      for await (const event of activeRun.stream()) {
+      throwIfCancelled();
+      const run = await agent.send(prompt);
+      activeRun = run;
+      throwIfCancelled();
+      for await (const event of run.stream()) {
         switch (event.type) {
           case "tool_call":
             if (!CURSOR_READ_ONLY_TOOLS.includes(event.name)) {
@@ -101,9 +116,9 @@ async function main(): Promise<void> {
           }
         }
       }
-      const turn = await activeRun.wait();
+      const turn = await run.wait();
       activeRun = undefined;
-      if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
+      throwIfCancelled();
       if (turn.status !== "finished") {
         const failure = cursorFailure(turn.error ?? new Error(`Cursor turn ${turn.status}.`));
         throw new CursorReviewError(failure.category, failure.message);
@@ -152,7 +167,7 @@ async function main(): Promise<void> {
   } finally {
     try {
       try {
-        if (activeRun) await activeRun.cancel();
+        await cancelActiveRun();
       } finally {
         if (agent) await agent[Symbol.asyncDispose]();
       }
@@ -165,7 +180,7 @@ async function main(): Promise<void> {
     }
   }
   if (failure) throw failure;
-  if (cancelled) throw cancelFailure ?? new Error("Cursor review cancelled.");
+  throwIfCancelled();
   if (!result) throw new CursorReviewError("protocol", "Cursor returned no review.");
   await sendMessage(result);
 }
@@ -175,7 +190,8 @@ async function main(): Promise<void> {
 void main().then(
   () => process.exit(0),
   async (error: Error) => {
-    await sendMessage({ kind: "error", ...cursorFailure(error) }).catch(() => undefined);
+    if (process.connected)
+      await sendMessage({ kind: "error", ...cursorFailure(error) }).catch(() => undefined);
     process.exit(1);
   },
 );

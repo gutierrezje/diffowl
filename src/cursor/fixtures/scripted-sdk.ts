@@ -3,7 +3,9 @@
 // disposal run unmodified against a scripted agent. The worker process reads its
 // script from argv[2]; every SDK interaction is appended to the script's log so
 // the parent test can inspect it even after the worker is killed.
+import { once } from "node:events";
 import { appendFileSync, readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import type { AgentOptions, Run, RunResult, SDKMessage } from "@cursor/sdk";
 import { z } from "zod";
 
@@ -43,7 +45,10 @@ export const ScriptSchema = z
     turns: z.array(ScriptedTurnSchema),
     createError: z.string().optional(),
     sendError: z.string().optional(),
+    cancelError: z.string().optional(),
     disposeError: z.string().optional(),
+    disconnectAt: z.enum(["send", "cancel", "dispose"]).optional(),
+    deferCancel: z.boolean().optional(),
   })
   .strict();
 
@@ -62,6 +67,7 @@ export const SdkLogEntrySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("list") }).strict(),
   z.object({ op: z.literal("send"), prompt: z.string() }).strict(),
   z.object({ op: z.literal("cancel") }).strict(),
+  z.object({ op: z.literal("cancelled") }).strict(),
   z.object({ op: z.literal("dispose") }).strict(),
 ]);
 
@@ -85,6 +91,15 @@ function script(): z.output<typeof ScriptSchema> {
 
 function record(entry: z.input<typeof SdkLogEntrySchema>): void {
   appendFileSync(script().logPath, `${JSON.stringify(entry)}\n`);
+}
+
+async function disconnect(): Promise<void> {
+  if (!process.connected || !process.disconnect) return;
+  const closed = once(process, "disconnect");
+  process.disconnect();
+  await closed;
+  // Let the worker's IPC iterator consume EOF before the SDK operation returns.
+  await setImmediate();
 }
 
 export const Cursor = {
@@ -129,6 +144,7 @@ function createAgent(): ScriptedAgent {
     agentId,
     async send(prompt) {
       record({ op: "send", prompt });
+      if (script().disconnectAt === "send") await disconnect();
       if (script().sendError) throw new Error(script().sendError);
       const next = script().turns[turn++];
       if (!next) throw new Error("scripted SDK has no turn left");
@@ -136,6 +152,7 @@ function createAgent(): ScriptedAgent {
     },
     async [Symbol.asyncDispose]() {
       record({ op: "dispose" });
+      if (script().disconnectAt === "dispose") await disconnect();
       if (script().disposeError) throw new Error(script().disposeError);
     },
   };
@@ -178,6 +195,13 @@ function createRun(turn: z.output<typeof ScriptedTurnSchema>): ScriptedRun {
       record({ op: "cancel" });
       cancelled = true;
       release();
+      if (script().disconnectAt === "cancel") await disconnect();
+      if (script().deferCancel) {
+        // The stream and wait() can finish before cancel() settles.
+        await setImmediate();
+        record({ op: "cancelled" });
+      }
+      if (script().cancelError) throw new Error(script().cancelError);
     },
   };
 }

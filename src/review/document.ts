@@ -390,7 +390,8 @@ export function validateReviewDocument(
   const findings: ReviewFinding[] = [];
   const seen = new Set<string>();
   for (const finding of parsed.data.findings) {
-    const key = `${finding.severity}:${finding.file}:${finding.line}:${finding.title}`;
+    // Paths and titles can contain colons, so preserve the field boundaries.
+    const key = JSON.stringify([finding.severity, finding.file, finding.line, finding.title]);
     if (seen.has(key)) continue;
     seen.add(key);
     const normalizedFinding: ReviewFinding = {
