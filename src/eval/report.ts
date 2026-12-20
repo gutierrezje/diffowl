@@ -256,8 +256,14 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push(
     `| Latency p50 (ms) | ${formatNullableNumber(aggregate.delta?.latencyP50.diffowl ?? aggregate.diffowl?.latencyMs.p50)} | ${formatNullableNumber(aggregate.delta?.latencyP50.baseline ?? aggregate.baseline?.latencyMs.p50)} | ${formatDelta(aggregate.delta?.latencyP50.delta)} |`,
   );
+  // A comparison may have no paired costs even when one mode reports usage.
+  const cost = aggregate.delta?.usageMeanCost ?? {
+    diffowl: aggregate.diffowl?.usage.meanCost,
+    baseline: aggregate.baseline?.usage.meanCost,
+    delta: null,
+  };
   lines.push(
-    `| Usage mean cost | ${formatNullableNumber(aggregate.diffowl?.usage.meanCost)} | ${formatNullableNumber(aggregate.baseline?.usage.meanCost)} | ${formatDelta(aggregate.delta?.usageMeanCost.delta)} |`,
+    `| Usage mean cost | ${formatNullableNumber(cost.diffowl)} | ${formatNullableNumber(cost.baseline)} | ${formatDelta(cost.delta)} |`,
   );
   lines.push("");
 
