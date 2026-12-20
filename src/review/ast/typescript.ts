@@ -11,7 +11,11 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
   const topLevel: Declaration[] = [];
   const nested: Declaration[] = [];
   const visit = (node: tsType.Node) => {
-    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+    if (
+      ts.isImportDeclaration(node) ||
+      ts.isImportEqualsDeclaration(node) ||
+      (ts.isExportDeclaration(node) && node.moduleSpecifier)
+    ) {
       imports.push(node.getText(file));
       return;
     }

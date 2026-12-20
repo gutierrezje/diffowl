@@ -15,6 +15,8 @@ const REVIEW_POLICY_VERSION = 6;
 
 const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
   "changed-file-truncated",
+  "file-outline-truncated",
+  "ast-symbol-omitted",
   "ast-symbol-truncated",
   "related-file-truncated",
   "render-ast-symbol-omitted",

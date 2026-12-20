@@ -20,6 +20,8 @@ export const ReviewContextDegradationCodeSchema = z.enum([
   "typescript-ast-unavailable",
   "changed-file-unavailable",
   "changed-file-truncated",
+  "file-outline-truncated",
+  "ast-symbol-omitted",
   "ast-symbol-truncated",
   "diff-output-truncated",
   "impact-index-unavailable",

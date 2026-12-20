@@ -465,6 +465,41 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("Context diagnostics");
   });
 
+  it("finds later module and changed export callers before spending terms on barrel exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const barrel = 'export { apple, berry, cherry, date } from "./fruit.js";\n';
+    const other = 'export { red, blue, green, yellow } from "./colors.js";\n';
+    await writeFile("alpha.ts", barrel);
+    await writeFile("beta.ts", other);
+    await writeFile("orders.ts", "export function order() { return 1; }\n");
+    await writeFile("db.ts", "export function connect() { return 1; }\n");
+    await writeFile(
+      "caller.ts",
+      [
+        'import * as fruit from "./alpha.js";',
+        'import * as colors from "./beta.js";',
+        'import "./orders.js";',
+        'import { connect } from "./db.js";',
+        "",
+      ].join("\n"),
+    );
+    await commitAll(root, "base");
+    await writeFile("alpha.ts", barrel.replace("fruit", "a"));
+    await writeFile("beta.ts", other.replace("colors", "b"));
+    await writeFile("orders.ts", "export function order() { return 2; }\n");
+    await writeFile("db.ts", "export function connect() { return 2; }\n");
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`unused${i}.ts`, "export const unused = 1;\n");
+    }
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.map((ref) => ref.term)).toEqual(
+      expect.arrayContaining(["orders", "connect"]),
+    );
+  });
+
   it("keeps importers of exported functions beyond the display limit for class methods", async () => {
     const root = await createGitRepository();
     process.chdir(root);
@@ -1087,6 +1122,42 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("Context diagnostics");
     expect(rendered).toContain("diff truncated");
     expect(rendered).toContain("File content skipped: file too large for context");
+  });
+
+  it("counts shortened or missing outline entries and omitted changed declarations", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const imports = Array.from({ length: 30 }, (_, i) => "import lib" + i);
+    const functions = Array.from({ length: 31 }, (_, i) => "def fn" + i + "(): pass");
+    await writeFile(
+      "app.py",
+      ["import " + "a".repeat(510), ...imports, ...functions, ""].join("\n"),
+    );
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.degradations).toEqual(
+      expect.arrayContaining([
+        { code: "file-outline-truncated", count: 3 },
+        { code: "ast-symbol-omitted", count: 11 },
+      ]),
+    );
+  });
+
+  it("counts truncated nearby lines only when the review depth includes them", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const prefix = "unchanged\n".repeat(200) + "x".repeat(13_000) + "\n";
+    await writeFile("deploy.custom", prefix + "old\n");
+    await commitAll(root, "base");
+    await writeFile("deploy.custom", prefix + "new\n");
+    await execa("git", ["add", "."]);
+
+    const staged = { kind: "staged" } as const;
+    const full = await buildReviewContext(staged, config);
+    expect(full.degradations).toContainEqual({ code: "changed-file-truncated", count: 1 });
+    const shallow = await buildReviewContext(staged, config, "shallow");
+    expect(shallow.degradations).toEqual([]);
+    expect(shallow.changedFiles[0]?.content).toMatchObject({ render: "diff-only" });
   });
 
   it("shows nearby lines for a small change beyond the file prefix in any language", async () => {

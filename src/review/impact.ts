@@ -299,18 +299,21 @@ async function referencesFromGraph(
     ...changedFiles.map((file) => file.file.path),
     ...skippedFiles.map((file) => file.path),
   ]);
-  const queries = referenceQueries(graph, changedFiles);
   const inverted = invertImports(graph, overlay);
   const pending: PendingReference[] = [];
   const seen = new Set<string>();
+  const terms = new Set<string>();
 
-  for (const query of queries) {
+  for (const query of referenceQueries(graph, changedFiles)) {
+    // Only terms with visible import sites spend the budget.
+    if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
     for (const hit of inverted.get(query.target) ?? []) {
       if (ignoredPaths.has(hit.importer)) continue;
       if (query.symbol && !clauseMatchesSymbol(hit.binding.clause, query.symbol)) continue;
       const key = [query.term, hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
+      terms.add(query.term);
       pending.push({ term: query.term, hit });
     }
   }
@@ -325,41 +328,26 @@ async function referencesFromGraph(
     byTerm.set(reference.term, termMatches);
   }
 
-  const references: ReferenceContext[] = [];
-  for (const query of queries) {
-    if (references.some((reference) => reference.term === query.term)) continue;
-    const termMatches = byTerm.get(query.term);
-    if (termMatches && termMatches.length > 0) {
-      references.push({ term: query.term, matches: termMatches });
-    }
-  }
-  return references;
+  return Array.from(byTerm, ([term, matches]) => ({ term, matches }));
 }
 
 function referenceQueries(
   graph: ImpactGraph,
   changedFiles: ChangedFileContext[],
 ): ReferenceQuery[] {
-  const terms = new Set<string>();
   const queries: ReferenceQuery[] = [];
-  const queryKeys = new Set<string>();
 
-  const addQuery = (query: ReferenceQuery): void => {
-    if (!terms.has(query.term) && terms.size >= MAX_REFERENCE_TERMS) return;
-    const key = `${query.term}\0${query.target}\0${query.symbol ?? ""}`;
-    if (queryKeys.has(key)) return;
-    terms.add(query.term);
-    queryKeys.add(key);
-    queries.push(query);
-  };
-
-  for (const changedFile of changedFiles) {
-    if (!isTsModulePath(changedFile.file.path)) continue;
-    const moduleTerm = basename(changedFile.file.path, extname(changedFile.file.path));
+  // Prefer module locations across the diff, then changed exports, then other exports.
+  const modules = changedFiles.filter(({ file }) => isTsModulePath(file.path));
+  for (const { file } of modules) {
+    const moduleTerm = basename(file.path, extname(file.path));
     if (moduleTerm.length >= 3) {
-      addQuery({ term: moduleTerm, target: changedFile.file.path });
+      queries.push({ term: moduleTerm, target: file.path });
     }
+  }
 
+  const fallback: ReferenceQuery[] = [];
+  for (const changedFile of modules) {
     const oid = graph.files.get(changedFile.file.path);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
@@ -371,18 +359,18 @@ function referenceQueries(
       }),
     );
 
-    // A file outline can be full of methods. Only exported names spend the query budget.
-    const candidates = new Set([
-      ...changedFile.astSymbols.map((symbol) => symbol.name),
-      ...exportedNames,
-    ]);
-    const symbols = [...candidates].filter((name) => name.length >= 3 && exportedNames.has(name));
-    for (const symbol of symbols.slice(0, 4)) {
-      addQuery({ term: symbol, target: changedFile.file.path, symbol });
+    const changed = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
+    const candidates = new Set([...changed, ...exportedNames]);
+    let selected = 0;
+    for (const symbol of candidates) {
+      if (symbol.length < 3 || !exportedNames.has(symbol)) continue;
+      const query = { term: symbol, target: changedFile.file.path, symbol };
+      if (changed.has(symbol)) queries.push(query);
+      else fallback.push(query);
+      if (++selected === 4) break;
     }
   }
-
-  return queries;
+  return queries.concat(fallback);
 }
 
 function clauseMatchesSymbol(clause: ImportClause, symbol: string): boolean {

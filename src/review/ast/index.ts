@@ -1,5 +1,5 @@
 import { MAX_AST_SYMBOL_CHARS, truncateText } from "../context-excerpts.js";
-import type { ChangedFileContext, ReviewContextDegradationCode } from "../context-types.js";
+import type { ChangedFileContext, ReviewContextDegradation } from "../context-types.js";
 import { codeLanguageForPath } from "../language.js";
 import { grammars, parseWithGrammar } from "./lezer.js";
 import { parseTypeScript } from "./typescript.js";
@@ -11,7 +11,7 @@ const MAX_IMPORT_CHARS = 500;
 
 interface SourceAnalysis extends Pick<ChangedFileContext, "imports" | "symbols" | "astSymbols"> {
   diagnostics?: string[];
-  degradationCode?: ReviewContextDegradationCode;
+  degradations: ReviewContextDegradation[];
 }
 
 export async function analyzeSource(
@@ -20,7 +20,7 @@ export async function analyzeSource(
   changedLines: number[],
 ): Promise<SourceAnalysis> {
   const language = codeLanguageForPath(path);
-  const empty: SourceAnalysis = { imports: [], symbols: [], astSymbols: [] };
+  const empty: SourceAnalysis = { imports: [], symbols: [], astSymbols: [], degradations: [] };
   if (!language) return empty;
   const grammar = grammars.get(language);
   const typescript = language === "ts" || language === "js";
@@ -43,16 +43,20 @@ export async function analyzeSource(
     return {
       ...empty,
       diagnostics: [`Syntax parser unavailable for ${path}. Using diff and file context.`],
-      degradationCode: typescript ? "typescript-ast-unavailable" : "ast-parser-unavailable",
+      degradations: [
+        { code: typescript ? "typescript-ast-unavailable" : "ast-parser-unavailable", count: 1 },
+      ],
     };
   }
 
-  const imports = parsed.imports
-    .slice(0, MAX_SUMMARY_ITEMS)
-    .map((statement) =>
-      statement.length > MAX_IMPORT_CHARS ? statement.slice(0, MAX_IMPORT_CHARS) + "…" : statement,
-    );
+  let truncatedEntries = Math.max(0, parsed.imports.length - MAX_SUMMARY_ITEMS);
+  const imports = parsed.imports.slice(0, MAX_SUMMARY_ITEMS).map((statement) => {
+    if (statement.length <= MAX_IMPORT_CHARS) return statement;
+    truncatedEntries++;
+    return statement.slice(0, MAX_IMPORT_CHARS) + "…";
+  });
   const astSymbols: SourceAnalysis["astSymbols"] = [];
+  let omittedSymbols = 0;
   const changed = new Set(changedLines);
   const starts = [0];
   for (let i = 0; i < content.length; i++) {
@@ -60,7 +64,7 @@ export async function analyzeSource(
   }
 
   for (const { name, kind, from, to } of parsed.declarations) {
-    if (astSymbols.length >= MAX_AST_SYMBOLS || !changed.size) break;
+    if (!changed.size) break;
     const startLine = lineNumber(starts, from);
     // Indentation-based grammars may include a final newline in the declaration.
     const text = content.slice(from, to).trimEnd();
@@ -68,6 +72,10 @@ export async function analyzeSource(
     let line = startLine;
     while (line <= endLine && !changed.has(line)) line++;
     if (line > endLine) continue;
+    if (astSymbols.length >= MAX_AST_SYMBOLS) {
+      omittedSymbols++;
+      continue;
+    }
     astSymbols.push({
       name,
       kind,
@@ -78,11 +86,22 @@ export async function analyzeSource(
   }
   // Keep changed names visible even in files with a long preamble.
   const names = new Set(astSymbols.map((symbol) => symbol.name));
-  for (const declaration of parsed.declarations) {
-    if (names.size >= MAX_SUMMARY_ITEMS) break;
-    names.add(declaration.name);
+  for (const declaration of parsed.declarations) names.add(declaration.name);
+  const symbols = [...names].slice(0, MAX_SUMMARY_ITEMS);
+  truncatedEntries += names.size - symbols.length;
+
+  const degradations: ReviewContextDegradation[] = [];
+  if (truncatedEntries > 0) {
+    degradations.push({ code: "file-outline-truncated", count: truncatedEntries });
   }
-  return { imports, symbols: [...names], astSymbols };
+  if (omittedSymbols > 0) {
+    degradations.push({ code: "ast-symbol-omitted", count: omittedSymbols });
+  }
+  const truncatedSymbols = astSymbols.filter((symbol) => symbol.truncated).length;
+  if (truncatedSymbols > 0) {
+    degradations.push({ code: "ast-symbol-truncated", count: truncatedSymbols });
+  }
+  return { imports, symbols, astSymbols, degradations };
 }
 
 function lineNumber(starts: number[], offset: number): number {

@@ -152,7 +152,7 @@ export async function buildReviewContextFromDiff(
   const changedLines = getChangedLinesByFile(diffResult.raw);
   const changedFileResults = await Promise.all(
     reviewableFiles.map((file) =>
-      buildChangedFileContext(source, file, changedLines.get(file.path)),
+      buildChangedFileContext(source, file, changedLines.get(file.path), depth),
     ),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
@@ -202,6 +202,7 @@ async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
   lines: ChangedLines | undefined,
+  depth: ReviewContextDepth,
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
@@ -230,17 +231,16 @@ async function buildChangedFileContext(
 
   const anchors = lines?.anchors ?? [];
   const analysis = await analyzeSource(file.path, loaded.content, anchors);
-  const content = changedFileContent(file, loaded.content, anchors, analysis.astSymbols.length);
-  const degradations: ReviewContextDegradation[] = [];
+  const content = changedFileContent(
+    file,
+    loaded.content,
+    anchors,
+    analysis.astSymbols.length,
+    depth,
+  );
+  const degradations = analysis.degradations;
   if (content.truncated && (content.render === "full" || content.render === "nearby")) {
     degradations.push({ code: "changed-file-truncated", count: 1 });
-  }
-  const truncatedSymbols = analysis.astSymbols.filter((symbol) => symbol.truncated).length;
-  if (truncatedSymbols > 0) {
-    degradations.push({ code: "ast-symbol-truncated", count: truncatedSymbols });
-  }
-  if (analysis.degradationCode !== undefined) {
-    degradations.push({ code: analysis.degradationCode, count: 1 });
   }
   return {
     fileContext: {
@@ -310,12 +310,13 @@ function changedFileContent(
   content: string,
   anchors: number[],
   symbolCount: number,
+  depth: ReviewContextDepth,
 ): Extract<ChangedFileContent, { status: "loaded" }> {
   const copy = truncateText(content, MAX_FILE_CHARS);
   if (symbolCount > 0) return { status: "loaded", render: "ast-symbols", ...copy };
   if (shouldRenderFullFileContent(file, content))
     return { status: "loaded", render: "full", ...copy };
-  if (file.status === "added" || anchors.length === 0) {
+  if (depth === "shallow" || file.status === "added" || anchors.length === 0) {
     return { status: "loaded", render: "diff-only", ...copy };
   }
 
