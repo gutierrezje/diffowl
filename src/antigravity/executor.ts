@@ -118,15 +118,14 @@ async function execute(
     timeoutMs,
   );
   try {
+    const preferencePaths = [await reviewersPath(input.review.directory, controller.signal)];
+    if (input.review.sharedStateDirectory) {
+      preferencePaths.push(join(input.review.sharedStateDirectory, PREFERENCES_FILENAME));
+    }
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
       ignoredPaths: "metadata" as const,
-      preferencePaths: input.review.sharedStateDirectory
-        ? [
-            join(input.review.sharedStateDirectory, PREFERENCES_FILENAME),
-            await reviewersPath(controller.signal),
-          ]
-        : [],
+      preferencePaths,
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,

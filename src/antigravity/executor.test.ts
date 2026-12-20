@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -182,12 +182,17 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     expect(request.prompt.message.content).toContain("Previous review document:");
   });
 
-  it("detects a changed repository even when the process reports success", async () => {
-    const setup = await repository();
-    await expect(
-      run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
-    ).rejects.toThrow("Repository changed during Antigravity review");
-  });
+  it.each(["sample.ts", ".git/diffowl/reviewers.yml", ".git/diffowl"])(
+    "rejects changes to %s even when the process reports success",
+    async (path) => {
+      const setup = await repository();
+      const target = join(setup.directory, path);
+      await mkdir(dirname(target), { recursive: true });
+      await expect(run(setup, "mutation", { MOCK_AGY_EVIDENCE: target })).rejects.toThrow(
+        "Repository changed during Antigravity review",
+      );
+    },
+  );
 
   it("checks existing ignored files before and after a successful review", async () => {
     const setup = await repository();

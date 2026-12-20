@@ -240,13 +240,13 @@ async function hashPath(
       let metadata = fileMetadata(stats);
       // Preference loading follows the link. Other ignored links stay opaque.
       if (mode === "preferences" && stats.isSymbolicLink()) {
-        const target = await stat(absolutePath, { bigint: true }).catch(
-          (error: NodeJS.ErrnoException) => {
-            if (isMissingFile(error)) return undefined;
+        const target = await stat(absolutePath, { bigint: true })
+          .then(fileMetadata)
+          .catch((error: NodeJS.ErrnoException) => {
+            if (isMissingFile(error)) return error.code;
             throw error;
-          },
-        );
-        metadata += `\0${target ? fileMetadata(target) : "missing"}`;
+          });
+        metadata += `\0${target}`;
       }
       return digest(`metadata\0${status}\0${metadata}`);
     }
@@ -259,7 +259,8 @@ async function hashPath(
     }
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
-    if (isMissingFile(error)) return digest(`missing\0${status}`);
+    // A missing preference is valid, but a non-directory parent prevents loading it.
+    if (isMissingFile(error)) return digest(`${error.code}\0${status}`);
     throw error;
   }
 }
