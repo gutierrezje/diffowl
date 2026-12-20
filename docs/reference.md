@@ -58,7 +58,9 @@ DiffOwl reads each changed file from the selected Git snapshot. You can review a
 
 At the default depth, DiffOwl keeps the complete collected diff. For small edits in large files without a matching declaration, it includes up to ten lines on either side of each change. This works with any text format. Overlapping excerpts appear once.
 
-DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. For TypeScript modules, it also lists references from relative imports and re-exports. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
+DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files.
+
+For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
 `--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related tests, and import references.
 

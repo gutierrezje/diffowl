@@ -267,11 +267,13 @@ function overlayFromDiff(diff: DiffResult): QueryOverlay {
 function invertImports(
   graph: ImpactGraph,
   overlay: QueryOverlay,
+  ignoredPaths: ReadonlySet<string>,
 ): ReadonlyMap<string, readonly ImportSiteHit[]> {
   const paths = resolutionPaths(graph, overlay);
   const inverted = new Map<string, ImportSiteHit[]>();
 
   for (const [importer, oid] of graph.files) {
+    if (ignoredPaths.has(importer)) continue;
     const bindings = graph.bindings.get(oid);
     if (!bindings) continue;
 
@@ -299,17 +301,19 @@ async function referencesFromGraph(
     ...changedFiles.map((file) => file.file.path),
     ...skippedFiles.map((file) => file.path),
   ]);
-  const inverted = invertImports(graph, overlay);
+  const inverted = invertImports(graph, overlay, ignoredPaths);
   const pending: PendingReference[] = [];
   const seen = new Set<string>();
   const terms = new Set<string>();
 
-  for (const query of referenceQueries(graph, changedFiles)) {
+  for (const query of referenceQueries(graph, changedFiles, inverted)) {
     // Only terms with visible import sites spend the budget.
     if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
     for (const hit of inverted.get(query.target) ?? []) {
-      if (ignoredPaths.has(hit.importer)) continue;
-      if (query.symbol && !clauseMatchesSymbol(hit.binding.clause, query.symbol)) continue;
+      if (query.symbol) {
+        const names = importedNames(hit.binding.clause);
+        if (names !== "all" && !names.includes(query.symbol)) continue;
+      }
       const key = [query.term, hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
@@ -334,21 +338,19 @@ async function referencesFromGraph(
 function referenceQueries(
   graph: ImpactGraph,
   changedFiles: ChangedFileContext[],
+  inverted: ReadonlyMap<string, readonly ImportSiteHit[]>,
 ): ReferenceQuery[] {
-  const queries: ReferenceQuery[] = [];
-
   // Prefer module locations across the diff, then changed exports, then other exports.
-  const modules = changedFiles.filter(({ file }) => isTsModulePath(file.path));
-  for (const { file } of modules) {
-    const moduleTerm = basename(file.path, extname(file.path));
-    if (moduleTerm.length >= 3) {
-      queries.push({ term: moduleTerm, target: file.path });
-    }
-  }
-
+  const modules: ReferenceQuery[] = [];
+  const changedExports: ReferenceQuery[] = [];
   const fallback: ReferenceQuery[] = [];
-  for (const changedFile of modules) {
-    const oid = graph.files.get(changedFile.file.path);
+  for (const changedFile of changedFiles) {
+    const target = changedFile.file.path;
+    const hits = inverted.get(target);
+    if (!hits || !isTsModulePath(target)) continue;
+    // The graph resolves exact paths, including short names such as db.ts.
+    modules.push({ term: basename(target, extname(target)), target });
+    const oid = graph.files.get(target);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
     const exportedNames = new Set(
@@ -359,31 +361,40 @@ function referenceQueries(
       }),
     );
 
+    let visible = new Set<string>();
+    for (const hit of hits) {
+      const names = importedNames(hit.binding.clause);
+      if (names === "all") {
+        visible = exportedNames;
+        break;
+      }
+      for (const name of names) visible.add(name);
+    }
     const changed = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
     const candidates = new Set([...changed, ...exportedNames]);
     let selected = 0;
     for (const symbol of candidates) {
-      if (symbol.length < 3 || !exportedNames.has(symbol)) continue;
-      const query = { term: symbol, target: changedFile.file.path, symbol };
-      if (changed.has(symbol)) queries.push(query);
+      if (symbol.length < 3 || !exportedNames.has(symbol) || !visible.has(symbol)) continue;
+      const query = { term: symbol, target, symbol };
+      if (changed.has(symbol)) changedExports.push(query);
       else fallback.push(query);
       if (++selected === 4) break;
     }
   }
-  return queries.concat(fallback);
+  return modules.concat(changedExports, fallback);
 }
 
-function clauseMatchesSymbol(clause: ImportClause, symbol: string): boolean {
+function importedNames(clause: ImportClause): string[] | "all" {
   switch (clause.kind) {
     case "named":
-      return clause.names.includes(symbol);
+      return clause.names;
     case "default":
-      return clause.local === symbol;
+      return [clause.local];
     case "namespace":
     case "export-star":
-      return true;
+      return "all";
     case "side-effect":
-      return false;
+      return [];
     default: {
       const _exhaustive: never = clause;
       return _exhaustive;

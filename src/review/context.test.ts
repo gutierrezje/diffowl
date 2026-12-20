@@ -500,6 +500,28 @@ describe("buildReviewContext", () => {
     );
   });
 
+  it("finds the only imported export of a short module after four unused exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = ["host", "port", "user", "pool", "connect"]
+      .map((name) => `export const ${name} = 1;\n`)
+      .join("");
+    await writeFile("db.ts", source);
+    await writeFile("caller.ts", 'import { connect } from "./db.js";\n');
+    await writeFile("setup.ts", 'import "./db.js";\n');
+    await commitAll(root, "base");
+    await writeFile("db.ts", source.replaceAll("= 1", "= 2"));
+    await execa("git", ["add", "db.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "connect")?.matches).toMatchObject([
+      { path: "caller.ts" },
+    ]);
+    expect(context.references.find((ref) => ref.term === "db")?.matches).toContainEqual(
+      expect.objectContaining({ path: "setup.ts" }),
+    );
+  });
+
   it("keeps importers of exported functions beyond the display limit for class methods", async () => {
     const root = await createGitRepository();
     process.chdir(root);

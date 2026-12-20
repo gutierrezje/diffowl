@@ -73,7 +73,7 @@ evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
 persisted attempts do not establish coverage. Intentional policy exclusions
 must be distinguished from collection failures and truncated review inputs.
 
-Review policy version 6 supports files with or without a syntax parser. A file
+Review policy version 7 supports files with or without a syntax parser. A file
 without a registered parser gets diff and file context and can earn coverage.
 A registered parser that fails to load or run still blocks coverage. The
 TypeScript import index runs only when the review includes a TypeScript module.
