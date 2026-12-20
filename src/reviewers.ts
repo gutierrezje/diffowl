@@ -72,9 +72,16 @@ export function selectReviewer(reviewers: BackendModelSelection[], author: strin
   };
 }
 
-export async function reviewersPath(): Promise<string> {
+export async function reviewersPath(signal?: AbortSignal): Promise<string> {
   // A checkout must never be able to opt a clone into another provider.
-  const { stdout } = await execa("git", ["rev-parse", "--git-common-dir"]);
+  const { stdout } = await execa(
+    "git",
+    ["rev-parse", "--git-common-dir"],
+    signal ? { cancelSignal: signal, forceKillAfterDelay: 100 } : {},
+  ).catch((error: Error) => {
+    signal?.throwIfAborted();
+    throw error;
+  });
   return resolve(stdout, "diffowl", "reviewers.yml");
 }
 

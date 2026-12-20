@@ -36,7 +36,7 @@ type GitOptions = ChildEnvironment & { cwd: string };
 
 export type RepositoryStateOptions = {
   ignoredPaths?: "metadata" | "content" | undefined;
-  sharedPreferencesPath?: string | undefined;
+  preferencePaths?: readonly string[];
   /**
    * True when the directory is a review's disposable checkout. Git then finds it from its own
    * Git entry alone, never through a binding to the checkout this process was started in.
@@ -103,13 +103,14 @@ export async function captureRepositoryState(
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
-  const preferences =
-    options.sharedPreferencesPath && relative(directory, options.sharedPreferencesPath);
-  if (preferences && !statuses.has(preferences)) statuses.set(preferences, "!!");
-  // A hook can write state in the project or an enclosing checkout.
+  const preferences = new Set(options.preferencePaths?.map((path) => relative(directory, path)));
+  for (const path of preferences) {
+    if (!statuses.has(path)) statuses.set(path, "!!");
+  }
+  // Hooks can write runtime files in any project in the checkout.
   for (const [path, status] of statuses) {
     if (status !== "!!" && status !== "??") continue;
-    const local = path.replace(/^(?:\.\.\/)+/, "");
+    const local = path.slice(path.lastIndexOf("/.diffowl/") + 1);
     if (
       DIFFOWL_RUNTIME_PATHS.has(local) ||
       (options.ignoredPaths === "metadata" && isReviewOutput(local))
@@ -125,12 +126,11 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        const mode =
-          path === preferences
-            ? "preferences"
-            : options.ignoredPaths === "metadata" && metadataPaths.has(path)
-              ? "metadata"
-              : "content";
+        const mode = preferences.has(path)
+          ? "preferences"
+          : options.ignoredPaths === "metadata" && metadataPaths.has(path)
+            ? "metadata"
+            : "content";
         const sha256 = await hashPath(directory, path, status, mode, options.signal);
         return { path, status, sha256 };
       }),
@@ -309,7 +309,11 @@ function digest(value: string | Buffer): string {
 }
 
 function isMissingFile(cause: unknown): cause is NodeJS.ErrnoException {
-  return cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+  return (
+    cause instanceof Error &&
+    "code" in cause &&
+    (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+  );
 }
 
 // Wait for every owned Git process or file stream, including after one fails.

@@ -58,7 +58,7 @@ The model can be an alias such as `sonnet` or a full model ID. See the [Claude a
 
 ### Antigravity
 
-Antigravity reviews require macOS or Linux. On Windows, DiffOwl cannot verify that the CLI stopped all its child processes and refuses to launch a review.
+Antigravity reviews require macOS or Linux and a trusted installation of `agy`. DiffOwl starts the CLI in its own POSIX process group and checks that the group is empty before accepting a review. It cannot track helpers that detach into a separate session. Windows lacks the required process groups.
 
 Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
 
@@ -72,7 +72,7 @@ diffowl review --staged --depth shallow
 
 For a single review, run `diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
 
-DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout. It compares metadata for ignored files, including saved reviewer preferences, without opening them. DiffOwl’s own review output and hook activity are excluded.
+DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout. It compares metadata for ignored files, saved preferences and the automatic reviewer list without opening them. DiffOwl’s own review output and hook activity are excluded.
 
 Default depth requires read-only exploration and is unavailable with this backend. The same restriction applies to automatic reviews and hooks. Shallow reviews do not establish readiness coverage.
 

@@ -109,6 +109,10 @@ describe("repository guard", () => {
     await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
     await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "another review");
     await writeFile(join(directory, ".diffowl", "state.db"), "state");
+    const sibling = join(directory, "other", ".diffowl");
+    await mkdir(join(sibling, "reviews"), { recursive: true });
+    await writeFile(join(sibling, "state.db"), "state");
+    await writeFile(join(sibling, "reviews", "other.md"), "another review");
     for (const file of files) await writeFile(join(project, file), "after");
     const after = await captureRepositoryState(project, { ignoredPaths: "metadata" });
     expect(compareRepositoryStates(before, after)).toEqual({

@@ -8,6 +8,7 @@ import { execa } from "execa";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
 import { PREFERENCES_FILENAME } from "../review-preference.js";
+import { reviewersPath } from "../reviewers.js";
 import {
   decideReviewAttempt,
   REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -94,7 +95,7 @@ async function execute(
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   if (process.platform === "win32") {
     throw new Error(
-      "Antigravity review is unsupported on Windows because process-tree cleanup cannot be guaranteed.",
+      "Antigravity review requires POSIX process groups, which are unavailable on Windows.",
     );
   }
   if (input.review.depth !== "shallow") {
@@ -120,9 +121,12 @@ async function execute(
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
       ignoredPaths: "metadata" as const,
-      sharedPreferencesPath: input.review.sharedStateDirectory
-        ? join(input.review.sharedStateDirectory, PREFERENCES_FILENAME)
-        : undefined,
+      preferencePaths: input.review.sharedStateDirectory
+        ? [
+            join(input.review.sharedStateDirectory, PREFERENCES_FILENAME),
+            await reviewersPath(controller.signal),
+          ]
+        : [],
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,
@@ -540,7 +544,7 @@ async function runCommand(
     const exit = await Promise.race([completion, aborted]);
     if (child.pid !== undefined && processGroupAlive(child.pid)) {
       await stopGroup();
-      throw new Error("Antigravity left running descendants after exit.");
+      throw new Error("Antigravity left running descendants in its process group after exit.");
     }
     signal.throwIfAborted();
     return exit;
