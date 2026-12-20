@@ -97,6 +97,22 @@ describe("repository guard", () => {
     );
   });
 
+  it("guards existing files when the project is below the Git root", async () => {
+    const directory = await repository();
+    const project = join(directory, "pkg");
+    await mkdir(project);
+    await writeFile(join(directory, ".gitignore"), "*.ignored\n");
+    const files = ["local.ts", "../root.ts", "local.ignored", "../root.ignored"];
+    for (const file of files) await writeFile(join(project, file), "before");
+    const before = await captureRepositoryState(project, { ignoredPaths: "metadata" });
+    for (const file of files) await writeFile(join(project, file), "after");
+    const after = await captureRepositoryState(project, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({
+      kind: "changed",
+      changedPaths: files.sort(),
+    });
+  });
+
   it("reports a commit-only mutation through the HEAD sentinel", async () => {
     const directory = await repository();
     const before = await captureRepositoryState(directory);
@@ -202,11 +218,12 @@ describe("repository guard", () => {
       const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
       await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
       await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "concurrent review");
+      await writeFile(join(directory, ".diffowl", "preferences.yml"), "backend: codex\n");
       await chmod(tool, 0o000);
       const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
       expect(compareRepositoryStates(before, after)).toEqual({
         kind: "changed",
-        changedPaths: ["tool"],
+        changedPaths: [".diffowl/preferences.yml", "tool"],
       });
     },
   );

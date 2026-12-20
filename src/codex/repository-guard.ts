@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { execa } from "execa";
 import {
   type ChildEnvironment,
@@ -58,35 +58,37 @@ export async function captureRepositoryState(
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
-  const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha] = await settleOperations([
-    runGit(git, statusArgs, options.signal),
-    options.ignoredPaths
-      ? runGit(
-          git,
-          ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
-          options.signal,
-        )
-      : Promise.resolve(""),
-    runGit(
-      git,
-      ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-      options.signal,
-    ),
-    runGit(
-      git,
-      ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-      options.signal,
-    ),
-    execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
-      result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
-    ),
-  ]);
+  const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha, prefix] =
+    await settleOperations([
+      runGit(git, statusArgs, options.signal),
+      options.ignoredPaths
+        ? runGit(
+            git,
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":/"],
+            options.signal,
+          )
+        : Promise.resolve(""),
+      runGit(
+        git,
+        ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+        options.signal,
+      ),
+      runGit(
+        git,
+        ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+        options.signal,
+      ),
+      execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
+        result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
+      ),
+      runGit(git, ["rev-parse", "--show-prefix"], options.signal),
+    ]);
   options.signal?.throwIfAborted();
-  const statuses = parseStatus(statusOutput);
+  const statuses = parseStatus(statusOutput, prefix);
   for (const path of ignoredOutput.split("\0")) {
     // Concurrent reviews write reports and hook state here. Tracked files
     // still participate through Git status and the staged/unstaged diffs.
-    if (options.ignoredPaths === "metadata" && path.startsWith(".diffowl/")) continue;
+    if (options.ignoredPaths === "metadata" && isReviewOutput(path)) continue;
     if (path !== "") statuses.set(path, "!!");
   }
   for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
@@ -142,7 +144,22 @@ async function runGit(
   return result.stdout;
 }
 
-function parseStatus(output: string): Map<string, string> {
+function isReviewOutput(path: string): boolean {
+  return (
+    path.startsWith(".diffowl/reviews/") ||
+    path.startsWith(".diffowl/impact/") ||
+    path.startsWith(".diffowl/pending-reviews/") ||
+    path === ".diffowl/hook.log" ||
+    path === ".diffowl/hook-review.lock" ||
+    path === ".diffowl/active-hook-review.json" ||
+    path === ".diffowl/last-hook-status.json"
+  );
+}
+
+function parseStatus(output: string, prefix: string): Map<string, string> {
+  // Porcelain v1 paths start at the Git root. ls-files and file reads start
+  // at the project directory, which may be nested in a larger checkout.
+  const projectPath = (path: string) => (prefix ? posix.relative(prefix, path) : path);
   const statuses = new Map<string, string>();
   const records = output.split("\0");
   for (let index = 0; index < records.length; index += 1) {
@@ -151,11 +168,11 @@ function parseStatus(output: string): Map<string, string> {
     const status = record.slice(0, 2);
     const path = record.slice(3);
     if (path === "") continue;
-    statuses.set(path, status);
+    statuses.set(projectPath(path), status);
     if (status.includes("R") || status.includes("C")) {
       const original = records[index + 1];
       if (original !== undefined && original !== "") {
-        statuses.set(original, status);
+        statuses.set(projectPath(original), status);
         index += 1;
       }
     }
