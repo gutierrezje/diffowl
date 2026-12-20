@@ -56,6 +56,7 @@ export function createReviewSettlementCoordinator(options: {
   let settled = false;
   let fullResponse = "";
   let streamedText: string | undefined;
+  let streamRevision = 0;
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -151,9 +152,11 @@ export function createReviewSettlementCoordinator(options: {
     else if (source?.completed === false) completion ??= "streaming";
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
-    if (!source?.reconciled && text !== undefined) streamedText = text;
-    const streamed = !source?.reconciled ? streamedText : undefined;
-    const candidate = streamed ?? text;
+    if (!source?.reconciled && text !== undefined) {
+      if (streamedText !== undefined && streamedText !== text) streamRevision++;
+      streamedText = text;
+    }
+    const candidate = source?.reconciled ? text : streamedText;
     if (
       candidate !== undefined &&
       candidate !== fullResponse &&
@@ -189,11 +192,9 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const readSnapshot = async () => {
-    const messageAtRequest = currentMessageId;
-    const streamedAtRequest = streamedText;
     return {
-      messageAtRequest,
-      streamedAtRequest,
+      messageAtRequest: currentMessageId,
+      revisionAtRequest: streamRevision,
       idleAtRequest: idleAfterFinish,
       result: await options.reconcile(),
     };
@@ -217,12 +218,7 @@ export function createReviewSettlementCoordinator(options: {
       if (result.kind === "text" && result.messageId && result.messageId === currentMessageId) {
         // A poll that predates a replacement cannot restore the superseded text.
         // The first stream update can still race a complete version in history.
-        if (
-          snapshot.messageAtRequest === currentMessageId &&
-          snapshot.streamedAtRequest !== undefined &&
-          snapshot.streamedAtRequest !== streamedText &&
-          result.text !== streamedText
-        ) {
+        if (snapshot.revisionAtRequest !== streamRevision && result.text !== streamedText) {
           refresh = !!idleAfterFinish || timeoutRequested;
           return;
         }

@@ -519,27 +519,31 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(canonical);
   });
 
-  it("ignores a history result from before a streamed replacement of the same message", async () => {
-    vi.useFakeTimers();
-    const outcome = deferred<string>();
-    const pending = deferred<ReconciliationResult>();
-    const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
-    coordinator.acceptText(stale, { messageId: "A", completed: false });
-    await vi.advanceTimersByTimeAsync(1000);
+  it.each(["before", "during"])(
+    "ignores an older poll when the first text arrived %s that poll and was replaced",
+    async (first) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const pending = deferred<ReconciliationResult>();
+      const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
+      const start = () => coordinator.acceptText(stale, { messageId: "A", completed: false });
+      if (first === "before") start();
+      await vi.advanceTimersToNextTimerAsync();
+      if (first === "during") start();
+      coordinator.acceptText(final, { messageId: "A", completed: false });
+      pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coordinator.isSettled()).toBe(false);
 
-    coordinator.acceptText(final, { messageId: "A", completed: false });
-    pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(coordinator.isSettled()).toBe(false);
-
-    coordinator.acceptAssistantMessage({
-      messageId: "A",
-      text: undefined,
-      completed: true,
-      error: undefined,
-    });
-    await expect(outcome.promise).resolves.toBe(final);
-  });
+      coordinator.acceptAssistantMessage({
+        messageId: "A",
+        text: undefined,
+        completed: true,
+        error: undefined,
+      });
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
 
   it("keeps a divergent partial history from replacing a finished stream while recovering a suffix", async () => {
     vi.useFakeTimers();
