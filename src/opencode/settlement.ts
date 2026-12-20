@@ -133,12 +133,15 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const noteChange = (messageId: string | undefined, draft?: WithdrawnDraft) => {
-    if (settled || (messageId && (superseded.has(messageId) || intermediateIds.has(messageId))))
-      return;
+    if (settled || (messageId && intermediateIds.has(messageId))) return;
     const state = changes.get(messageId) ?? { revision: 0, drafts: [] };
     state.revision = ++revision;
     changes.set(messageId, state);
     if (!draft) return;
+    if (messageId && superseded.has(messageId)) {
+      state.drafts = null;
+      return;
+    }
     const drafts = state.drafts;
     if (
       drafts === null ||
@@ -175,7 +178,9 @@ export function createReviewSettlementCoordinator(options: {
       if (isNewMessage) superseded.delete(incomingId);
       if (isNewMessage && currentMessageId !== undefined) {
         superseded.add(currentMessageId);
-        changes.delete(currentMessageId);
+        // Late timestamps can restore this ID. Keep its revision, release its text.
+        const state = changes.get(currentMessageId);
+        if (state?.drafts?.length) state.drafts = null;
       }
       if (isNewMessage || source?.createdAt !== undefined) currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;

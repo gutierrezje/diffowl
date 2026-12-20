@@ -238,8 +238,8 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
-  it.each(["before", "during"])(
-    "keeps the newer buffered answer when it changes %s the history read",
+  it.each(["before", "during", "before readmission"])(
+    "keeps the newer buffered answer across the history read (edit %s)",
     async (timing) => {
       let finishNew: (() => void) | undefined;
       let replace: (() => void) | undefined;
@@ -253,9 +253,18 @@ describe("OpenCode v1 retry transport", () => {
                 type: "message.part.updated",
                 properties: { part: reply(id, "B", text).parts[0] },
               });
+            const readmitted = timing === "before readmission";
+            if (readmitted) stream(send, reply(id, "B", valid("SUPERSEDED"), { finish: "" }));
             stream(send, old);
-            buffer(valid("SUPERSEDED"));
-            replace = () => buffer(valid("CURRENT"));
+            if (!readmitted) buffer(valid("SUPERSEDED"));
+            replace = () => {
+              buffer(valid("CURRENT"));
+              if (readmitted)
+                send({
+                  type: "message.updated",
+                  properties: { info: { ...newer.info, finish: "" } },
+                });
+            };
             if (timing === "before") replace();
             finishNew = () => send({ type: "message.updated", properties: { info: newer.info } });
             send(idle);
@@ -267,8 +276,8 @@ describe("OpenCode v1 retry transport", () => {
             if (!finishNew) return json(res, []);
             const finishReply = finishNew;
             finishNew = undefined;
-            if (timing === "during") replace?.();
-            const complete = timing === "during";
+            const complete = timing !== "before";
+            if (complete) replace?.();
             const stale = reply(id, "B", valid("SUPERSEDED"), {
               finish: complete ? "stop" : "",
               time: { created: 2 },
