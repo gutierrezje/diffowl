@@ -114,12 +114,32 @@ describe("Git patches in the default review context", () => {
     }
   });
 
+  it("checks an abbreviated empty file against Git at the collection limit", async () => {
+    const { root, put, git } = await createRepository();
+    await git("config", "core.abbrev", "12");
+    await put("a", "x\n");
+    await put("b", "");
+    await put("c", "outside the buffer\n");
+    await git("add", "-A");
+    const sample = await getStagedDiff(root);
+    const cutoff = sample.raw.indexOf("diff --git a/c b/c");
+    expect(cutoff).toBeGreaterThan(0);
+    await put("a", "x".repeat(2 * 1024 * 1024 - cutoff + 1) + "\n");
+    await git("add", "a");
+    const result = await getStagedDiff(root);
+    expect(result.diagnostics).toBeDefined();
+    expect(result.files.map((file) => file.path)).toEqual(["a", "b"]);
+  });
+
   it("keeps empty-file changes through the last complete index line", async () => {
     const { root, git } = await createRepository();
     await writeFile(join(root, "empty file.ts"), "");
     await git("add", "-A");
-    const added = await getStagedDiff(root);
-    expect(parseDiff(added.raw, ["Git diff output exceeded 2 MB"]).files).toEqual([
+    const added = await git("diff", "--cached", "--patch", "--full-index");
+    const abbreviated = await git("diff", "--cached", "--patch", "--abbrev=4");
+    const diagnostics = ["Git diff output exceeded 2 MB"];
+    expect(parseDiff(abbreviated + "\n", diagnostics).files).toEqual([]);
+    expect(parseDiff(added + "\n", diagnostics).files).toEqual([
       { path: "empty file.ts", status: "added", additions: 0, deletions: 0 },
     ]);
     await git("commit", "--quiet", "-m", "base");
@@ -130,9 +150,8 @@ describe("Git patches in the default review context", () => {
     expect(snapshot.diff.files).toEqual([
       { path: "empty file.ts", status: "deleted", additions: 0, deletions: 0 },
     ]);
-    expect(parseDiff(snapshot.diff.raw + "di", ["Git diff output exceeded 2 MB"]).files).toEqual(
-      snapshot.diff.files,
-    );
+    const deleted = await git("diff", "--cached", "--patch", "--full-index");
+    expect(parseDiff(deleted + "\ndi", diagnostics).files).toEqual(snapshot.diff.files);
   });
 
   it("preserves Markdown fence characters in the actual patch", async () => {

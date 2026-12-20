@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 // Git can abbreviate object IDs in patch headers in both repository formats.
-const emptyBlobIds = ["sha1", "sha256"].map((format) =>
+export const emptyBlobIds = ["sha1", "sha256"].map((format) =>
   createHash(format).update("blob 0\0").digest("hex"),
 );
 
@@ -31,9 +31,13 @@ export interface DiffPatch {
   destinationMode?: string;
 }
 
-export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
+export function parseDiff(
+  raw: string,
+  diagnostics: string[] = [],
+  confirmedEmptyId?: string,
+): DiffResult {
   // Git collection supplies diagnostics when the output buffer was truncated.
-  const patches = parseDiffPatches(raw, { truncated: diagnostics.length > 0 });
+  const patches = parseDiffPatches(raw, { truncated: diagnostics.length > 0, confirmedEmptyId });
   const files = patches.map((patch) => patch.file);
   const summary = files
     .map((file) => {
@@ -52,7 +56,10 @@ export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
 /** Git's header can be ambiguous when a path contains spaces. Extended headers identify renames. */
 export function parseDiffPatches(
   raw: string,
-  { truncated = false }: { truncated?: boolean } = {},
+  {
+    truncated = false,
+    confirmedEmptyId,
+  }: { truncated?: boolean; confirmedEmptyId?: string | undefined } = {},
 ): DiffPatch[] {
   // Git separates patch lines with LF. Other line separators can occur inside file content.
   const headers = [...raw.matchAll(/(?:^|\n)diff --(?:git |cc |combined )/g)].map(
@@ -63,7 +70,12 @@ export function parseDiffPatches(
     const end = headers[index + 1] ?? raw.length;
     const section = raw.slice(start, end);
     const previous = patches[patches.length - 1];
-    const patch = parsePatch(section, truncated && index === headers.length - 1, previous?.file);
+    const patch = parsePatch(
+      section,
+      truncated && index === headers.length - 1,
+      previous?.file,
+      confirmedEmptyId,
+    );
     if (!patch) continue;
     // Git represents a file type change as a deletion followed by an addition for the same path.
     if (
@@ -86,7 +98,12 @@ export function parseDiffPatches(
   return patches;
 }
 
-function parsePatch(raw: string, truncated: boolean, previous?: DiffFile): DiffPatch | null {
+function parsePatch(
+  raw: string,
+  truncated: boolean,
+  previous?: DiffFile,
+  confirmedEmptyId?: string,
+): DiffPatch | null {
   const lines = raw.split("\n");
   // A buffer limit can cut any line, including a rename or copy destination.
   if (truncated) {
@@ -140,7 +157,7 @@ function parsePatch(raw: string, truncated: boolean, previous?: DiffFile): DiffP
         if (status === "added" || status === "deleted") {
           const ids = line.slice(6).split("..");
           const blob = ids[status === "added" ? 1 : 0];
-          hasMetadataChange = !!blob && emptyBlobIds.some((id) => id.startsWith(blob));
+          hasMetadataChange = !!blob && (emptyBlobIds.includes(blob) || blob === confirmedEmptyId);
         } else {
           hasMetadataChange = !!destinationMode;
         }

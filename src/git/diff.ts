@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
-import { parseDiff, type DiffResult } from "./patch.js";
+import { emptyBlobIds, parseDiff, type DiffResult } from "./patch.js";
 
 export {
   parseDiff,
@@ -73,7 +73,12 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
       const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
       return collectGitDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, { env });
     });
-    return { baseCommit, headCommit, diff: parseDiff(raw.stdout, raw.diagnostics), scope: "merge" };
+    return {
+      baseCommit,
+      headCommit,
+      diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+      scope: "merge",
+    };
   }
   const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
@@ -83,7 +88,7 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
   return {
     baseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics),
+    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
     scope: "first-parent",
   };
 }
@@ -156,7 +161,7 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
     baseCommit,
     mergeBaseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics),
+    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
   };
 }
 
@@ -231,7 +236,7 @@ export async function getStagedDiff(
   options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
   const raw = await collectGitDiff(STAGED_DIFF, cwd, options);
-  return parseDiff(raw.stdout, raw.diagnostics);
+  return parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
 }
 
 export class StagedDiffChangedError extends Error {}
@@ -320,7 +325,7 @@ async function collectGitDiff(
     legacyFormat,
     records,
   }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; legacyFormat?: boolean; records?: Hash } = {},
-): Promise<{ stdout: string; diagnostics: string[] }> {
+): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
     "-c",
     "diff.noprefix=false",
@@ -362,8 +367,11 @@ async function collectGitDiff(
   } catch (err) {
     const maxBufferError = MaxBufferErrorSchema.safeParse(err);
     if (maxBufferError.success) {
+      const stdout = maxBufferError.data.stdout;
       return {
-        stdout: maxBufferError.data.stdout,
+        stdout,
+        confirmedEmptyId:
+          timeoutMs === undefined ? await confirmEmptyBlob(stdout, cwd, env) : undefined,
         diagnostics: [
           `Git diff output exceeded ${formatBytes(MAX_DIFF_OUTPUT_BYTES)}; review context includes the truncated output captured before the limit.`,
         ],
@@ -373,6 +381,24 @@ async function collectGitDiff(
   } finally {
     if (backstop !== undefined) clearTimeout(backstop);
   }
+}
+
+// Only the trailing incomplete section can need object verification. Keep
+// Git's normal patch format and byte budget, including for legacy staged hashes.
+async function confirmEmptyBlob(raw: string, cwd?: string, env?: NodeJS.ProcessEnv) {
+  const index = raw.lastIndexOf("\nindex ");
+  if (index < 0 || index < raw.lastIndexOf("\ndiff --")) return;
+  const ids = raw.slice(index + 1).match(/^index ([a-f0-9]{4,64})\.\.([a-f0-9]{4,64})\r?\n/);
+  if (!ids) return;
+  const prefix = /^0+$/.test(ids[1]!) ? ids[2]! : /^0+$/.test(ids[2]!) ? ids[1]! : undefined;
+  if (!prefix || !emptyBlobIds.some((id) => id.startsWith(prefix))) return;
+  const { stdout, failed } = await execa("git", ["rev-parse", "--disambiguate=" + prefix], {
+    cwd: cwd ?? process.cwd(),
+    env: env ?? {},
+    reject: false,
+  });
+  // Multiple matches are newline-separated. Only a unique empty blob is proof.
+  return !failed && emptyBlobIds.includes(stdout) ? prefix : undefined;
 }
 
 /**
