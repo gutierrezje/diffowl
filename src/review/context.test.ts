@@ -2039,6 +2039,20 @@ describe("buildReviewContext", () => {
     }
   });
 
+  it("matches dollar-prefixed names and keeps same-stem candidates local to their directory", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("sub");
+    await writeFile("checkout.php", "echo $orderTotal, $customerName;\n");
+    await writeFile("widget.dat", "unrelated file mentions shop.php\n");
+    await commitAll(root, "base");
+    await writeFile("shop.php", "save($orderTotal, $customerName);\n");
+    await writeFile("sub/widget.c", "int id;\n");
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["checkout.php"]);
+  });
+
   it("matches short declaration names as whole identifiers", async () => {
     const root = await createGitRepository();
     process.chdir(root);

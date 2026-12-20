@@ -10,10 +10,12 @@ const MAX_CANDIDATE_BYTES = 128 * 1024;
 const MAX_EXCERPTS = 4;
 const MAX_EXCERPT_CHARS = 1_600;
 const MAX_IDENTIFIERS = 64;
+const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
 const BUILD_FILES = new Set(["BUILD", "BUILD.bazel", "CMakeLists.txt", "Makefile", "meson.build"]);
 
 interface Directory {
   filenames: Set<string>;
+  stems: Set<string>;
   declarations: Set<string>;
   extensions: Set<string>;
   identifiers: Set<string>;
@@ -41,6 +43,7 @@ export async function findRelatedExcerpts(
       if (!scope) {
         scope = {
           filenames: new Set(),
+          stems: new Set(),
           declarations: new Set(),
           extensions: new Set(),
           identifiers: new Set(),
@@ -51,6 +54,7 @@ export async function findRelatedExcerpts(
       scope.buildInputs.add(base).add(name);
       if (parent === dir) {
         scope.filenames.add(base);
+        scope.stems.add(name);
         for (const symbol of astSymbols) scope.declarations.add(symbol.name);
         scope.extensions.add(ext);
         collectIdentifiers(scope.identifiers, changes.get(file.path)?.edits ?? []);
@@ -68,7 +72,7 @@ export async function findRelatedExcerpts(
       if (!scope) continue;
       const { name, base, ext } = posix.parse(path);
       const build = BUILD_FILES.has(base);
-      const sameStem = scope.buildInputs.has(name);
+      const sameStem = scope.stems.has(name);
       const sibling =
         scope.filenames.size &&
         (sameStem || scope.extensions.has(ext) || codeLanguageForPath(path));
@@ -97,8 +101,9 @@ function collectIdentifiers(identifiers: Set<string>, edits: string[]) {
   // Prefer compound names so common keywords and short variables don't match.
   for (const line of edits) {
     if (identifiers.size >= MAX_IDENTIFIERS) return;
-    for (const word of line.match(/\b[A-Za-z]\w{7,79}\b/g) ?? []) {
-      if (/_[A-Za-z]{2}|[a-z][A-Z]/.test(word)) identifiers.add(word);
+    for (const word of line.match(IDENTIFIERS) ?? []) {
+      if (word.length < 8 || word.length > 80 || !/^\$?\p{L}/u.test(word)) continue;
+      if (/_\p{L}{2}|\p{Ll}\p{Lu}/u.test(word)) identifiers.add(word);
       if (identifiers.size >= MAX_IDENTIFIERS) return;
     }
   }
@@ -136,7 +141,7 @@ function findMatches(path: string, content: string, scope: Directory) {
       }
     }
     if (!build) {
-      for (const word of line.match(/[\p{ID_Continue}$]+/gu) ?? []) {
+      for (const word of line.match(IDENTIFIERS) ?? []) {
         if (scope.declarations.has(word)) {
           names.add(word);
           hit = true;
