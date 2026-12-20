@@ -505,17 +505,17 @@ export async function runReview(
             });
             break;
           case "text-part": {
-            // Even the first streamed part can clear a draft recovered from history.
-            const previous = attempt.textParts.get(normalized.messageId)?.get(normalized.partId);
+            const parts = attempt.textParts.get(normalized.messageId);
+            const previous = parts?.get(normalized.partId);
+            if (parts && previous && !normalized.text.startsWith(previous)) {
+              attempt.settlement.withdraw(normalized.messageId, {
+                text: [...parts.values()].join(""),
+                part: { id: normalized.partId, text: previous },
+              });
+            }
             const text = updateTextPart(attempt.textParts, normalized);
             const source = attempt.assistants.get(normalized.messageId);
-            if (source) {
-              const withdrawn =
-                previous && !normalized.text.startsWith(previous)
-                  ? { id: normalized.partId, text: previous }
-                  : undefined;
-              attempt.settlement.acceptText(text, source, withdrawn);
-            }
+            if (source) attempt.settlement.acceptText(text, source);
             break;
           }
           case "assistant-message": {

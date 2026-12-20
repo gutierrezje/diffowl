@@ -1,7 +1,7 @@
 import { looksLikeCompleteStructuredReview } from "../review/document.js";
 import { ReviewTimeoutError } from "../review/errors.js";
 
-type WithdrawnPart = { id: string; text: string };
+type WithdrawnDraft = { text: string; part?: { id: string; text: string } };
 
 export interface ReviewSettlementCoordinator {
   acceptAssistantMessage(
@@ -10,7 +10,8 @@ export interface ReviewSettlementCoordinator {
       error: Error | undefined;
     },
   ): boolean;
-  acceptText(text: string, source?: ReviewTextSource, previousPart?: WithdrawnPart): boolean;
+  acceptText(text: string, source?: ReviewTextSource): boolean;
+  withdraw(messageId: string, draft: WithdrawnDraft): void;
   finish(): void;
   setSessionIdle(idle: boolean): void;
   isSettled(): boolean;
@@ -65,7 +66,8 @@ export function createReviewSettlementCoordinator(options: {
   let fullResponse = "";
   let streamedText: string | undefined;
   let streamRevision: symbol | undefined;
-  let withdrawn: Array<{ text: string; part: WithdrawnPart | undefined }> | undefined = [];
+  // Part events can precede the metadata that establishes prompt ownership.
+  const withdrawals = new Map<string | undefined, WithdrawnDraft[] | null>();
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -127,11 +129,24 @@ export function createReviewSettlementCoordinator(options: {
     return true;
   };
 
-  const acceptText = (
-    text: string | undefined,
-    source?: ReviewTextSource | HistoryText,
-    previousPart?: WithdrawnPart,
-  ) => {
+  const withdraw = (messageId: string | undefined, draft: WithdrawnDraft) => {
+    const drafts = withdrawals.get(messageId);
+    if (
+      drafts === null ||
+      drafts?.some(
+        (prior) =>
+          prior.text === draft.text &&
+          (!draft.part ||
+            (prior.part?.id === draft.part.id && prior.part.text === draft.part.text)),
+      )
+    )
+      return;
+    if (!drafts) withdrawals.set(messageId, [draft]);
+    else if (drafts.length < MAX_WITHDRAWN_DRAFTS) drafts.push(draft);
+    else withdrawals.set(messageId, null);
+  };
+
+  const acceptText = (text: string | undefined, source?: ReviewTextSource | HistoryText) => {
     const incomingId = source?.messageId;
     if (settled) return false;
     if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
@@ -153,7 +168,6 @@ export function createReviewSettlementCoordinator(options: {
       fullResponse = "";
       streamedText = undefined;
       streamRevision = undefined;
-      withdrawn = [];
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -173,11 +187,7 @@ export function createReviewSettlementCoordinator(options: {
       const previous = fullResponse;
       if (text !== previous && (previous || streamedText !== undefined)) {
         streamRevision = Symbol();
-        if (withdrawn && (previousPart || !text.startsWith(previous))) {
-          if (withdrawn.length < MAX_WITHDRAWN_DRAFTS)
-            withdrawn.push({ text: previous, part: previousPart });
-          else withdrawn = undefined;
-        }
+        if (!text.startsWith(previous)) withdraw(currentMessageId, { text: previous });
       }
       streamedText = text;
     }
@@ -252,15 +262,22 @@ export function createReviewSettlementCoordinator(options: {
     if (order === "stale" || (order === "unknown" && read.messageAtRequest !== currentMessageId)) {
       return { kind: "empty" };
     }
-    if (result.kind !== "text" || order !== "current") return result;
+    if (result.kind !== "text") return result;
     // A first part can race a complete history entry. Replacements invalidate
     // earlier reads even if the stream returns to the same prefix.
-    if (streamRevision && read.revisionAtRequest !== streamRevision) return { kind: "empty" };
-    const current = streamedText;
-    if (result.completed || current === undefined) return result;
+    if (order === "current" && streamRevision && read.revisionAtRequest !== streamRevision)
+      return { kind: "empty" };
+    if (result.completed) return result;
     // A missing part can precede the text we received. Without part IDs,
     // only an extension of the combined stream is unambiguous.
     const known = result.messageId ? options.getTextParts?.(result.messageId) : undefined;
+    // A poll can be the first event to identify the owner of buffered parts.
+    const current = known
+      ? [...known.values()].join("")
+      : order === "current"
+        ? streamedText
+        : undefined;
+    if (current === undefined) return result;
     const candidate = result.text;
     const compatible =
       known && result.parts ? preservesParts(known, result.parts) : candidate.startsWith(current);
@@ -268,7 +285,9 @@ export function createReviewSettlementCoordinator(options: {
     if (candidate === current) return result;
     // A recovered marker can shift every offset in the combined text.
     // Compare a withdrawn part by ID when both snapshots identify it.
-    const safe = withdrawn?.every(({ text, part }) => {
+    const withdrawn = withdrawals.get(result.messageId);
+    if (!withdrawn) return withdrawn === null ? { kind: "empty" } : result;
+    const safe = withdrawn.every(({ text, part }) => {
       const before = part && known?.get(part.id);
       const after = part && result.parts?.get(part.id);
       return part && before !== undefined && after !== undefined
@@ -381,6 +400,7 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text, source);
     },
     acceptText,
+    withdraw,
     setSessionIdle: (idle) => {
       if (settled) return;
       sessionIdle = idle;
@@ -438,6 +458,8 @@ function preservesParts(known: ReadonlyMap<string, string>, history: ReadonlyMap
 
 function avoidsDraft(draft: string, current: string, candidate: string) {
   return (
-    draft.length <= current.length || (!draft.startsWith(candidate) && !candidate.startsWith(draft))
+    candidate === current ||
+    draft.length <= current.length ||
+    (!draft.startsWith(candidate) && !candidate.startsWith(draft))
   );
 }

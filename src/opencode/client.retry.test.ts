@@ -169,16 +169,58 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
-  it.each([false, true])(
-    "recovers a missing marker without restoring a withdrawn body (withdrawn=$0)",
-    async (withdrawn) => {
+  it.each(["intact", "withdrawn", "before metadata", "poll before metadata"])(
+    "recovers a missing marker without restoring a withdrawn body (%s)",
+    async (scenario) => {
       const marker = "FINAL_REVIEW_JSON\n";
       const body = valid("CURRENT").slice(marker.length);
+      let waiting = scenario === "poll before metadata";
       const result = await review(
         [
           (send, id) => {
-            stream(send, reply(id, "A", body, { finish: "" }));
-            if (withdrawn) stream(send, reply(id, "A", body.slice(0, 5), { finish: "" }));
+            const message = reply(id, "A", body, { finish: "" });
+            if (scenario.endsWith("before metadata")) {
+              send({ type: "message.part.updated", properties: { part: message.parts[0] } });
+            } else stream(send, message);
+            if (scenario !== "intact") {
+              const shortened = reply(id, "A", body.slice(0, 5), { finish: "" });
+              send({ type: "message.part.updated", properties: { part: shortened.parts[0] } });
+            }
+            if (waiting) return;
+            send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
+            send(idle);
+          },
+          finish,
+        ],
+        {
+          onMessages: (res, id, send) => {
+            const saved = reply(id, "A", body, { finish: "" });
+            saved.parts.unshift({ ...saved.parts[0]!, id: "marker", text: marker });
+            json(res, [saved]);
+            if (waiting) {
+              waiting = false;
+              setTimeout(() => {
+                send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
+                send(idle);
+              }, 25);
+            }
+          },
+        },
+      );
+      expect(result.review.report.summary).toBe(scenario === "intact" ? "CURRENT" : "REPAIRED");
+    },
+  );
+
+  it.each([1, 20])(
+    "can recover another part after the same draft is cleared %i times",
+    async (count) => {
+      const result = await review(
+        [
+          (send, id) => {
+            for (let i = 0; i < count; i++) {
+              stream(send, reply(id, "A", "draft", { finish: "" }));
+              stream(send, reply(id, "A", "", { finish: "" }));
+            }
             send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
             send(idle);
           },
@@ -186,13 +228,13 @@ describe("OpenCode v1 retry transport", () => {
         ],
         {
           onMessages: (res, id) => {
-            const saved = reply(id, "A", body, { finish: "" });
-            saved.parts.unshift({ ...saved.parts[0]!, id: "marker", text: marker });
+            const saved = reply(id, "A", "", { finish: "" });
+            saved.parts.push({ ...saved.parts[0]!, id: "answer", text: valid("CURRENT") });
             json(res, [saved]);
           },
         },
       );
-      expect(result.review.report.summary).toBe(withdrawn ? "REPAIRED" : "CURRENT");
+      expect(result.review.report.summary).toBe("CURRENT");
     },
   );
 
