@@ -1,26 +1,11 @@
-import { createServer, type ServerResponse } from "node:http";
-import { once } from "node:events";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
-import { createSingleReviewAssignment } from "../review/provenance.js";
 import { createVerifiedTransport } from "./connection.js";
 import { runReview } from "./client.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
-import type { OpenCodePayloadInput } from "./wire.js";
-
-type SendEvent = (payload: OpenCodePayloadInput) => void;
-
-const assignment = createSingleReviewAssignment(
-  {
-    backend: "opencode",
-    requestedModel: "provider/model-1",
-    source: { backend: "command", model: "command" },
-  },
-  { kind: "backend-default" },
-);
+import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -38,12 +23,12 @@ describe("OpenCode review deadline", () => {
         json(response, true);
         setImmediate(() => deadline.abort());
       },
-      onMessages: (response) => {
+      onMessages: (response, promptId) => {
         messageReads += 1;
         if (cancel) user.abort();
         json(response, [
           {
-            info: { role: "assistant", id: "message" },
+            info: { role: "assistant", id: "message", parentID: promptId, finish: "stop" },
             parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
           },
         ]);
@@ -86,22 +71,22 @@ describe("OpenCode review deadline", () => {
       let aborts = 0;
       let messageReads = 0;
       const fixture = await startServer({
-        onPrompt: (response, sendEvent) => {
+        onPrompt: (response, sendEvent, promptId) => {
           prompts += 1;
           if (retry && prompts === 1) {
             response.writeHead(204).end();
-            setImmediate(() => sendInvalidReview(sendEvent));
+            setImmediate(() => sendInvalidReview(sendEvent, promptId));
             return;
           }
           // Leave the request pending until the caller interrupts it.
           setImmediate(() => (cancel ? user : deadline).abort());
         },
         onAbort: () => (aborts += 1),
-        onMessages: (response) => {
+        onMessages: (response, promptId) => {
           messageReads += 1;
           json(response, [
             {
-              info: { role: "assistant", id: "final-message" },
+              info: { role: "assistant", id: "final-message", parentID: promptId, finish: "stop" },
               parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
             },
           ]);
@@ -148,11 +133,11 @@ describe("OpenCode prompt rejection", () => {
       let aborts = 0;
       let messageReads = 0;
       const fixture = await startServer({
-        onPrompt: (response, sendEvent) => {
+        onPrompt: (response, sendEvent, promptId) => {
           prompts += 1;
           if (retry && prompts === 1) {
             response.writeHead(204).end();
-            setImmediate(() => sendInvalidReview(sendEvent));
+            setImmediate(() => sendInvalidReview(sendEvent, promptId));
             return;
           }
           response.writeHead(status, {
@@ -202,10 +187,18 @@ describe("OpenCode prompt rejection", () => {
   );
 });
 
-function sendInvalidReview(sendEvent: SendEvent): void {
+function sendInvalidReview(sendEvent: SendEvent, promptId: string): void {
   sendEvent({
     type: "message.updated",
-    properties: { info: { role: "assistant", sessionID: "session", id: "first-message" } },
+    properties: {
+      info: {
+        role: "assistant",
+        sessionID: "session",
+        id: "first-message",
+        parentID: promptId,
+        finish: "stop",
+      },
+    },
   });
   sendEvent({
     type: "message.part.updated",
@@ -219,65 +212,4 @@ function sendInvalidReview(sendEvent: SendEvent): void {
       },
     },
   });
-}
-
-async function startServer(options: {
-  onPrompt: (response: ServerResponse, sendEvent: SendEvent) => void;
-  onAbort?: () => void;
-  onMessages: (response: ServerResponse) => void;
-}) {
-  let eventStream: ServerResponse | undefined;
-  let resolveEventClosed!: () => void;
-  const eventClosed = new Promise<void>((resolve) => (resolveEventClosed = resolve));
-  const sendEvent: SendEvent = (payload) =>
-    eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
-  const server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === "/global/health") {
-      json(response, { healthy: true, version: "1.19.6" });
-    } else if (path === "/global/event") {
-      eventStream = response;
-      response.on("close", resolveEventClosed);
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.write(": connected\n\n");
-    } else if (path === "/session") {
-      json(response, { id: "session" });
-    } else if (path === "/experimental/tool/ids") {
-      json(response, []);
-    } else if (path === "/session/session/prompt_async") {
-      options.onPrompt(response, sendEvent);
-    } else if (path === "/session/session/abort") {
-      options.onAbort?.();
-      json(response, true);
-    } else if (path === "/session/session/message") {
-      options.onMessages(response);
-    } else {
-      response.writeHead(404).end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = z.object({ port: z.number().int().positive() }).parse(server.address());
-  return {
-    port: address.port,
-    eventClosed,
-    close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-}
-
-type TestResponse =
-  | boolean
-  | { healthy: boolean; version: string }
-  | { id: string }
-  | Array<{
-      info: { role: "assistant"; id: string };
-      parts: Array<{ type: "text"; text: string }>;
-    }>;
-
-function json(response: ServerResponse, body: TestResponse): void {
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify(body));
 }
