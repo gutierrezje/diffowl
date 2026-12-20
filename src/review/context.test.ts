@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
@@ -1620,7 +1620,7 @@ describe("buildReviewContext", () => {
     expect(context.references).toHaveLength(0);
     expect(rendered).toContain("Review depth: shallow");
     expect(rendered).toContain("Changed AST symbols");
-    expect(rendered).not.toContain("Related Test Files");
+    expect(rendered).not.toContain("Related Files");
     expect(rendered).not.toContain("Import references");
   });
 
@@ -1969,6 +1969,138 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("UNSTAGED");
     expect(context.degradations).toEqual([]);
     expect(existsSync(join(root, ".diffowl/impact"))).toBe(false);
+  });
+
+  it("shows staged implementation and build evidence without reading excluded or untracked files", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("lib");
+    await writeFile("lib/Kernel.h", "int run();\n");
+    await writeFile("lib/Kernel.cpp", '#include "Kernel.h"\nint run() { return 7; }\n');
+    await writeFile("lib/secret.cpp", '#include "Kernel.h"\nEXCLUDED\n');
+    await writeFile("lib/Kernel.test.h", "EXCLUDED_TEST");
+    await writeFile("lib/other.cpp", '#include "MyKernel.h"\n');
+    await writeFile("lib/binary.cpp", 'BINARY\0"Kernel.h"');
+    await symlink("Kernel.h", "lib/link.cpp");
+    await writeFile("CMakeLists.txt", "add_library(app lib/Kernel.h lib/Kernel.cpp)\n");
+    await commitAll(root, "base");
+    await writeFile("lib/Kernel.h", "long run();\n");
+    await execa("git", ["add", "lib/Kernel.h"]);
+    await writeFile("lib/Kernel.cpp", "UNSTAGED");
+    await writeFile("lib/extra.cpp", '#include "Kernel.h"\nUNTRACKED');
+
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const policy = { ...config, exclude: ["**/secret.cpp", "**/*.test.*"] };
+    const context = await buildReviewContextFromDiff(snapshot, policy);
+    const rendered = renderReviewContext(context);
+    expect(context.relatedFiles.map((file) => file.path).sort()).toEqual([
+      "CMakeLists.txt",
+      "lib/Kernel.cpp",
+    ]);
+    expect(rendered).toContain("2: int run() { return 7; }");
+    expect(rendered).toContain("1: add_library(app lib/Kernel.h lib/Kernel.cpp)");
+    expect(rendered).not.toMatch(/UNSTAGED|EXCLUDED|UNTRACKED|BINARY/);
+    expect(context.references).toEqual([]);
+    expect(context.degradations).toEqual([]);
+    expect((await buildReviewContextFromDiff(snapshot, policy, "shallow")).relatedFiles).toEqual(
+      [],
+    );
+    const scoped = await buildReviewContextFromDiff(snapshot, { ...policy, include: ["lib/**"] });
+    expect(scoped.relatedFiles.map((file) => file.path)).toEqual(["lib/Kernel.cpp"]);
+  });
+
+  it("uses the name of an enclosing declaration for a body-only change", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("fees.py", "def calculate_fee(amount):\n    return amount * 2\n");
+    await writeFile("checkout.py", "from fees import calculate_fee\nfee = calculate_fee(amount)\n");
+    await writeFile("other.py", "def recalculate_fee(amount): pass\n");
+    await commitAll(root, "base");
+    await writeFile("fees.py", "def calculate_fee(amount):\n    return amount * 3\n");
+    await execa("git", ["add", "fees.py"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toMatchObject([
+      {
+        path: "checkout.py",
+        reason: "Mentions calculate_fee",
+        content: expect.stringContaining("2: fee = calculate_fee(amount)"),
+      },
+    ]);
+  });
+
+  it("finds matching names in a pinned commit even for an unknown language", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("engine.lang", "old\n");
+    await writeFile("consumer.lang", "noop\n".repeat(500) + "call scaleVector(packet_width)\n");
+    await writeFile("decoy.lang", "packet_width = 1\n");
+    await commitAll(root, "base");
+    await writeFile("engine.lang", "def scaleVector(packet_width)\n");
+    await commitAll(root, "change");
+    const snapshot = await loadReviewSnapshot(root, { kind: "commit", ref: "HEAD" });
+    await writeFile("consumer.lang", "LATER\n");
+    await commitAll(root, "later");
+    const context = await buildReviewContextFromDiff(snapshot, config);
+    expect(context.relatedFiles).toMatchObject([
+      {
+        path: "consumer.lang",
+        content: expect.stringContaining("501: call scaleVector(packet_width)"),
+      },
+    ]);
+    expect(context.relatedFiles[0]!.content.length).toBeLessThan(500);
+    expect(context.relatedFiles[0]!.reason).toContain("scaleVector");
+    expect(context.diagnostics).toEqual([]);
+    expect(context.degradations).toEqual([]);
+  });
+
+  it("prioritizes the same-stem implementation in a crowded component directory", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const use = 'import Cart from "./Cart.svelte";\n';
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => writeFile(`Another${i}.ts`, "unrelated\n")),
+    );
+    await writeFile("Cart.js", use + "x".repeat(150_000));
+    await writeFile("Cart.ts", use);
+    await commitAll(root, "base");
+    await writeFile("Cart.svelte", "<section>Cart</section>\n");
+    await execa("git", ["add", "Cart.svelte"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["Cart.ts"]);
+  });
+
+  it("bounds supplemental files and keeps the diff when Git cannot list neighbors", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    for (let i = 0; i < 6; i++) {
+      await writeFile(`caller${i}.zig`, 'const api = @import("engine.zig");\n' + "x".repeat(2000));
+    }
+    await commitAll(root, "base");
+    await writeFile("engine.zig", "pub const answer = 42;\n");
+    await execa("git", ["add", "engine.zig"]);
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const context = await buildReviewContextFromDiff(snapshot, config);
+    expect(context.relatedFiles).toHaveLength(4);
+    for (const file of context.relatedFiles) {
+      expect(file.content).toContain('1: const api = @import("engine.zig");');
+      expect(file.content.length).toBeLessThanOrEqual(1600);
+    }
+    expect(context.degradations).toEqual([{ code: "related-file-truncated", count: 4 }]);
+
+    const unavailable = {
+      ...snapshot.source,
+      readCandidates(): never {
+        throw new Error("unavailable");
+      },
+    };
+    const fallback = await buildReviewContextFromDiff({ ...snapshot, source: unavailable }, config);
+    expect(fallback.relatedFiles).toEqual([]);
+    expect(fallback.diagnostics).toContainEqual(
+      expect.stringContaining("supplemental related files"),
+    );
+    expect(renderReviewContext(fallback)).toContain("+pub const answer = 42;");
+    expect(fallback.degradations).toEqual([]);
   });
 
   it("reviews unparsed code without blocking coverage or inventing JavaScript metadata", async () => {

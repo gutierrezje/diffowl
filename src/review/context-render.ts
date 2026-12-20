@@ -179,7 +179,7 @@ export function renderReviewContextDocument(
   }
 
   if (!shallow && context.relatedFiles.length > 0) {
-    lines.push("### Related Test Files");
+    lines.push("### Related Files");
     for (const related of context.relatedFiles) {
       lines.push(`#### ${related.path}`);
       lines.push(`Reason: ${related.reason}`);

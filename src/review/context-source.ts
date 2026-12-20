@@ -23,6 +23,12 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
+  /** Regular files in a pinned Git snapshot, without opening the working tree. */
+  readCandidates?(
+    select: (paths: Iterable<string>) => string[],
+    maxBytes: number,
+    signal: AbortSignal,
+  ): AsyncIterable<ContextSourceModuleRead>;
   readModules(
     entries: ReadonlyMap<string, string>,
     maxBytes: number,
@@ -115,28 +121,34 @@ export function createGitContextSource(
     }
   };
 
-  if (target.kind === "staged") {
-    return {
-      kind: "git-index",
-      read,
-      readModules(entries, maxBytes, signal) {
-        return readGitModules(root, entries, maxBytes, signal);
-      },
-      async listModules(signal) {
-        return listIndexModules(root, signal);
-      },
-    };
-  }
-
   return {
-    kind: "git-commit",
-    sha: target.sha,
+    ...(target.kind === "staged"
+      ? { kind: "git-index" as const }
+      : { kind: "git-commit" as const, sha: target.sha }),
     read,
+    async *readCandidates(select, maxBytes, signal) {
+      const files = await listGitBlobs(root, target, (_, mode) => mode !== "120000", signal);
+      const paths = select(files.keys());
+      if (!paths.length) return;
+      // --batch streams the full blob even when the consumer skips it. Check
+      // sizes first so a generated sibling cannot exhaust the search budget.
+      const { stdout } = await execa("git", ["cat-file", "--batch-check=%(objectsize)"], {
+        cwd: root,
+        input: paths.map((path) => files.get(path)).join("\n") + "\n",
+        cancelSignal: signal,
+      });
+      const sizes = stdout.split("\n").map(Number);
+      const entries = new Map<string, string>();
+      for (const [index, path] of paths.entries()) {
+        if (sizes[index]! <= maxBytes) entries.set(path, files.get(path)!);
+      }
+      yield* readGitModules(root, entries, maxBytes, signal);
+    },
     readModules(entries, maxBytes, signal) {
       return readGitModules(root, entries, maxBytes, signal);
     },
-    async listModules(signal) {
-      return listCommitModules(root, target.sha, signal);
+    listModules(signal) {
+      return listGitBlobs(root, target, isTsModulePath, signal);
     },
   };
 }
@@ -177,44 +189,28 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
   return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
 }
 
-async function listIndexModules(
+async function listGitBlobs(
   root: string,
+  target: { kind: "staged" } | { kind: "commit"; sha: string },
+  include: (path: string, mode: string) => boolean,
   signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, string>> {
-  const { stdout } = await execa(
-    "git",
-    ["ls-files", "-s", "-z", "--cached", "--"],
-    gitListOptions(root, signal),
-  );
-  return parseModuleList(stdout, /^(?:100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s, signal);
-}
-
-async function listCommitModules(
-  root: string,
-  sha: string,
-  signal?: AbortSignal,
-): Promise<ReadonlyMap<string, string>> {
-  const { stdout } = await execa(
-    "git",
-    ["ls-tree", "-r", "-z", "--full-tree", sha, "--"],
-    gitListOptions(root, signal),
-  );
-  return parseModuleList(stdout, /^\d+ blob ([0-9a-f]{40})\t(.*)$/s, signal);
-}
-
-function parseModuleList(
-  stdout: string,
-  pattern: RegExp,
-  signal?: AbortSignal,
-): ReadonlyMap<string, string> {
+  const args =
+    target.kind === "staged"
+      ? ["ls-files", "-s", "-z", "--cached", "--"]
+      : ["ls-tree", "-r", "-z", "--full-tree", target.sha, "--"];
+  const pattern =
+    target.kind === "staged"
+      ? /^(100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s
+      : /^(100644|100755|120000) blob ([0-9a-f]{40})\t(.*)$/s;
+  const { stdout } = await execa("git", args, gitListOptions(root, signal));
   const modules = new Map<string, string>();
   for (const entry of stdout.split("\0")) {
     signal?.throwIfAborted();
     const match = entry.match(pattern);
     if (!match) continue;
-    const path = toPosixGitPath(match[2]!);
-    if (!isTsModulePath(path)) continue;
-    modules.set(path, match[1]!);
+    const path = match[3]!;
+    if (include(path, match[1]!)) modules.set(path, match[2]!);
   }
   return modules;
 }

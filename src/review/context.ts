@@ -1,6 +1,11 @@
 import { basename } from "node:path";
 import picomatch from "picomatch";
-import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
+import {
+  relatedTestExcludes,
+  getProjectRoot,
+  type DiffOwlConfig,
+  type ReviewContextDepth,
+} from "../config.js";
 import {
   getBranchDiff,
   getCommitComparison,
@@ -28,6 +33,8 @@ import type {
   ReviewContextDegradation,
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
+import { nearbyLines } from "./nearby.js";
+import { findRelatedExcerpts } from "./related-context.js";
 import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
@@ -170,7 +177,9 @@ export async function buildReviewContextFromDiff(
     changedFileResults.flatMap((result) => result.diagnostics),
   );
   const relatedFiles =
-    depth === "shallow" ? [] : await buildRelatedFileContexts(source, reviewableFiles);
+    depth === "shallow"
+      ? []
+      : await buildRelatedFileContexts(source, changedFiles, changedLines, config, diagnostics);
   const truncatedRelatedFiles = relatedFiles.filter((file) => file.truncated).length;
   if (truncatedRelatedFiles > 0) {
     degradations.push({ code: "related-file-truncated", count: truncatedRelatedFiles });
@@ -258,16 +267,23 @@ async function buildChangedFileContext(
 
 async function buildRelatedFileContexts(
   source: ReviewContextSource,
-  files: DiffFile[],
+  files: ChangedFileContext[],
+  changes: Map<string, ChangedLines>,
+  config: DiffOwlConfig,
+  diagnostics: string[],
 ): Promise<RelatedFileContext[]> {
-  const seen = new Set(files.map((file) => toPosixGitPath(file.path)));
+  const seen = new Set(files.map(({ file }) => toPosixGitPath(file.path)));
   const related: RelatedFileContext[] = [];
+  const testScope = {
+    include: config.include,
+    exclude: relatedTestExcludes(config.exclude),
+  };
 
-  for (const file of files) {
+  for (const { file } of files) {
     if (file.status === "deleted") continue;
 
     for (const candidate of testCandidates(toPosixGitPath(file.path))) {
-      if (seen.has(candidate)) continue;
+      if (seen.has(candidate) || !shouldReviewFile(candidate, testScope)) continue;
       seen.add(candidate);
 
       const result = await readTextFile(source, candidate);
@@ -283,10 +299,26 @@ async function buildRelatedFileContexts(
     }
   }
 
+  try {
+    const excerpts = await findRelatedExcerpts(
+      source,
+      files,
+      changes,
+      (path) => !seen.has(path) && shouldReviewFile(path, config),
+    );
+    related.push(...excerpts);
+  } catch {
+    diagnostics.push(
+      "Could not collect supplemental related files. Review continued with the available context.",
+    );
+  }
   return related;
 }
 
-function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
+function shouldReviewFile(
+  path: string,
+  config: Pick<DiffOwlConfig, "include" | "exclude">,
+): boolean {
   if (LOCKFILE_EXCLUDES.has(basename(path))) return false;
 
   const include = config.include.length > 0 ? config.include : ["**/*"];
@@ -320,20 +352,11 @@ function changedFileContent(
     return { status: "loaded", render: "diff-only", ...copy };
   }
 
-  // Git lists post-image lines in order. Emit overlapping windows only once.
-  const lines = content.split(/\r?\n/);
-  if (lines.at(-1) === "") lines.pop();
-  const nearby: string[] = [];
-  let next = 1;
-  for (const line of anchors) {
-    next = Math.max(next, line - NEARBY_LINE_RADIUS);
-    const end = Math.min(lines.length, line + NEARBY_LINE_RADIUS);
-    while (next <= end) {
-      nearby.push(`${next}: ${lines[next - 1]}`);
-      next++;
-    }
-  }
-  return { status: "loaded", render: "nearby", ...truncateText(nearby.join("\n"), MAX_FILE_CHARS) };
+  return {
+    status: "loaded",
+    render: "nearby",
+    ...nearbyLines(content, anchors, MAX_FILE_CHARS, NEARBY_LINE_RADIUS),
+  };
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
@@ -352,6 +375,7 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
 
 interface ChangedLines {
   added: number[];
+  edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
 }
@@ -404,7 +428,8 @@ function getChangedLinesByFile(rawDiff: string): Map<string, ChangedLines> {
     const prefix = line.slice(0, width);
     if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) continue;
     if (prefix.includes("+") || prefix.includes("-")) {
-      const lines = changed.get(currentPath) ?? { added: [], anchors: [] };
+      const lines = changed.get(currentPath) ?? { added: [], anchors: [], edits: [] };
+      lines.edits.push(line.slice(width));
       // A run of removed lines points at a single position in the post-image.
       if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
       if (prefix.includes("+")) lines.added.push(newLine);

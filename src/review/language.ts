@@ -24,11 +24,11 @@ const codeLanguages = new Map([
   [".cpp", "cpp"],
   [".hpp", "cpp"],
   [".cs", "csharp"],
+  [".vue", "vue"],
+  [".svelte", "svelte"],
 ]);
 
 const otherLanguages = new Map([
-  [".vue", "vue"],
-  [".svelte", "svelte"],
   [".md", "md"],
   [".json", "json"],
   [".yml", "yaml"],

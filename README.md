@@ -21,7 +21,7 @@ DiffOwl starts every review from a clean prompt and context that it builds itsel
 
 ### Context for each language
 
-DiffOwl reviews any text diff. It includes changed declarations and imports for Python, Go, Rust, Java, JavaScript, and TypeScript. When it can’t identify a declaration in a large file, it shows nearby lines. At the default depth, it also looks for [related tests and TypeScript import references](docs/reference.md#review-context).
+DiffOwl reviews any text diff. At the default depth, it looks for [nearby code, related tests, and build settings](docs/reference.md#review-context) even when it has no parser for the language. It also extracts changed declarations and imports for Python, Go, Rust, Java, JavaScript, and TypeScript.
 
 ### Findings that remember what you decided
 

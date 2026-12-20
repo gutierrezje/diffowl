@@ -56,13 +56,17 @@ Branch review matches the committed diff of a pull request. Commit review and br
 
 DiffOwl reads each changed file from the selected Git snapshot. You can review a mix of languages without installing project toolchains. For Python, Go, Rust, Java, JavaScript, and TypeScript, DiffOwl extracts imports and declarations that contain changed lines.
 
-At the default depth, DiffOwl keeps the complete collected diff. For small edits in large files without a matching declaration, it includes up to ten lines on either side of each change. This works with any text format. Overlapping excerpts appear once.
+At the default depth, DiffOwl keeps the complete collected diff. For small edits in large files without a matching declaration, it includes up to ten lines on either side of each change. This works with any text format. Overlapping excerpts appear once. When space runs short, lines closest to the changes take priority.
 
-DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files.
+For source files outside the TypeScript import index, DiffOwl also checks nearby code and build definitions in the Git snapshot. For example, a change to `Kernel.h` can bring in the lines that include it in `Kernel.cpp` and the target that builds it in `CMakeLists.txt`. A sibling file can also match on a changed declaration’s name or two distinct compound identifiers from edited lines. These text matches help the reviewer decide where to look. They don’t prove that one file calls another.
+
+DiffOwl checks up to 48 candidates, starting with build files and files that share the changed file’s base name. It skips files over 128 KiB. It includes up to four numbered excerpts of 1,600 characters each. These files follow your `include` and `exclude` rules. In large directories, some matches can fall outside the search limit.
+
+DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. The [default exclusion list](#project-configuration) still allows those siblings as context. If you customize the list, all your exclusions apply to related tests.
 
 For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
-`--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related tests, and import references.
+`--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related files, and import references.
 
 ## Findings
 

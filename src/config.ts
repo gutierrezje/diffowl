@@ -30,6 +30,14 @@ export type ReviewConfidence = z.output<typeof ReviewConfidenceSchema>;
 export type ReviewContextDepth = z.output<typeof ReviewContextDepthSchema>;
 export type ReviewFocus = z.output<typeof ReviewFocusSchema>;
 
+const DEFAULT_CONTEXT_EXCLUDES = [
+  "**/*.lock",
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/.git/**",
+];
+
 const DEFAULT_CONFIG = {
   server: {
     port: 4096,
@@ -49,15 +57,7 @@ const DEFAULT_CONFIG = {
   timeout: 300, // 5 minutes
   min_confidence: ReviewConfidenceSchema.enum.medium,
   include: ["**/*"],
-  exclude: [
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/*.lock",
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/build/**",
-    "**/.git/**",
-  ],
+  exclude: ["**/*.test.*", "**/*.spec.*", ...DEFAULT_CONTEXT_EXCLUDES],
   rules: [],
   focus: [],
   skip_doc_only: false,
@@ -182,6 +182,16 @@ function findConfigPath(): string {
     dir = parent;
   }
   return join(process.cwd(), CONFIG_FILENAME);
+}
+
+// `init` writes the full default list. Keep conventional test context with
+// that policy, but honor a project's custom exclusion list in full.
+export function relatedTestExcludes(exclude: string[]) {
+  const patterns = new Set(exclude);
+  const defaults = DEFAULT_CONFIG.exclude;
+  return patterns.size === defaults.length && defaults.every((pattern) => patterns.has(pattern))
+    ? DEFAULT_CONTEXT_EXCLUDES
+    : exclude;
 }
 
 export async function loadConfig(): Promise<DiffOwlConfig> {

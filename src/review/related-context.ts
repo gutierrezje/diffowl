@@ -1,0 +1,143 @@
+import { posix } from "node:path";
+import { isTsModulePath } from "./ast/module-bindings.js";
+import type { ReviewContextSource } from "./context-source.js";
+import type { ChangedFileContext, RelatedFileContext } from "./context-types.js";
+import { codeLanguageForPath, languageForPath } from "./language.js";
+import { nearbyLines } from "./nearby.js";
+
+const MAX_CANDIDATES = 48;
+const MAX_CANDIDATE_BYTES = 128 * 1024;
+const MAX_EXCERPTS = 4;
+const MAX_EXCERPT_CHARS = 1_600;
+const MAX_IDENTIFIERS = 64;
+const IDENTIFIER = /\b[A-Za-z]\w{4,79}\b/g;
+const BUILD_FILES = new Set(["BUILD", "BUILD.bazel", "CMakeLists.txt", "Makefile", "meson.build"]);
+
+interface Directory {
+  filenames: Set<string>;
+  declarations: Set<string>;
+  extensions: Set<string>;
+  identifiers: Set<string>;
+  buildInputs: Set<string>;
+}
+
+/** Treat textual matches as leads. Only the import index resolves references. */
+export async function findRelatedExcerpts(
+  source: ReviewContextSource,
+  changed: ChangedFileContext[],
+  changes: ReadonlyMap<string, { edits: string[] }>,
+  include: (path: string) => boolean,
+): Promise<RelatedFileContext[]> {
+  if (!source.readCandidates) return [];
+  const directories = new Map<string, Directory>();
+  for (const { file, content, astSymbols } of changed) {
+    if (content.status !== "loaded" || isTsModulePath(file.path)) continue;
+    const { name, ext, base } = posix.parse(file.path);
+    if (!ext || (languageForPath(file.path) && !codeLanguageForPath(file.path))) continue;
+
+    // Source files must be siblings. Build definitions can live higher up the tree.
+    const dir = posix.dirname(file.path);
+    for (let parent = dir; ; parent = posix.dirname(parent)) {
+      let scope = directories.get(parent);
+      if (!scope) {
+        scope = {
+          filenames: new Set(),
+          declarations: new Set(),
+          extensions: new Set(),
+          identifiers: new Set(),
+          buildInputs: new Set(),
+        };
+        directories.set(parent, scope);
+      }
+      scope.buildInputs.add(base).add(name);
+      if (parent === dir) {
+        scope.filenames.add(base);
+        for (const symbol of astSymbols) scope.declarations.add(symbol.name);
+        scope.extensions.add(ext);
+        collectIdentifiers(scope.identifiers, changes.get(file.path)?.edits ?? []);
+      }
+      if (parent === posix.dirname(parent)) break;
+    }
+  }
+  if (!directories.size) return [];
+
+  const select = (paths: Iterable<string>) => {
+    const preferred: string[] = [];
+    const siblings: string[] = [];
+    for (const path of paths) {
+      const scope = directories.get(posix.dirname(path));
+      if (!scope) continue;
+      const { name, base, ext } = posix.parse(path);
+      const build = BUILD_FILES.has(base);
+      const sibling =
+        scope.filenames.size && (scope.extensions.has(ext) || codeLanguageForPath(path));
+      if (!build && !sibling) continue;
+      const group = build || scope.buildInputs.has(name) ? preferred : siblings;
+      if (group.length < MAX_CANDIDATES && include(path)) group.push(path);
+    }
+    return [...preferred, ...siblings].slice(0, MAX_CANDIDATES);
+  };
+
+  const matches = [];
+  const signal = AbortSignal.timeout(2_000);
+  for await (const result of source.readCandidates(select, MAX_CANDIDATE_BYTES, signal)) {
+    if (result.status !== "loaded" || result.content.includes("\0")) continue;
+    const scope = directories.get(posix.dirname(result.path))!;
+    const match = matchExcerpt(result.path, result.content, scope);
+    if (match) matches.push(match);
+  }
+  return matches
+    .sort((a, b) => b.names - a.names || b.terms - a.terms)
+    .slice(0, MAX_EXCERPTS)
+    .map((match) => match.excerpt);
+}
+
+function collectIdentifiers(identifiers: Set<string>, edits: string[]) {
+  // Prefer compound names so common keywords and short variables don't match.
+  for (const line of edits) {
+    if (identifiers.size >= MAX_IDENTIFIERS) return;
+    for (const word of line.match(IDENTIFIER) ?? []) {
+      if (word.length >= 8 && /_[A-Za-z]{2}|[a-z][A-Z]/.test(word)) identifiers.add(word);
+      if (identifiers.size >= MAX_IDENTIFIERS) return;
+    }
+  }
+}
+
+function matchExcerpt(path: string, content: string, scope: Directory) {
+  const build = BUILD_FILES.has(posix.basename(path));
+  const filenames = build ? scope.buildInputs : scope.filenames;
+  const names = new Set<string>();
+  const terms = new Set<string>();
+  const anchors: number[] = [];
+  for (const [index, line] of content.split(/\r?\n/).entries()) {
+    let hit = false;
+    for (const word of line.match(/[\w.-]+/g) ?? []) {
+      if (filenames.has(word)) {
+        names.add(word);
+        hit = true;
+      }
+    }
+    if (!build) {
+      for (const word of line.match(IDENTIFIER) ?? []) {
+        if (scope.declarations.has(word)) {
+          names.add(word);
+          hit = true;
+        } else if (scope.identifiers.has(word)) {
+          terms.add(word);
+          hit = true;
+        }
+      }
+    }
+    if (hit) anchors.push(index + 1);
+  }
+  if (!names.size && terms.size < 2) return;
+  const excerpt = nearbyLines(content, anchors, MAX_EXCERPT_CHARS, 6);
+  const reason = names.size
+    ? `Mentions ${[...names].slice(0, 3).join(", ")}`
+    : `Shares identifiers with changed lines: ${[...terms].slice(0, 3).join(", ")}`;
+  return {
+    names: names.size,
+    terms: terms.size,
+    excerpt: { path, reason, content: excerpt.text, truncated: excerpt.truncated },
+  };
+}
