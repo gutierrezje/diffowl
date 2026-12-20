@@ -132,7 +132,7 @@ export function createReviewSettlementCoordinator(options: {
     // Tool identity is definitive, even when the step cannot be ordered.
     // An unordered step cannot displace the answer already in progress.
     const toolStep = incomingId !== undefined && intermediateIds.has(incomingId);
-    if (toolStep && order === "unknown") return false;
+    if ((toolStep || text === "") && order === "unknown") return false;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage || toolStep) {
       if (isNewMessage && currentMessageId !== undefined) superseded.add(currentMessageId);
@@ -159,7 +159,7 @@ export function createReviewSettlementCoordinator(options: {
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
     if (!source?.reconciled && text !== undefined) {
-      const previous = streamedText;
+      const previous = streamedText ?? (text === "" && fullResponse ? fullResponse : undefined);
       if (previous !== undefined && text !== previous) {
         streamRevision = Symbol();
         if (withdrawn && !text.startsWith(previous) && !withdrawn.includes(previous)) {
@@ -262,7 +262,11 @@ export function createReviewSettlementCoordinator(options: {
     const result = usableResult(read);
     // A prefix can be compatible with the stream but still unable to settle it.
     if (result.kind === "text" && !result.completed) {
-      return completion !== "streamed" || !looksLikeCompleteStructuredReview(result.text);
+      return (
+        result.messageId !== currentMessageId ||
+        completion !== "streamed" ||
+        !looksLikeCompleteStructuredReview(result.text)
+      );
     }
     return result.kind === "empty" || result.kind === "transport-error";
   };
@@ -274,6 +278,17 @@ export function createReviewSettlementCoordinator(options: {
     try {
       const startedBeforeDeadline = !timeoutRequested;
       let poll = await readSnapshot();
+      // A newer unfinished reply supersedes the old finish even if a refresh fails.
+      const observed = usableResult(poll);
+      if (
+        !settled &&
+        observed.kind === "text" &&
+        observed.completed === false &&
+        observed.messageId &&
+        observed.messageId !== currentMessageId
+      ) {
+        acceptText(observed.text, { ...observed, reconciled: true });
+      }
       // Idle and the deadline can overlap. Each gets at most one refresh,
       // including when the deadline fires during the idle read.
       if (!settled && !timeoutRequested && idleAfterFinish && needsRefresh(poll)) {

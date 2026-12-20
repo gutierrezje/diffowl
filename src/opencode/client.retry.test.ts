@@ -113,17 +113,30 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
-  it("retries instead of publishing a text part the server cleared", async () => {
-    const result = await review([
-      (send, id) => {
-        stream(send, reply(id, "A", valid("WITHDRAWN"), { finish: "" }));
-        const cleared = reply(id, "A", "");
-        send({ type: "message.part.updated", properties: { part: cleared.parts[0] } });
-        send({ type: "message.updated", properties: { info: cleared.info } });
-        send(idle);
+  it.each(["stream", "history"])("retries when the server clears a draft from %s", async (from) => {
+    let clear: (() => void) | undefined;
+    const result = await review(
+      [
+        (send, id) => {
+          const cleared = reply(id, "A", "");
+          clear = () => {
+            clear = undefined;
+            send({ type: "message.part.updated", properties: { part: cleared.parts[0] } });
+            send({ type: "message.updated", properties: { info: cleared.info } });
+            send(idle);
+          };
+          if (from === "stream") stream(send, reply(id, "A", valid("WITHDRAWN"), { finish: "" }));
+        },
+        finish,
+      ],
+      {
+        onMessages: (res, id) =>
+          json(res, clear ? [reply(id, "A", valid("WITHDRAWN"), { finish: "" })] : []),
+        onProgress: (event) => {
+          if (event.type === "output") clear?.();
+        },
       },
-      finish,
-    ]);
+    );
     expect(result.review.report.summary).toBe("REPAIRED");
   });
 

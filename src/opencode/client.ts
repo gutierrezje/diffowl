@@ -486,12 +486,7 @@ export async function runReview(
             });
             break;
           case "text-part": {
-            // Empty placeholders carry no reply. A cleared part withdraws its previous text.
-            if (
-              !normalized.text &&
-              !attempt.textParts.get(normalized.messageId)?.has(normalized.partId)
-            )
-              break;
+            // Even the first streamed part can clear a draft recovered from history.
             const text = updateTextPart(attempt.textParts, normalized);
             const source = attempt.assistants.get(normalized.messageId);
             if (source) attempt.settlement.acceptText(text, source);

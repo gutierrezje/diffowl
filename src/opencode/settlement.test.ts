@@ -246,6 +246,35 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["idle", "timeout"])(
+    "does not use A's finish for a newer B across %s",
+    async (boundary) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const pending = deferred<ReconciliationResult>();
+      let history = pending.promise;
+      const coordinator = createCoordinator(outcome, { reconcile: () => history });
+      coordinator.acceptText("partial A", { messageId: "A", createdAt: 1, completed: false });
+      if (boundary === "timeout") coordinator.timeout();
+      else await vi.advanceTimersToNextTimerAsync();
+      coordinator.acceptText("partial A", { messageId: "A", createdAt: 1, completed: true });
+      if (boundary === "idle") coordinator.setSessionIdle(true);
+      const answer = { ...saved, messageId: "B", createdAt: 2 };
+      history = Promise.resolve(
+        boundary === "idle" ? { kind: "transport-error", error: new Error("offline") } : answer,
+      );
+      const assertion = expect(outcome.promise).resolves.toBe(final);
+      pending.resolve({
+        ...answer,
+        completed: false,
+        text: boundary === "idle" ? "partial B" : final,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      if (boundary === "idle") coordinator.acceptText(final, answer);
+      await assertion;
+    },
+  );
+
   it("passes a completed unmarked reply to validation when the stream closes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
