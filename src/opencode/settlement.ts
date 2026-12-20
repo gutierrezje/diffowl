@@ -205,30 +205,45 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const readSnapshot = async () => {
-    return {
+    const read = {
       messageAtRequest: currentMessageId,
       revisionAtRequest: streamRevision,
       hadText: streamedText !== undefined,
       idleAtRequest: idleAfterFinish,
       result: await options.reconcile(),
     };
+    // A superseded step still identifies a tool, even if a refresh replaces this read.
+    if (read.result.kind === "intermediate") intermediateIds.add(read.result.messageId);
+    return read;
   };
 
-  const invalidated = (read: Awaited<ReturnType<typeof readSnapshot>>) => {
-    const changed = read.revisionAtRequest !== streamRevision;
-    // A first part can race a complete history entry, but makes a prior
-    // empty read stale even if no text has been replaced yet.
-    if (read.result.kind === "empty") {
-      return (
-        read.messageAtRequest === currentMessageId &&
-        (changed || (!read.hadText && streamedText !== undefined))
-      );
-    }
+  type HistoryRead = Awaited<ReturnType<typeof readSnapshot>>;
+
+  const supersededRead = ({ result, messageAtRequest, revisionAtRequest }: HistoryRead) => {
+    if (result.kind === "empty" || result.kind === "transport-error") return false;
+    const order = messageOrder(result);
+    if (order === "stale" || (order === "unknown" && messageAtRequest !== currentMessageId))
+      return true;
+    // A first part can race a complete history entry. A later replacement
+    // invalidates the read even if the stream returns to the same prefix.
     return (
-      read.result.kind === "text" &&
-      read.result.messageId === currentMessageId &&
+      result.kind === "text" &&
+      order === "current" &&
       streamRevision !== undefined &&
-      changed
+      revisionAtRequest !== streamRevision
+    );
+  };
+
+  const needsRefresh = (read: HistoryRead) => {
+    const advanced =
+      read.messageAtRequest !== currentMessageId ||
+      read.revisionAtRequest !== streamRevision ||
+      (!read.hadText && streamedText !== undefined);
+    return (
+      advanced &&
+      (read.result.kind === "empty" ||
+        read.result.kind === "transport-error" ||
+        supersededRead(read))
     );
   };
 
@@ -241,49 +256,38 @@ export function createReviewSettlementCoordinator(options: {
       let poll = await readSnapshot();
       // Idle and the deadline can overlap. Each gets at most one refresh,
       // including when the deadline fires during the idle read.
-      if (!settled && !timeoutRequested && idleAfterFinish && invalidated(poll)) {
+      if (!settled && !timeoutRequested && idleAfterFinish && needsRefresh(poll)) {
         poll = await readSnapshot();
       }
-      const needsDeadlineRead = timeoutRequested && (startedBeforeDeadline || invalidated(poll));
+      const needsDeadlineRead = timeoutRequested && (startedBeforeDeadline || needsRefresh(poll));
       const latest = needsDeadlineRead && !settled ? await readSnapshot() : poll;
       if (settled) return;
       // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
       const snapshot = cause ? poll : latest;
-      let result = snapshot.result;
+      let result: ReconciliationResult = supersededRead(snapshot)
+        ? { kind: "empty" }
+        : snapshot.result;
       if (
         result.kind === "text" &&
         result.messageId &&
         result.messageId === currentMessageId &&
-        streamedText !== undefined
+        !result.completed &&
+        completion === "streamed" &&
+        streamedText !== undefined &&
+        result.text !== streamedText
       ) {
-        // A newer stream revision invalidates a read even if the text has
-        // returned to the same prefix. The idle/deadline logic owns refreshes.
-        if (invalidated(snapshot)) {
-          result = { kind: "empty" };
-        } else if (!result.completed && completion === "streamed" && result.text !== streamedText) {
-          // Only fill an unambiguous missing suffix from unfinished history.
-          const current = streamedText;
-          const candidate = result.text;
-          const extendsStream =
-            candidate.startsWith(current) &&
-            withdrawn?.every(
-              (draft) =>
-                draft.length <= current.length ||
-                (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
-            );
-          if (!extendsStream) result = { kind: "empty" };
-        }
-      }
-      // A persisted snapshot may predate a newer message received over the stream.
-      if (result.kind === "text" || result.kind === "review-error") {
-        const order = messageOrder(result);
-        if (
-          order === "stale" ||
-          (order === "unknown" && currentMessageId !== snapshot.messageAtRequest)
-        ) {
-          result = { kind: "empty" };
-        }
+        // Only fill an unambiguous missing suffix from unfinished history.
+        const current = streamedText;
+        const candidate = result.text;
+        const extendsStream =
+          candidate.startsWith(current) &&
+          withdrawn?.every(
+            (draft) =>
+              draft.length <= current.length ||
+              (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
+          );
+        if (!extendsStream) result = { kind: "empty" };
       }
       if (result.kind === "intermediate") acceptText("", { ...result, intermediate: true });
       if (result.kind === "review-error") {

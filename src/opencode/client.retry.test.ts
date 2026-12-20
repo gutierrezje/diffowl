@@ -236,10 +236,12 @@ describe("OpenCode v1 retry transport", () => {
     [quota, "rate limit reached"],
   ] as const)(
     "attributes %j only on the first attempt and retains it in retry timeout diagnostics",
+    { timeout: 15_000 },
     async (event, reason) => {
       const fail: Prompt = (send) => send(event);
       await expect(review([fail])).rejects.toThrow(reason);
-      await expect(review([rejectFirst, fail], { timeout: 2 })).rejects.toThrow(
+      // Leave enough time for both loopback requests before testing the timeout diagnostic.
+      await expect(review([rejectFirst, fail], { timeout: 4 })).rejects.toThrow(
         new RegExp("timed out.*" + reason, "i"),
       );
     },

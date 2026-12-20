@@ -196,6 +196,9 @@ describe("createReviewSettlementCoordinator", () => {
     { boundary: "timeout", first: "empty" },
     { boundary: "idle then timeout", first: "stale" },
     { boundary: "idle", first: "empty before any text" },
+    { boundary: "timeout", first: "empty before any ID" },
+    { boundary: "idle", first: "older reply" },
+    { boundary: "idle", first: "older step" },
   ])(
     "recovers the current reply across $boundary when a changing stream races $first history",
     async ({ boundary, first }) => {
@@ -205,12 +208,15 @@ describe("createReviewSettlementCoordinator", () => {
       const idle = deferred<ReconciliationResult>();
       let history = pending.promise;
       const coordinator = createCoordinator(outcome, { reconcile: () => history });
-      coordinator.acceptAssistantMessage({
-        text: first === "empty before any text" ? undefined : "FINAL",
-        messageId: "A",
-        completed: true,
-        error: undefined,
-      });
+      if (first !== "empty before any ID") {
+        coordinator.acceptAssistantMessage({
+          text: first === "stale" || first === "empty" ? "FINAL" : undefined,
+          messageId: "A",
+          createdAt: 2,
+          completed: true,
+          error: undefined,
+        });
+      }
       if (boundary === "timeout") coordinator.timeout();
       else coordinator.setSessionIdle(true);
       coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
@@ -221,7 +227,11 @@ describe("createReviewSettlementCoordinator", () => {
         text: final,
       };
       history = boundary === "idle then timeout" ? idle.promise : Promise.resolve(saved);
-      pending.resolve(first === "stale" ? { ...saved, text: stale } : { kind: "empty" });
+      if (first === "older step")
+        pending.resolve({ kind: "intermediate", messageId: "tool", createdAt: 1 });
+      else if (first === "older reply")
+        pending.resolve({ ...saved, messageId: "old", createdAt: 1, text: stale });
+      else pending.resolve(first === "stale" ? { ...saved, text: stale } : { kind: "empty" });
       if (boundary === "idle then timeout") {
         await vi.advanceTimersByTimeAsync(0);
         history = Promise.resolve(saved);
