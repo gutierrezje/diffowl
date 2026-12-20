@@ -15,6 +15,28 @@ afterEach(async () => {
 });
 
 describe("Git patches in the default review context", () => {
+  it.each(["original", "deletion"])(
+    "keeps known removals and flags a truncated %s diff",
+    async (large) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "diff.renames", "true");
+      const oversized = ("x".repeat(220) + "\n").repeat(10_000);
+      await put("a.ts", large === "deletion" ? oversized : "export const value = 1;\n");
+      await git("add", "-A");
+      await git("commit", "-qm", "base");
+      await git("mv", "a.ts", "a.test.ts");
+      await put("z.test.ts", large === "original" ? oversized : "export {};\n");
+      await git("add", "-A");
+      await git("commit", "-qm", "move out of scope");
+
+      const config = DiffOwlConfigSchema.parse({});
+      const snapshot = await loadReviewSnapshot(root, { kind: "last-commit" }, config);
+      const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
+      expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["a.ts"]);
+      expect(context.degradations).toContainEqual({ code: "diff-output-truncated", count: 1 });
+    },
+  );
+
   it("reviews a committed deletion without edits at the excluded rename destination", async () => {
     const { root, git, put } = await createRepository();
     await git("config", "diff.renames", "true");

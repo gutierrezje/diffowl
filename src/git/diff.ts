@@ -188,7 +188,7 @@ async function readCommittedDiff(
   const options = env && { env };
   const raw = await collectGitDiff(command, cwd, options);
   const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
-  if (!includePath || diff.diagnostics?.length) return diff;
+  if (!includePath) return diff;
 
   // A rename out of scope still removes an included file. Read just those
   // deletions from the same pinned trees, without sending the destination edits.
@@ -211,13 +211,14 @@ async function readCommittedDiff(
   );
   const extra = parseDiff(deletions.stdout, deletions.diagnostics, deletions.confirmedEmptyId);
   const paths = new Set(extra.files.map((file) => file.path));
-  if (extra.diagnostics?.length || removed.some((path) => !paths.has(path))) {
+  if (!extra.diagnostics?.length && removed.some((path) => !paths.has(path))) {
     throw new Error("Git did not return every deletion for files renamed out of review scope.");
   }
   return {
     ...diff,
     files: [...diff.files, ...extra.files],
     patches: [...(diff.patches ?? []), ...(extra.patches ?? [])],
+    diagnostics: [...raw.diagnostics, ...deletions.diagnostics],
   };
 }
 
