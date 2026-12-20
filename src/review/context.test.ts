@@ -738,6 +738,44 @@ describe("buildReviewContext", () => {
     }
   });
 
+  it("retains staged and committed import references in a SHA-256 repository", async () => {
+    const root = await createGitRepository("--object-format=sha256");
+    await writeFile(join(root, "billing.ts"), "export const total = 1;\n");
+    await writeFile(
+      join(root, "consumer.ts"),
+      "import { total } from './billing.js';\nconsole.log(total);\n",
+    );
+    await commitAll(root, "initial");
+    await writeFile(join(root, "billing.ts"), "export const total = 2;\n");
+    await execa("git", ["add", "billing.ts"], { cwd: root });
+    process.chdir(root);
+    for (const kind of ["staged", "last-commit"] as const) {
+      if (kind === "last-commit") await execa("git", ["commit", "-m", "changed"], { cwd: root });
+      const context = await buildReviewContext({ kind }, config);
+      expect(context.references.flatMap((reference) => reference.matches)).toContainEqual(
+        expect.objectContaining({ path: "consumer.ts" }),
+      );
+    }
+  });
+
+  it("keeps a relative temporary index rooted at the invoking directory", async () => {
+    const root = await createGitRepository();
+    await mkdir(join(root, "src", "scratch"), { recursive: true });
+    await writeFile(join(root, "value.ts"), "export const value = 2;\n");
+    await execa("git", ["add", "value.ts"], { cwd: root });
+    process.chdir(join(root, "src"));
+    try {
+      vi.stubEnv("TMPDIR", "scratch");
+      vi.stubEnv("TEMP", "scratch");
+      vi.stubEnv("TMP", "scratch");
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+      expect(snapshot.diff.files.map((file) => file.path)).toEqual(["value.ts"]);
+      expect(await snapshot.source.read("value.ts", 100)).toMatchObject({ status: "loaded" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps stale importers connected across a rename", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src"));
@@ -1768,10 +1806,10 @@ describe("buildReviewContext", () => {
   });
 });
 
-async function createGitRepository(): Promise<string> {
+async function createGitRepository(...initArgs: string[]): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
   tempDirs.push(root);
-  await execa("git", ["init"], { cwd: root });
+  await execa("git", ["init", ...initArgs], { cwd: root });
   await execa("git", ["config", "user.name", "DiffOwl Test"], { cwd: root });
   await execa("git", ["config", "user.email", "diffowl@example.test"], { cwd: root });
   return root;

@@ -3,7 +3,7 @@ import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, extname, join } from "node:path";
+import { basename, delimiter, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
@@ -228,7 +228,7 @@ export async function withStagedIndex<T>(
     ["rev-parse", "--path-format=absolute", "--git-path", "index"],
     { cwd: root },
   );
-  const scratch = await mkdtemp(join(tmpdir(), "diffowl-index-"));
+  const scratch = await mkdtemp(resolve(tmpdir(), "diffowl-index-"));
   try {
     const copy = join(scratch, "index");
     await copyFile(index, copy).catch((error: NodeJS.ErrnoException) => {

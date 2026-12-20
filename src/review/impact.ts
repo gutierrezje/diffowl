@@ -9,6 +9,7 @@ import {
   asBlobOid,
   BlobOidSchema,
   ExportBindingSchema,
+  GitOidSchema,
   ImportBindingSchema,
   isTsModulePath,
   parseModuleBindings,
@@ -508,7 +509,7 @@ async function snapshotKey(
       });
       signal.throwIfAborted();
       const tree = stdout.trim();
-      if (!/^[0-9a-f]{40}$/.test(tree)) {
+      if (!GitOidSchema.safeParse(tree).success) {
         throw new Error(`Invalid git tree oid: ${tree}`);
       }
       return { kind: "commit-tree", value: tree };
