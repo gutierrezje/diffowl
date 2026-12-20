@@ -72,7 +72,7 @@ export async function findRelatedExcerpts(
       if (!scope) continue;
       const { name, base, ext } = posix.parse(path);
       const build = BUILD_FILES.has(base);
-      const sameStem = scope.stems.has(name) || scope.filenames.has(name);
+      const sameStem = scope.stems.has(name) || scope.filenames.has(name) || scope.stems.has(base);
       const sibling =
         scope.filenames.size &&
         (sameStem || scope.extensions.has(ext) || codeLanguageForPath(path));
@@ -103,7 +103,7 @@ function collectIdentifiers(identifiers: Set<string>, edits: string[]) {
     if (identifiers.size >= MAX_IDENTIFIERS) return;
     for (const token of line.match(IDENTIFIERS) ?? []) {
       const word = compoundName(token);
-      if (word.length < 8 || word.length > 80 || !/^\p{L}/u.test(word)) continue;
+      if (token.length < 8 || token.length > 80 || !/^\p{L}/u.test(word)) continue;
       if (/_\p{L}{2}|\p{Ll}\p{Lu}/u.test(word)) identifiers.add(word);
       if (identifiers.size >= MAX_IDENTIFIERS) return;
     }

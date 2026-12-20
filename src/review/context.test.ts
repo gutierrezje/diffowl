@@ -2043,10 +2043,10 @@ describe("buildReviewContext", () => {
     const root = await createGitRepository();
     process.chdir(root);
     await mkdir("sub");
-    await writeFile("checkout.php", "echo $orderTotal, $customerName;\n");
+    await writeFile("checkout.php", "echo $user_id, $team_id;\n");
     await writeFile("widget.dat", "unrelated file mentions shop.php\n");
     await commitAll(root, "base");
-    await writeFile("shop.php", "save($orderTotal, $customerName);\n");
+    await writeFile("shop.php", "save($user_id, $team_id);\n");
     await writeFile("sub/widget.c", "int id;\n");
     await execa("git", ["add", "."]);
     const context = await buildReviewContext({ kind: "staged" }, config);
@@ -2057,13 +2057,19 @@ describe("buildReviewContext", () => {
     const root = await createGitRepository();
     process.chdir(root);
     await writeFile("config.h.in", "// generates config.h\n");
+    await writeFile("deploy.sh", "# Generated from deploy.sh.in\n");
     await writeFile("paths.kt", 'val sourceDirectory = "src"\nval targetDirectory = "out"\n');
     await commitAll(root, "base");
     await writeFile("config.h", "int value;\n");
+    await writeFile("deploy.sh.in", "echo ready\n");
     await writeFile("command.kt", 'val path = "$sourceDirectory/$targetDirectory"\n');
     await execa("git", ["add", "."]);
     const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(context.relatedFiles.map((file) => file.path)).toEqual(["config.h.in", "paths.kt"]);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual([
+      "config.h.in",
+      "deploy.sh",
+      "paths.kt",
+    ]);
   });
 
   it("matches short declaration names as whole identifiers", async () => {
