@@ -113,6 +113,20 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
+  it("retries instead of publishing a text part the server cleared", async () => {
+    const result = await review([
+      (send, id) => {
+        stream(send, reply(id, "A", valid("WITHDRAWN"), { finish: "" }));
+        const cleared = reply(id, "A", "");
+        send({ type: "message.part.updated", properties: { part: cleared.parts[0] } });
+        send({ type: "message.updated", properties: { info: cleared.info } });
+        send(idle);
+      },
+      finish,
+    ]);
+    expect(result.review.report.summary).toBe("REPAIRED");
+  });
+
   it("repairs a finished retry without history, ignoring idle before its finish", async () => {
     let finished = false;
     let retriedEarly = false;

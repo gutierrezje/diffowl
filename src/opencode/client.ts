@@ -220,7 +220,7 @@ function normalizeMessagePart(
   }
 
   const textPart = TextPartSchema.safeParse(value);
-  if (textPart.success && textPart.data.text !== "") {
+  if (textPart.success) {
     return {
       type: "text-part",
       sessionId,
@@ -486,6 +486,12 @@ export async function runReview(
             });
             break;
           case "text-part": {
+            // Empty placeholders carry no reply. A cleared part withdraws its previous text.
+            if (
+              !normalized.text &&
+              !attempt.textParts.get(normalized.messageId)?.has(normalized.partId)
+            )
+              break;
             const text = updateTextPart(attempt.textParts, normalized);
             const source = attempt.assistants.get(normalized.messageId);
             if (source) attempt.settlement.acceptText(text, source);
