@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build & Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
@@ -46,6 +50,7 @@ jobs:
         run: pnpm install --frozen-lockfile ${{ matrix.os == 'windows-2022' && '--package-import-method=copy' || '' }}
 
       - name: Run linter & static typecheck
+        if: matrix.node-version == '22.14.0'
         run: pnpm run lint
 
       - name: Check formatting
@@ -70,3 +75,50 @@ jobs:
 
       - name: Verify packed npm package
         run: pnpm run verify:package
+
+  # Temporary paired measurement for #287. Remove after collecting the logs.
+  benchmark:
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/ci-fixtures'
+    name: Windows fixture comparison ${{ matrix.pair }}
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --package-import-method=copy
+      - name: Run the same suite twice, alternating the order across runners
+        shell: bash
+        env:
+          PAIR: ${{ matrix.pair }}
+        run: |
+          order=(baseline candidate)
+          if (( PAIR % 2 == 0 )); then order=(candidate baseline); fi
+          result=0
+          for version in "${order[@]}"; do
+            source=HEAD
+            if [[ $version == baseline ]]; then source=0ccb0c6116292e6c578a16373239f76744187fbb; fi
+            git restore --source="$source" --worktree -- src/review/readiness.test.ts
+            rm -rf node_modules/.vite dist
+            echo "Fixture $version $(git hash-object src/review/readiness.test.ts)"
+            start=$SECONDS
+            status=0
+            pnpm run test --testTimeout=15000 --maxWorkers=2 || status=$?
+            echo "Result $version seconds=$((SECONDS - start)) exit=$status"
+            if (( status != 0 )); then result=1; fi
+          done
+          exit "$result"
