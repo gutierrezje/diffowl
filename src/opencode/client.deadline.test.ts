@@ -6,6 +6,7 @@ import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
+import { createVerifiedTransport } from "./connection.js";
 import { runReview } from "./client.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
 import type { OpenCodePayloadInput } from "./wire.js";
@@ -53,12 +54,7 @@ describe("OpenCode review deadline", () => {
         server: { port: fixture.port, auto_start: false },
         timeout: 30,
       });
-      const executor = createOpenCodeReviewExecutor(assignment, {
-        ensureServer: async () => `http://127.0.0.1:${fixture.port}`,
-        isServerRunning: async () => true,
-        runReview,
-        releaseDirectory: async () => {},
-      });
+      const executor = createOpenCodeReviewExecutor(assignment);
       const execution = executor.execute({
         review: {
           target: { kind: "staged" },
@@ -124,6 +120,7 @@ describe("OpenCode review deadline", () => {
           "provider/model-1",
           { kind: "backend-default" },
           deadline.signal,
+          createVerifiedTransport(fixture.port, async () => true),
         );
         if (cancel) await expect(result).rejects.toBeInstanceOf(ReviewCancelledError);
         else expect((await result).report.summary).toBe("ok");
@@ -176,6 +173,7 @@ describe("OpenCode prompt rejection", () => {
           "provider/model-1",
           { kind: "backend-default" },
           AbortSignal.timeout(1500),
+          createVerifiedTransport(fixture.port, async () => true),
         );
         let failure: unknown;
         try {
@@ -235,7 +233,9 @@ async function startServer(options: {
     eventStream?.write(`data: ${JSON.stringify({ payload })}\n\n`);
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path === "/global/event") {
+    if (path === "/global/health") {
+      json(response, { healthy: true, version: "1.19.6" });
+    } else if (path === "/global/event") {
       eventStream = response;
       response.on("close", resolveEventClosed);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -270,6 +270,7 @@ async function startServer(options: {
 
 type TestResponse =
   | boolean
+  | { healthy: boolean; version: string }
   | { id: string }
   | Array<{
       info: { role: "assistant"; id: string };
