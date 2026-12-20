@@ -118,7 +118,7 @@ async function execute(
     timeoutMs,
   );
   try {
-    const preferencePaths = [await reviewersPath(input.review.directory, controller.signal)];
+    const preferencePaths = [await reviewersPath(input.review, controller.signal)];
     if (input.review.sharedStateDirectory) {
       preferencePaths.push(join(input.review.sharedStateDirectory, PREFERENCES_FILENAME));
     }
@@ -542,16 +542,21 @@ async function runCommand(
     }
     const exit = await Promise.race([completion, aborted]);
     if (child.pid !== undefined && processGroupAlive(child.pid)) {
-      await stopGroup();
       throw new Error("Antigravity left running descendants in its process group after exit.");
     }
     signal.throwIfAborted();
     return exit;
   } catch (error) {
-    await stopGroup();
+    const cleanupError = await stopGroup().catch((failure: Error) => failure);
     await waitForCleanup(completion);
-    signal.throwIfAborted();
-    throw error;
+    const failure = signal.aborted ? signal.reason : error;
+    if (cleanupError) {
+      throw new AggregateError(
+        [failure, cleanupError],
+        `${failure instanceof Error ? failure.message : String(failure)} Process group cleanup failed: ${cleanupError.message}`,
+      );
+    }
+    throw failure;
   } finally {
     signal.removeEventListener("abort", stop);
   }

@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { execa } from "execa";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
+import { disposableCheckoutGit } from "./git/environment.js";
 import { isModelLine } from "./review/model-lines.js";
 import {
   BackendModelSelectionSchema,
@@ -72,16 +73,22 @@ export function selectReviewer(reviewers: BackendModelSelection[], author: strin
   };
 }
 
-export async function reviewersPath(cwd = process.cwd(), signal?: AbortSignal): Promise<string> {
+export async function reviewersPath(
+  checkout?: { directory: string; disposableDirectory?: boolean },
+  signal?: AbortSignal,
+): Promise<string> {
   // A checkout must never be able to opt a clone into another provider.
+  const git = checkout?.disposableDirectory
+    ? disposableCheckoutGit(checkout.directory)
+    : { cwd: checkout?.directory ?? process.cwd() };
   const { stdout } = await execa("git", ["rev-parse", "--git-common-dir"], {
-    cwd,
+    ...git,
     ...(signal && { cancelSignal: signal, forceKillAfterDelay: 100 }),
   }).catch((error: Error) => {
     signal?.throwIfAborted();
     throw error;
   });
-  return resolve(cwd, stdout, "diffowl", "reviewers.yml");
+  return resolve(git.cwd, stdout, "diffowl", "reviewers.yml");
 }
 
 export async function loadReviewers(): Promise<BackendModelSelection[]> {
