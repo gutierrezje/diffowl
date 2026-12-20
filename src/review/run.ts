@@ -262,6 +262,7 @@ async function runReviewInCheckout(
       target: snapshot.target,
       directory,
       disposableDirectory: disposable,
+      sharedStateDirectory: input.diffOwlDir,
       config: input.config,
       localContext,
       changedFiles: reviewContext.changedFiles.map((file) => file.file.path),

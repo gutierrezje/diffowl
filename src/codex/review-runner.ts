@@ -404,7 +404,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     return withDeadline(
       (signal) =>
         captureRepositoryState(directory, {
-          includeIgnoredPaths: input.includeIgnoredRepositoryPaths,
+          ignoredPaths: input.includeIgnoredRepositoryPaths ? "content" : undefined,
           disposable: input.disposableDirectory,
           signal,
         }),

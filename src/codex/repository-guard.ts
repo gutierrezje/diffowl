@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, readlink } from "node:fs/promises";
-import { join } from "node:path";
+import { createReadStream, type BigIntStats } from "node:fs";
+import { lstat, readlink, stat } from "node:fs/promises";
+import { join, posix, relative } from "node:path";
 import { execa } from "execa";
 import {
   type ChildEnvironment,
@@ -35,7 +35,8 @@ export type RepositoryStateComparison =
 type GitOptions = ChildEnvironment & { cwd: string };
 
 export type RepositoryStateOptions = {
-  includeIgnoredPaths?: boolean;
+  ignoredPaths?: "metadata" | "content" | undefined;
+  preferencePaths?: readonly string[];
   /**
    * True when the directory is a review's disposable checkout. Git then finds it from its own
    * Git entry alone, never through a binding to the checkout this process was started in.
@@ -58,42 +59,84 @@ export async function captureRepositoryState(
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
-  const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha] = await settleOperations([
-    runGit(git, statusArgs, options.signal),
-    options.includeIgnoredPaths === true
-      ? runGit(
-          git,
-          ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
-          options.signal,
-        )
-      : Promise.resolve(""),
-    runGit(
-      git,
-      ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-      options.signal,
-    ),
-    runGit(
-      git,
-      ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-      options.signal,
-    ),
-    execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
-      result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
-    ),
-  ]);
+  const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha, prefix] =
+    await settleOperations([
+      runGit(git, statusArgs, options.signal),
+      options.ignoredPaths
+        ? runGit(
+            git,
+            // The repository-wide pathspec is ours, even in a literal-pathspec shell.
+            [
+              "--no-literal-pathspecs",
+              "ls-files",
+              "--others",
+              "--ignored",
+              "--exclude-standard",
+              "-z",
+              "--",
+              ":/",
+            ],
+            options.signal,
+          )
+        : Promise.resolve(""),
+      runGit(
+        git,
+        ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+        options.signal,
+      ),
+      runGit(
+        git,
+        ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+        options.signal,
+      ),
+      execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
+        result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
+      ),
+      runGit(git, ["rev-parse", "--show-prefix"], options.signal),
+    ]);
   options.signal?.throwIfAborted();
-  const statuses = parseStatus(statusOutput);
+  const { statuses, metadataPaths } = parseStatus(statusOutput, prefix);
+  // An ignored replacement can share a staged deletion or rename's path.
+  // Keep its read policy independent of the status shown in diagnostics.
   for (const path of ignoredOutput.split("\0")) {
-    if (path !== "" && !DIFFOWL_RUNTIME_PATHS.has(path)) statuses.set(path, "!!");
+    if (!path) continue;
+    metadataPaths.add(path);
+    if (!statuses.has(path)) statuses.set(path, "!!");
   }
-  for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
+  const preferences = new Set(options.preferencePaths?.map((path) => relative(directory, path)));
+  for (const path of preferences) {
+    if (!statuses.has(path)) statuses.set(path, "!!");
+  }
+  // Hooks can write runtime files in any project in the checkout.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    const local = path.slice(path.lastIndexOf("/.diffowl/") + 1);
+    if (
+      DIFFOWL_RUNTIME_PATHS.has(local) ||
+      (options.ignoredPaths === "metadata" && isReviewOutput(local))
+    )
+      statuses.delete(path);
+  }
   const paths = [...statuses.keys()].sort();
-  const entries = await settleOperations(
-    paths.map(async (path): Promise<RepositoryStateEntry> => {
-      const status = statuses.get(path) ?? "clean";
-      return { path, status, sha256: await hashPath(directory, path, status, options.signal) };
-    }),
-  );
+  // Large file trees can exceed the process's open-file limit.
+  const entries: RepositoryStateEntry[] = [];
+  const batchSize = 32;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    options.signal?.throwIfAborted();
+    const batch = await settleOperations(
+      paths.slice(i, i + batchSize).map(async (path) => {
+        const status = statuses.get(path)!;
+        const mode = preferences.has(path)
+          ? "preferences"
+          : options.ignoredPaths === "metadata" && metadataPaths.has(path)
+            ? "metadata"
+            : "content";
+        const sha256 = await hashPath(directory, path, status, mode, options.signal);
+        return { path, status, sha256 };
+      }),
+    );
+    entries.push(...batch);
+  }
   const sha256 = hashSnapshot(entries, stagedDiff, unstagedDiff, headSha);
   options.signal?.throwIfAborted();
   return { sha256, headSha, paths, entries };
@@ -112,13 +155,8 @@ export function compareRepositoryStates(
   );
   if (before.headSha !== after.headSha) changedPaths.push("<HEAD>");
   changedPaths.sort();
-  if (changedPaths.length > 0) return { kind: "changed", changedPaths };
-  const dirtyPaths = paths.filter(
-    (path) =>
-      (beforeEntries.get(path)?.status ?? "clean") !== "clean" ||
-      (afterEntries.get(path)?.status ?? "clean") !== "clean",
-  );
-  return { kind: "changed", changedPaths: dirtyPaths.length > 0 ? dirtyPaths : paths };
+  // A partially staged file can keep the same status and working copy as its index changes.
+  return { kind: "changed", changedPaths: changedPaths.length ? changedPaths : ["<Git diff>"] };
 }
 
 async function runGit(
@@ -132,53 +170,108 @@ async function runGit(
   return result.stdout;
 }
 
-function parseStatus(output: string): Map<string, string> {
+function isReviewOutput(path: string): boolean {
+  if (!path.startsWith(".diffowl/")) return false;
+  const name = path.slice(".diffowl/".length);
+  return (
+    name.startsWith("reviews/") ||
+    name.startsWith("impact/") ||
+    name.startsWith("pending-reviews/") ||
+    name === "hook.log" ||
+    name === "hook-review.lock" ||
+    name === "active-hook-review.json" ||
+    name === "last-hook-status.json" ||
+    /^active-hook-review\.json\.\d+\.tmp$/.test(name) ||
+    /^\.hook\.log\.[\da-f-]{36}\.tmp$/.test(name) ||
+    /^server\.pid(?:\.[\da-f-]{36})?$/.test(name) ||
+    /^server\.lock(?:-journal|-wal|-shm)?$/.test(name)
+  );
+}
+
+function parseStatus(output: string, prefix: string) {
+  // Porcelain v1 paths start at the Git root. ls-files and file reads start
+  // at the project directory, which may be nested in a larger checkout.
+  const projectPath = (path: string) => (prefix ? posix.relative(prefix, path) : path);
   const statuses = new Map<string, string>();
+  // A removed path can hold a replacement that ls-files missed. A rename
+  // removes only the source. Its destination still needs a content hash.
+  const metadataPaths = new Set<string>();
   const records = output.split("\0");
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (record === undefined || record === "") continue;
     const status = record.slice(0, 2);
-    const path = record.slice(3);
-    if (path === "") continue;
+    const path = projectPath(record.slice(3));
+    // git rm --cached can produce both a staged deletion and an untracked
+    // or ignored entry for one path. The tracked change takes precedence.
+    if (path === "" || (status === "??" && statuses.has(path))) continue;
     statuses.set(path, status);
+    if (status.includes("D")) metadataPaths.add(path);
     if (status.includes("R") || status.includes("C")) {
       const original = records[index + 1];
       if (original !== undefined && original !== "") {
-        statuses.set(original, status);
+        const source = projectPath(original);
+        statuses.set(source, status);
+        if (status.includes("R")) metadataPaths.add(source);
         index += 1;
       }
     }
   }
-  return statuses;
+  return { statuses, metadataPaths };
 }
 
 async function hashPath(
   directory: string,
   path: string,
   status: string,
+  mode: "content" | "metadata" | "preferences",
   signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
   const absolutePath = join(directory, path);
   try {
+    if (mode !== "content") {
+      const stats = await lstat(absolutePath, { bigint: true });
+      let metadata = fileMetadata(stats);
+      // Preference loading follows the link. Other ignored links stay opaque.
+      if (mode === "preferences" && stats.isSymbolicLink()) {
+        const target = await stat(absolutePath, { bigint: true })
+          .then(fileMetadata)
+          .catch((error: NodeJS.ErrnoException) => {
+            if (isMissingFile(error)) return error.code;
+            throw error;
+          });
+        metadata += `\0${target}`;
+      }
+      return digest(`metadata\0${status}\0${metadata}`);
+    }
     const stats = await lstat(absolutePath);
     if (stats.isSymbolicLink()) {
       return digest(`symlink\0${status}\0${await readlink(absolutePath)}`);
     }
     if (stats.isFile()) {
-      return hashFile(absolutePath, status, signal);
+      return hashFile(absolutePath, status, stats.mode, signal);
     }
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
-    if (isMissingFile(error)) return digest(`missing\0${status}`);
+    // A missing preference is valid, but a non-directory parent prevents loading it.
+    if (isMissingFile(error)) return digest(`${error.code}\0${status}`);
     throw error;
   }
 }
 
-async function hashFile(path: string, status: string, signal?: AbortSignal): Promise<string> {
+function fileMetadata(stats: BigIntStats): string {
+  return [stats.dev, stats.ino, stats.mode, stats.size, stats.mtimeNs, stats.ctimeNs].join("\0");
+}
+
+async function hashFile(
+  path: string,
+  status: string,
+  mode: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(`file\0${status}\0`);
+  hash.update(`file\0${status}\0${mode}\0`);
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
   return hash.digest("hex");
 }
@@ -212,7 +305,11 @@ function digest(value: string | Buffer): string {
 }
 
 function isMissingFile(cause: unknown): cause is NodeJS.ErrnoException {
-  return cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+  return (
+    cause instanceof Error &&
+    "code" in cause &&
+    (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+  );
 }
 
 // Wait for every owned Git process or file stream, including after one fails.

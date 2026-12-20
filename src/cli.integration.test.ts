@@ -49,7 +49,7 @@ const ReviewTargetDocumentSchema = z.object({
 });
 const CliReviewSchema = z.object({
   model: z.string(),
-  backend: z.enum(["opencode", "codex", "cursor", "claude"]),
+  backend: z.enum(["opencode", "codex", "cursor", "claude", "antigravity"]),
   requested_model: z.string(),
   effective_model: z.string().nullable(),
   preference_source: z.json(),
@@ -111,6 +111,7 @@ describe("first-run setup CLI", () => {
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
     { backend: "claude", model: "sonnet" },
+    { backend: "antigravity", model: "gemini-4-neon-high" },
     { backend: "codex", model: "luna" },
   ])(
     "honors explicit $backend selection without prompting or starting OpenCode",
@@ -656,6 +657,90 @@ describe("diffowl CLI", () => {
       }
       expect(await readdir(join(dir, "pending-reviews"))).toEqual([]);
       expect(existsSync(env.MOCK_CLAUDE_EVIDENCE)).toBe(false);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "previews and runs a shallow Antigravity alias through the CLI and the hook queue",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-");
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
+      tempDirs.push(home);
+      const dir = join(repo, ".diffowl");
+      const evidence = join(home, "review.json");
+      const env = {
+        HOME: home,
+        USERPROFILE: home,
+        DIFFOWL_MODEL: "",
+        DIFFOWL_AUTHOR: "openai",
+        DIFFOWL_ANTIGRAVITY_EXECUTABLE: join(projectRoot, "src/antigravity/fixtures/mock-agy.mjs"),
+        DIFFOWL_CODEX_EXECUTABLE: join(home, "must-not-run"),
+        MOCK_AGY_EVIDENCE: evidence,
+      };
+      const run = (...args: string[]) =>
+        execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
+      await writeFile(join(repo, ".diffowl.yml"), "context:\n  depth: shallow\n");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+      await stageCodeChange(repo);
+      await commitAll(repo, "initial");
+      await run("backend", "antigravity");
+      await run("model", "gemini-neon-high");
+      await run("reasoning", "high");
+      const preferences = await readFile(join(dir, "preferences.yml"), "utf8");
+      const preview = await run(
+        "reviewers",
+        "codex:luna",
+        "antigravity:gemini-neon-high",
+        "--format",
+        "json",
+      );
+      expect(JSON.parse(preview.stdout).route).toMatchObject({
+        candidate: { backend: "antigravity", model: "gemini-neon-high" },
+        reason: "cross-family",
+      });
+      expect(
+        JSON.parse((await run("reviewers", "--author", "gemini", "--format", "json")).stdout).route
+          .candidate.backend,
+      ).toBe("codex");
+      expect(existsSync(evidence)).toBe(false);
+      const result = await run("review", "--format", "json");
+      expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
+        backend: "antigravity",
+        requested_model: "gemini-neon-high",
+        effective_model: null,
+        session_id: "agy-fixture-conversation",
+      });
+      expect(JSON.parse(await readFile(evidence, "utf8")).args).toContain("gemini-4-neon-high");
+      const lock = join(dir, "hook-review.lock");
+      await writeFile(lock, String(process.pid));
+      await run("hook-run");
+      await unlink(lock);
+      await execa(process.execPath, [cliPath, "hook-worker"], {
+        cwd: repo,
+        env: { ...env, DIFFOWL_AUTHOR: "gemini" },
+      });
+      const db = await openStateDatabase(dir);
+      try {
+        const rows = db.db
+          .prepare(
+            "SELECT backend, requested_model, reasoning_effort, terminal_outcome, json_extract(telemetry_json, '$.activity.status') AS activity FROM review_executions",
+          )
+          .all();
+        expect(rows).toEqual(
+          Array(2).fill({
+            backend: "antigravity",
+            requested_model: "gemini-neon-high",
+            reasoning_effort: "high",
+            activity: "active",
+            terminal_outcome: "completed",
+          }),
+        );
+      } finally {
+        closeStateDatabase(db);
+      }
+      await run("reviewers", "--reset");
+      expect(await readFile(join(dir, "preferences.yml"), "utf8")).toBe(preferences);
     },
     30_000,
   );

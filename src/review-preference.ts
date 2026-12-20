@@ -15,7 +15,7 @@ import {
 } from "./review/backend-selection.js";
 import { parseReasoningVariant } from "./review/reasoning.js";
 
-const PREFERENCES_FILENAME = "preferences.yml";
+export const PREFERENCES_FILENAME = "preferences.yml";
 const LegacyPreferenceFileSchema = z.object({ model: OpenCodeModelSchema }).strict();
 const CurrentPreferenceFileSchema = z
   .object({
