@@ -1,10 +1,13 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { releaseOpenCodeDirectory, runOpenCodeReview } from "../../opencode/review.js";
+import {
+  prepareReviewServer,
+  releaseOpenCodeDirectory,
+  runOpenCodeReview,
+} from "../../opencode/review.js";
 import { createOpenCodeReviewExecutor } from "../../opencode/executor.js";
 import { createSelectedReviewExecutor } from "../../review/executor.js";
 import { createSingleReviewAssignment } from "../../review/provenance.js";
-import { ensureServer, isServerRunning } from "../../opencode/server.js";
 import { resolveReviewPrompts } from "../../review/prompt.js";
 import { runReviewPipeline } from "../../review/run.js";
 import { scoreEvalTrial } from "../../eval/score.js";
@@ -211,14 +214,13 @@ async function runMatchedCase(
         executor: createSelectedReviewExecutor(
           assignment,
           createOpenCodeReviewExecutor(assignment, {
-            ensureServer: async (port) => {
-              const baseUrl = await ensureServer(port);
-              opencodeBefore = await captureOpenCodeProvenance(port, baseUrl);
-              return baseUrl;
+            prepareServer: async (config, signal) => {
+              const server = await prepareReviewServer(config, signal);
+              opencodeBefore = await captureOpenCodeProvenance(config.server.port);
+              return server;
             },
-            isServerRunning,
             releaseDirectory: releaseOpenCodeDirectory,
-            runReview: async (options, model, reasoning) => {
+            runReview: async (options, model, reasoning, ...args) => {
               const promptOptions: Parameters<typeof resolveReviewPrompts>[0] = {
                 target: options.target,
                 config: options.config,
@@ -229,7 +231,7 @@ async function runMatchedCase(
               const prompts = resolveReviewPrompts(promptOptions);
               opencodePromptSha256 = hashText(prompts.user);
               opencodeContextSha256 = hashText(options.localContext ?? "");
-              return runOpenCodeReview(options, model, reasoning);
+              return runOpenCodeReview(options, model, reasoning, ...args);
             },
           }),
         ),

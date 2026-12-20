@@ -1,21 +1,33 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-// A new location can respond before its agents and providers have finished loading.
+// Opening a location can take time. Only retries share the eight-second budget.
 export async function waitForV2Value<T>(
-  read: () => Promise<T | undefined>,
+  read: (requestSignal: AbortSignal) => Promise<T | undefined>,
   signal: AbortSignal,
 ): Promise<T | undefined> {
-  let deadline: number | undefined;
-  let interval = 100;
-  while (true) {
+  signal.throwIfAborted();
+  const first = await read(signal);
+  signal.throwIfAborted();
+  if (first !== undefined) return first;
+
+  const budget = 8000;
+  const deadline = performance.now() + budget;
+  const retry = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+  // A busy event loop can delay the timeout callback past the deadline.
+  const expired = () => {
     signal.throwIfAborted();
-    const value = await read();
-    if (value !== undefined) return value;
-    // Opening the location itself can take time, especially in large checkouts.
-    deadline ??= performance.now() + 8000;
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) return undefined;
-    await delay(Math.min(interval, remaining), undefined, { signal });
-    interval = Math.min(interval * 2, 1000);
+    return retry.aborted || performance.now() >= deadline;
+  };
+  try {
+    for (let interval = 100; ; interval = Math.min(interval * 2, 1000)) {
+      await delay(interval, undefined, { signal: retry });
+      if (expired()) return undefined;
+      const value = await read(retry);
+      if (expired()) return undefined;
+      if (value !== undefined) return value;
+    }
+  } catch (error) {
+    if (expired()) return undefined;
+    throw error;
   }
 }

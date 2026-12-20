@@ -22,11 +22,13 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
    diffowl init
    ```
 
-OpenCode model IDs have the form `provider/model`. When a review needs the local OpenCode server and the server is not running, DiffOwl starts it. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
+OpenCode model IDs have the form `provider/model`. Reviews and the model picker start the local OpenCode server as needed. Once running, the server stays available to other reviews even if model discovery fails. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
 Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
-OpenCode 2 must listen on `127.0.0.1` and run under your OS account from the installation on `PATH`. DiffOwl verifies the process on each new connection before sending credentials or review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell.
+For status, model discovery and reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. Use the native OpenCode binary or a current npm install of `opencode-ai` or `@opencode/cli`. DiffOwl requires the process it starts to own the listening socket. Upgrade older launchers that spawn a separate server process.
+
+Before restarting either version or sending OpenCode 2 credentials, DiffOwl also verifies that the executable matches the installation on `PATH`. If you replaced the executable, stop the previous server manually and run `diffowl server start`.
 
 For OpenCode 2, DiffOwl uses `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` when configured. Otherwise it creates a random password in `~/.diffowl/opencode/<port>.password` with owner-only permissions on Unix. The password persists across restarts so other checkouts can use the same local server. To rotate it, stop the server, remove that port’s password file and start the server again.
 

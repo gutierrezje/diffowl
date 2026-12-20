@@ -1,6 +1,14 @@
-import type { OpenCodeClient, SessionMessageInfo, V2Event } from "@opencode/client";
+import type {
+  ModelRef,
+  OpenCodeClient,
+  PermissionRule,
+  SessionInfo,
+  SessionMessageInfo,
+  V2Event,
+} from "@opencode/client";
 import { realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { resolveReviewDocument } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
@@ -15,8 +23,8 @@ import type { OpenCodeReviewResult } from "./client.js";
 import { splitOpenCodeModel } from "./model-catalog.js";
 import { loadV2Catalog, resolveV2Model } from "./v2-models.js";
 import { waitForV2Value } from "./v2-readiness.js";
-import { createV2Client, reviewAgent, reviewAgentSystem, reviewPermissions } from "./v2-server.js";
-import type { ServerHealth } from "./server.js";
+import { createV2Client, reviewAgent, reviewPermissions } from "./v2-server.js";
+import type { V2Server } from "./server.js";
 
 const EVENT_TYPES = [
   "session.execution.failed",
@@ -31,33 +39,34 @@ export async function runV2Review(
   options: ReviewOptions,
   requestedModel: string,
   reasoning: ReasoningSelection,
-  health: ServerHealth,
+  server: V2Server,
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, onProgress } = options;
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const client = await createV2Client(config.server.port, health);
-  let sessionId: string | undefined;
-  let promptMayBeRunning = false;
+  let stopPrompt: (() => Promise<string | undefined>) | undefined;
   let stream: AsyncIterator<unknown> | undefined;
   const eventsController = new AbortController();
-  let effectiveModel: string | undefined;
   const usage: ReviewUsage[] = [];
   try {
     signal.throwIfAborted();
+    const client = await createV2Client(config.server.port, server);
     const { system, user } = resolveReviewPrompts(options);
     const agentId = reviewAgent(system);
     // A newly opened location may not have loaded its configured agents yet.
-    const agent = await waitForV2Value(async () => {
-      const agents = await client.agent.list({ location: { directory } }, { signal });
+    const agent = await waitForV2Value(async (requestSignal) => {
+      const agents = await client.agent.list(
+        { location: { directory } },
+        { signal: requestSignal },
+      );
       return agents.data.find((entry) => entry.id === agentId);
     }, signal);
     // Check the effective definition before sending any review content.
     if (
       !agent ||
       agent.mode !== "primary" ||
-      agent.system !== reviewAgentSystem(agentId) ||
+      agent.system !== system ||
       !hasReadOnlyAgentPermissions(agent.permissions)
     ) {
       throw new Error(
@@ -73,17 +82,17 @@ export async function runV2Review(
     );
     const { providerID, modelID } = splitOpenCodeModel(model);
     const diagnostics: string[] = [];
-    const supported =
-      variant === undefined || !metadata?.variants || metadata.variants.includes(variant);
-    if (!supported && variant !== undefined) {
+    const variants = metadata?.variants;
+    const unsupported = variant !== undefined && variants && !variants.includes(variant);
+    if (unsupported) {
       diagnostics.push(
-        `Reasoning variant "${variant}" was requested, but ${model} does not advertise that variant; continuing with provider default. ${formatReasoningVariantGuidance(metadata!.variants!)}`,
+        `Reasoning variant "${variant}" was requested, but ${model} does not advertise that variant; continuing with provider default. ${formatReasoningVariantGuidance(variants)}`,
       );
     }
 
     const permissions = reviewPermissions(options.depth);
     const sessionModel =
-      variant !== undefined && supported
+      variant !== undefined && !unsupported
         ? { id: modelID, providerID, variant }
         : { id: modelID, providerID };
     const session = await client.session.create(
@@ -96,17 +105,8 @@ export async function runV2Review(
       },
       { signal },
     );
-    sessionId = session.id;
-    if (
-      session.agent !== agentId ||
-      !session.permissions ||
-      JSON.stringify(session.permissions) !== JSON.stringify(permissions)
-    ) {
-      throw new Error("OpenCode 2 did not apply the requested review session policy.");
-    }
-    if (session.model?.providerID !== providerID || session.model.id !== modelID) {
-      throw new Error("OpenCode 2 did not apply the requested review model.");
-    }
+    const sessionId = session.id;
+    validateV2Session(session, agentId, permissions, sessionModel);
     onProgress?.({ type: "session", message: "Created review session.", sessionId });
     const eventSignal = AbortSignal.any([signal, eventsController.signal]);
     const iterator = client.event
@@ -121,7 +121,7 @@ export async function runV2Review(
     let promptId = "";
     const send = async (message: string) => {
       signal.throwIfAborted();
-      promptMayBeRunning = true;
+      stopPrompt = () => stopV2Session(client, sessionId);
       const prompt = await client.session.prompt(
         { sessionID: session.id, text: message },
         { signal },
@@ -140,15 +140,12 @@ export async function runV2Review(
           waitForV2Attempt(client, session.id, promptId, eventSignal),
           monitor,
         ]);
-        promptMayBeRunning = false;
-        if (attempt.kind === "failed") throw new Error(`OpenCode session ${attempt.outcome}.`);
-        if (attempt.model.providerID !== providerID) {
-          throw new Error(`OpenCode used an unexpected provider: ${attempt.model.providerID}.`);
-        }
-        if (attempt.model.id !== modelID) {
-          throw new Error(`OpenCode used an unexpected model: ${attempt.model.id}.`);
-        }
-        effectiveModel = `${attempt.model.providerID}/${attempt.model.id}`;
+        stopPrompt = undefined;
+        if (attempt.kind === "failed")
+          throw new Error(
+            `OpenCode session ${attempt.outcome}${attempt.error ? `: ${attempt.error}` : "."}`,
+          );
+        validateAttemptModels(attempt.models, sessionModel);
         usage.push(...attempt.usage);
         return attempt.text;
       },
@@ -165,20 +162,21 @@ export async function runV2Review(
       diagnostics.push(`Schema validation succeeded on attempt ${resolved.attempt}.`);
     const report = { ...resolved.report };
     if (diagnostics.length) report.diagnostics = [...(report.diagnostics ?? []), ...diagnostics];
-    const result: OpenCodeReviewResult = { report, sessionId };
-    if (effectiveModel !== undefined) result.effectiveModel = effectiveModel;
+    const result: OpenCodeReviewResult = { report, sessionId, effectiveModel: model };
     const totalUsage = aggregateReviewUsage(usage);
     if (totalUsage) result.usage = totalUsage;
     return result;
   } catch (error) {
+    // Interrupting the session can outlast the review deadline.
+    const cancelled = options.signal?.aborted;
+    const timedOut = timeout.aborted;
     eventsController.abort();
-    const cleanup =
-      sessionId && promptMayBeRunning ? await stopV2Session(client, sessionId) : undefined;
+    const cleanup = await stopPrompt?.();
     if (cleanup) onWarning?.(cleanup);
     const suffix = cleanup && !onWarning ? ` ${cleanup}` : "";
-    if (options.signal?.aborted)
+    if (cancelled)
       throw new ReviewCancelledError(`Review cancelled by user.${suffix}`, { cause: error });
-    if (timeout.aborted)
+    if (timedOut)
       throw new ReviewTimeoutError(`OpenCode review timed out.${suffix}`, { cause: error });
     if (suffix) {
       const message = error instanceof Error ? error.message : "OpenCode review failed.";
@@ -188,6 +186,42 @@ export async function runV2Review(
   } finally {
     eventsController.abort();
     if (stream?.return) await stream.return().catch(() => {});
+  }
+}
+
+export function validateV2Session(
+  session: Pick<SessionInfo, "agent" | "permissions" | "model">,
+  agentId: string,
+  permissions: readonly PermissionRule[],
+  model: ModelRef,
+) {
+  if (session.agent !== agentId || !isDeepStrictEqual(session.permissions, permissions)) {
+    throw new Error("OpenCode 2 did not apply the requested review session policy.");
+  }
+  if (session.model?.providerID !== model.providerID || session.model.id !== model.id) {
+    throw new Error("OpenCode 2 did not apply the requested review model.");
+  }
+  if (model.variant !== undefined && session.model.variant !== model.variant) {
+    throw new Error("OpenCode 2 did not apply the requested reasoning variant.");
+  }
+}
+
+export function validateAttemptModels(models: readonly ModelRef[], requested: ModelRef) {
+  for (const actual of models) {
+    if (actual.providerID !== requested.providerID) {
+      throw new Error(`OpenCode used an unexpected provider: ${actual.providerID}.`);
+    }
+    if (actual.id !== requested.id) {
+      throw new Error(`OpenCode used an unexpected model: ${actual.id}.`);
+    }
+    // Assistant messages may omit the variant even when the session confirmed it.
+    if (
+      requested.variant !== undefined &&
+      actual.variant !== undefined &&
+      actual.variant !== requested.variant
+    ) {
+      throw new Error(`OpenCode used an unexpected reasoning variant: ${actual.variant}.`);
+    }
   }
 }
 
@@ -310,19 +344,27 @@ export function inspectV2Attempt(messages: readonly SessionMessageInfo[], prompt
   );
   const outcome = messages[idle];
   if (outcome?.type !== "idle") return { kind: "pending" as const };
-  if (outcome.outcome !== "succeeded") return { kind: "failed" as const, outcome: outcome.outcome };
   const assistants = messages
     .slice(start + 1, idle)
     .filter((message) => message.type === "assistant");
+  if (outcome.outcome !== "succeeded") {
+    const error =
+      outcome.outcome === "failed"
+        ? assistants.reverse().find((message) => message.error?.message)?.error?.message
+        : undefined;
+    if (error) return { kind: "failed" as const, outcome: outcome.outcome, error };
+    return { kind: "failed" as const, outcome: outcome.outcome };
+  }
   const final = assistants.at(-1);
   if (!final || final.error)
     throw new Error("OpenCode 2 completed without a successful assistant response.");
+  // An empty successful response is still a candidate for schema repair.
   const text = final.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
-  if (!text) throw new Error("OpenCode 2 completed without an assistant response.");
   const usage = assistants.flatMap((message) =>
     message.tokens ? [{ tokens: message.tokens, cost: message.cost ?? null }] : [],
   );
-  return { kind: "completed" as const, text, model: final.model, usage };
+  const models = assistants.map((message) => message.model);
+  return { kind: "completed" as const, text, models, usage };
 }
 
 type V2CleanupClient = {
@@ -372,9 +414,9 @@ export async function stopV2Session(
 export async function releaseV2Directory(
   directory: string,
   port: number,
-  health: ServerHealth,
+  server: V2Server,
 ): Promise<void> {
-  const client = await createV2Client(port, health);
+  const client = await createV2Client(port, server);
   const target = await realpath(directory);
   const signal = AbortSignal.timeout(5000);
   const locations = await client.debug.location.list({ signal });

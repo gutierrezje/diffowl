@@ -17,11 +17,11 @@ TLC checks that every published review completed, cancellation precludes publica
 
 ## OpenCode 2 transport
 
-With OpenCode 2 on PATH, run the following from the repository root.
+On macOS or Linux with OpenCode 2 on PATH, run the following from the repository root. The cancellation check needs POSIX `SIGINT` delivery. On Windows, [Node terminates the child immediately](https://nodejs.org/docs/latest-v22.x/api/process.html#signal-events), before the CLI can interrupt the review.
 
 ```sh
 pnpm run build
 node verification/opencode-v2.mjs
 ```
 
-This check starts the installed server in a temporary profile, reviews synthetic commits and serves model responses from a loopback HTTP fixture. It checks the selected model, the tools offered at each depth, a schema repair, interruption during a live request, the execution journal, Git cleanup and server shutdown. It requires no provider account. It does not measure model quality.
+This check starts the installed server in a temporary profile, reviews synthetic commits and serves model responses from a loopback HTTP fixture. It checks the selected model, the tools offered at each depth, a schema repair, interruption during a live request, the execution journal, Git cleanup and server shutdown. The interrupted response must close within 10 seconds while the server is still running. It requires no provider account. It does not measure model quality.

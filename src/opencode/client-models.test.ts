@@ -2,16 +2,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as server from "./server.js";
 import { getAvailableModels } from "./models.js";
+import { createVerifiedTransport } from "./connection.js";
 
 const fetchMock = vi.fn();
 const ProviderResponseSchema = z.object({}).passthrough();
 type ProviderResponse = z.input<typeof ProviderResponseSchema>;
 
-function useServerState(running: boolean): void {
-  const health = { healthy: true, version: "1.19.6" };
-  vi.spyOn(server, "getServerHealth")
-    .mockResolvedValueOnce(running ? health : null)
-    .mockResolvedValue(health);
+function useServerState(running: boolean) {
+  const health: server.RunningServer = {
+    protocol: "v1",
+    healthy: true,
+    version: "1.19.6",
+    transport: createVerifiedTransport(4096, async () => false),
+  };
+  vi.spyOn(server, "getRunningServer").mockResolvedValue(running ? health : null);
+  return health;
 }
 
 function useProviderResponse(response: ProviderResponse): void {
@@ -65,8 +70,8 @@ describe("getAvailableModels", () => {
   });
 
   it("starts OpenCode by default before listing models", async () => {
-    useServerState(false);
-    vi.spyOn(server, "ensureServer").mockResolvedValue("http://127.0.0.1:4096");
+    const health = useServerState(false);
+    vi.spyOn(server, "ensureServer").mockResolvedValue(health);
     useProviderResponse({
       connected: ["provider"],
       all: [
@@ -88,6 +93,26 @@ describe("getAvailableModels", () => {
 
     expect(server.ensureServer).toHaveBeenCalledWith(4096);
   });
+
+  it.each([true, false])(
+    "rejects a changed listener when initially running is %s",
+    async (running) => {
+      const health = useServerState(running);
+      if (!running) vi.spyOn(server, "ensureServer").mockResolvedValue(health);
+      const verifiedFetch = vi
+        .spyOn(health.transport, "fetch")
+        .mockRejectedValue(new Error("OpenCode listener changed"));
+      useProviderResponse({
+        connected: ["other"],
+        all: [{ id: "other", models: { model: { id: "model" } } }],
+      });
+
+      await expect(getAvailableModels(4096)).rejects.toThrow("OpenCode listener changed");
+      expect(server.getRunningServer).toHaveBeenCalledWith(4096);
+      expect(verifiedFetch).toHaveBeenCalledOnce();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("ignores malformed provider payloads", async () => {
     useServerState(true);
