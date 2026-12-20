@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ReviewConfidence, ReviewContextDepth, ReviewFocus } from "../config.js";
+import type { ReviewBackend } from "../review/backend-selection.js";
 import type { ReasoningVariant } from "../review/reasoning.js";
 import { ReviewFindingSchema, ReviewTimingSchema } from "../review/types.js";
 import { ReviewUsageSchema } from "../review/usage.js";
@@ -11,6 +12,7 @@ export type EvalRunMode = z.output<typeof EvalRunModeSchema>;
 export interface EvalRunnerOptions {
   mode?: EvalRunMode;
   trials?: number;
+  backend?: ReviewBackend;
   model?: string;
   depth?: ReviewContextDepth;
   reasoning?: ReasoningVariant;

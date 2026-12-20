@@ -98,7 +98,7 @@ describe("buildEvalReport", () => {
       versions: {
         diffowlVersion: "0.3.1",
         nodeVersion: "v22.14.0",
-        opencodeVersion: null,
+        backendVersion: null,
       },
       caseRuns: [
         { evalCase: bugCase!, diffowl: bugRun },
@@ -135,7 +135,7 @@ describe("buildEvalReport", () => {
       trials: 1,
       startedAt: "2026-06-29T00:00:00.000Z",
       finishedAt: "2026-06-29T00:10:00.000Z",
-      versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", opencodeVersion: null },
+      versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", backendVersion: null },
       caseRuns: [{ evalCase: cleanCase!, diffowl: run }],
     });
     const raw = JSON.parse(JSON.stringify(document));
@@ -166,7 +166,7 @@ describe("buildEvalReport", () => {
       versions: {
         diffowlVersion: "0.3.1",
         nodeVersion: "v22.14.0",
-        opencodeVersion: null,
+        backendVersion: null,
       },
       caseRuns: [{ evalCase: evalCase!, diffowl: run }],
     });
@@ -222,7 +222,7 @@ describe("buildEvalReport", () => {
         trials: 1,
         startedAt: "2026-06-29T00:00:00.000Z",
         finishedAt: "2026-06-29T00:01:00.000Z",
-        versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", opencodeVersion: null },
+        versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", backendVersion: null },
         caseRuns: [
           {
             evalCase: bug,
@@ -325,7 +325,7 @@ describe("buildEvalReport", () => {
       versions: {
         diffowlVersion: "0.3.1",
         nodeVersion: "v22.14.0",
-        opencodeVersion: null,
+        backendVersion: null,
       },
       caseRuns: [{ evalCase: identityEvalCase, diffowl: run }],
     });

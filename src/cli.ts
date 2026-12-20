@@ -1513,6 +1513,7 @@ program
   .option("--case <id>", "Run specific case(s) only", collectEvalCaseIds, Array<string>())
   .option("--trials <n>", "Trials per case", "1")
   .option("--mode <mode>", "Run mode: diffowl, baseline, or both", "diffowl")
+  .option("--backend <backend>", `Review backend: ${backendNames.join(", ")} (default: opencode)`)
   .option("--model <id>", "Review model override")
   .option("--depth <depth>", "Review context depth: shallow or default")
   .option("--reasoning <effort>", "Reasoning effort override")
