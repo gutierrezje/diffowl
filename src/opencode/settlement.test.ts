@@ -217,6 +217,7 @@ describe("createReviewSettlementCoordinator", () => {
     { boundary: "idle", initial: metadata, read: tool },
     { boundary: "idle", initial: metadata, read: shorter },
     { boundary: "timeout", initial: unfinished, read: empty },
+    { boundary: "timeout", initial: unfinished, read: { ...shorter, text: unfinished.text } },
   ])(
     "recovers the current reply across $boundary when the stream advances during $read.kind history (case $#)",
     async ({ boundary, initial, read }) => {

@@ -260,6 +260,10 @@ export function createReviewSettlementCoordinator(options: {
       (!read.hadText && streamedText !== undefined);
     if (!advanced) return false;
     const result = usableResult(read);
+    // A prefix can be compatible with the stream but still unable to settle it.
+    if (result.kind === "text" && !result.completed) {
+      return completion !== "streamed" || !looksLikeCompleteStructuredReview(result.text);
+    }
     return result.kind === "empty" || result.kind === "transport-error";
   };
 
