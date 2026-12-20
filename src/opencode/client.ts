@@ -506,9 +506,16 @@ export async function runReview(
             break;
           case "text-part": {
             // Even the first streamed part can clear a draft recovered from history.
+            const previous = attempt.textParts.get(normalized.messageId)?.get(normalized.partId);
             const text = updateTextPart(attempt.textParts, normalized);
             const source = attempt.assistants.get(normalized.messageId);
-            if (source) attempt.settlement.acceptText(text, source);
+            if (source) {
+              const withdrawn =
+                previous && !normalized.text.startsWith(previous)
+                  ? { id: normalized.partId, text: previous }
+                  : undefined;
+              attempt.settlement.acceptText(text, source, withdrawn);
+            }
             break;
           }
           case "assistant-message": {

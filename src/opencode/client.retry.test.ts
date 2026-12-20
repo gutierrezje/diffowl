@@ -169,28 +169,32 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
-  it("recovers a missing marker part even when the body was streamed first", async () => {
-    const marker = "FINAL_REVIEW_JSON\n";
-    const body = valid("CURRENT").slice(marker.length);
-    const result = await review(
-      [
-        (send, id) => {
-          stream(send, reply(id, "A", body, { finish: "" }));
-          send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
-          send(idle);
+  it.each([false, true])(
+    "recovers a missing marker without restoring a withdrawn body (withdrawn=$0)",
+    async (withdrawn) => {
+      const marker = "FINAL_REVIEW_JSON\n";
+      const body = valid("CURRENT").slice(marker.length);
+      const result = await review(
+        [
+          (send, id) => {
+            stream(send, reply(id, "A", body, { finish: "" }));
+            if (withdrawn) stream(send, reply(id, "A", body.slice(0, 5), { finish: "" }));
+            send({ type: "message.updated", properties: { info: reply(id, "A", "").info } });
+            send(idle);
+          },
+          finish,
+        ],
+        {
+          onMessages: (res, id) => {
+            const saved = reply(id, "A", body, { finish: "" });
+            saved.parts.unshift({ ...saved.parts[0]!, id: "marker", text: marker });
+            json(res, [saved]);
+          },
         },
-        finish,
-      ],
-      {
-        onMessages: (res, id) => {
-          const saved = reply(id, "A", body, { finish: "" });
-          saved.parts.unshift({ ...saved.parts[0]!, id: "marker", text: marker });
-          json(res, [saved]);
-        },
-      },
-    );
-    expect(result.review.report.summary).toBe("CURRENT");
-  });
+      );
+      expect(result.review.report.summary).toBe(withdrawn ? "REPAIRED" : "CURRENT");
+    },
+  );
 
   it("keeps a streamed replacement when an unfinished poll repeats the old draft", async () => {
     let sentDraft = false;

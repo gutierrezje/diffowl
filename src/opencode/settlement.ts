@@ -1,6 +1,8 @@
 import { looksLikeCompleteStructuredReview } from "../review/document.js";
 import { ReviewTimeoutError } from "../review/errors.js";
 
+type WithdrawnPart = { id: string; text: string };
+
 export interface ReviewSettlementCoordinator {
   acceptAssistantMessage(
     result: ReviewTextSource & {
@@ -8,7 +10,7 @@ export interface ReviewSettlementCoordinator {
       error: Error | undefined;
     },
   ): boolean;
-  acceptText(text: string, source?: ReviewTextSource): boolean;
+  acceptText(text: string, source?: ReviewTextSource, previousPart?: WithdrawnPart): boolean;
   finish(): void;
   setSessionIdle(idle: boolean): void;
   isSettled(): boolean;
@@ -63,7 +65,7 @@ export function createReviewSettlementCoordinator(options: {
   let fullResponse = "";
   let streamedText: string | undefined;
   let streamRevision: symbol | undefined;
-  let withdrawn: string[] | undefined = [];
+  let withdrawn: Array<{ text: string; part: WithdrawnPart | undefined }> | undefined = [];
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -125,7 +127,11 @@ export function createReviewSettlementCoordinator(options: {
     return true;
   };
 
-  const acceptText = (text: string | undefined, source?: ReviewTextSource | HistoryText) => {
+  const acceptText = (
+    text: string | undefined,
+    source?: ReviewTextSource | HistoryText,
+    previousPart?: WithdrawnPart,
+  ) => {
     const incomingId = source?.messageId;
     if (settled) return false;
     if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
@@ -167,8 +173,9 @@ export function createReviewSettlementCoordinator(options: {
       const previous = fullResponse;
       if (text !== previous && (previous || streamedText !== undefined)) {
         streamRevision = Symbol();
-        if (withdrawn && !text.startsWith(previous) && !withdrawn.includes(previous)) {
-          if (withdrawn.length < MAX_WITHDRAWN_DRAFTS) withdrawn.push(previous);
+        if (withdrawn && (previousPart || !text.startsWith(previous))) {
+          if (withdrawn.length < MAX_WITHDRAWN_DRAFTS)
+            withdrawn.push({ text: previous, part: previousPart });
           else withdrawn = undefined;
         }
       }
@@ -259,12 +266,16 @@ export function createReviewSettlementCoordinator(options: {
       known && result.parts ? preservesParts(known, result.parts) : candidate.startsWith(current);
     if (!compatible) return { kind: "empty" };
     if (candidate === current) return result;
-    const extendsStream = withdrawn?.every(
-      (draft) =>
-        draft.length <= current.length ||
-        (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
-    );
-    return extendsStream ? result : { kind: "empty" };
+    // A recovered marker can shift every offset in the combined text.
+    // Compare a withdrawn part by ID when both snapshots identify it.
+    const safe = withdrawn?.every(({ text, part }) => {
+      const before = part && known?.get(part.id);
+      const after = part && result.parts?.get(part.id);
+      return part && before !== undefined && after !== undefined
+        ? avoidsDraft(part.text, before, after)
+        : avoidsDraft(text, current, candidate);
+    });
+    return safe ? result : { kind: "empty" };
   };
 
   const needsRefresh = (read: HistoryRead) => {
@@ -423,4 +434,10 @@ function preservesParts(known: ReadonlyMap<string, string>, history: ReadonlyMap
     next = remaining.next();
   }
   return next.done;
+}
+
+function avoidsDraft(draft: string, current: string, candidate: string) {
+  return (
+    draft.length <= current.length || (!draft.startsWith(candidate) && !candidate.startsWith(draft))
+  );
 }
