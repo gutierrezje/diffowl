@@ -191,6 +191,14 @@ describe("Git patches in the default review context", () => {
     const rendered = renderReviewContext(context);
     expect(rendered).toContain("-original");
     expect(rendered).toContain("+target");
+
+    const partial = snapshot.diff.raw.slice(0, snapshot.diff.raw.indexOf("+target") + 3);
+    const truncated = parseDiff(partial, ["Git diff output exceeded 2 MB"]);
+    expect(truncated.files).toEqual([
+      { path: "type-change", status: "modified", additions: 0, deletions: 1 },
+    ]);
+    expect(truncated.patches?.[0]?.raw).toContain("new file mode 120000");
+    expect(truncated.patches?.[0]?.raw).not.toContain("\n+ta");
   });
 
   it("includes gitlink patches even when submodule display is configured as log", async () => {
@@ -359,6 +367,25 @@ describe("Git patches in the default review context", () => {
       });
     },
   );
+
+  it("keeps a confirmed mode change even when the first changed line is incomplete", async () => {
+    const { git, put } = await createRepository();
+    await put("script", "original\n");
+    await git("add", "-A");
+    await git("update-index", "--chmod=-x", "script");
+    await git("commit", "--quiet", "-m", "base");
+    await put("script", "replacement\n");
+    await git("add", "-A");
+    await git("update-index", "--chmod=+x", "script");
+    const patch = await git("diff", "--cached", "--patch");
+    const partial = patch.slice(0, patch.indexOf("-original") + 3);
+    const result = parseDiff(partial, ["Git diff output exceeded 2 MB"]);
+    expect(result.files).toEqual([
+      { path: "script", status: "modified", additions: 0, deletions: 0 },
+    ]);
+    expect(result.patches?.[0]?.raw).toContain("new mode 100755");
+    expect(result.patches?.[0]?.raw).not.toContain("\n-or");
+  });
 
   it("does not mistake mode headers for proof of a truncated rename path", async () => {
     const { root, git, put } = await createRepository();

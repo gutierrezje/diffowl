@@ -82,7 +82,10 @@ export function parseDiffPatches(
 function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   const lines = raw.split("\n");
   // A buffer limit can cut any line, including a rename or copy destination.
-  if (truncated) lines.pop();
+  if (truncated) {
+    lines.pop();
+    raw = raw.slice(0, raw.lastIndexOf("\n") + 1);
+  }
   if (lines.length === 0) return null;
   const header = lines[0] ?? "";
   const gitPaths = parseGitDiffLine(header);
@@ -100,6 +103,7 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   let newLine: number | undefined;
   let combinedParents: number | undefined;
   let destinationMode: string | undefined;
+  let hasMetadataChange = false;
   let hasSourcePath = false;
   let hasDestinationPath = false;
 
@@ -120,6 +124,11 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
+      // A mode pair may precede a rename. The following index confirms that
+      // any move headers have already been read, even if the hunk is cut off.
+      if ((destinationMode && line.startsWith("index ")) || line.startsWith("Binary files ")) {
+        hasMetadataChange = true;
+      }
       const mode =
         line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/)?.[1] ??
         line.match(/^(?:new file mode|new mode) (\d{6})$/)?.[1];
@@ -168,12 +177,14 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   }
 
   if (truncated) {
-    // A partial header may hide a move or end before the first change. Only count a
-    // complete move or a same-path patch with at least one complete changed line.
+    // An index line alone carries no reviewable change. A complete creation or
+    // deletion also matters on its own, including either half of a type change.
     if (status === "renamed" || status === "copied") {
       if (!hasSourcePath || !hasDestinationPath) return null;
-    } else if (sourcePath !== path || (additions === 0 && deletions === 0)) {
-      return null;
+    } else {
+      if (sourcePath !== path) return null;
+      if (status === "modified" && !hasMetadataChange && additions === 0 && deletions === 0)
+        return null;
     }
   }
 
