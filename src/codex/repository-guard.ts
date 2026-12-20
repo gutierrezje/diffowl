@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, readlink } from "node:fs/promises";
+import { createReadStream, type BigIntStats } from "node:fs";
+import { lstat, readlink, stat } from "node:fs/promises";
 import { join, posix, relative } from "node:path";
 import { execa } from "execa";
 import {
@@ -103,11 +103,9 @@ export async function captureRepositoryState(
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
-  if (options.sharedPreferencesPath) {
-    const path = relative(directory, options.sharedPreferencesPath);
-    metadataPaths.add(path);
-    if (!statuses.has(path)) statuses.set(path, "!!");
-  }
+  const preferences =
+    options.sharedPreferencesPath && relative(directory, options.sharedPreferencesPath);
+  if (preferences && !statuses.has(preferences)) statuses.set(preferences, "!!");
   // A hook can write state in the project or an enclosing checkout.
   for (const [path, status] of statuses) {
     if (status !== "!!" && status !== "??") continue;
@@ -127,8 +125,13 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        const metadataOnly = options.ignoredPaths === "metadata" && metadataPaths.has(path);
-        const sha256 = await hashPath(directory, path, status, metadataOnly, options.signal);
+        const mode =
+          path === preferences
+            ? "preferences"
+            : options.ignoredPaths === "metadata" && metadataPaths.has(path)
+              ? "metadata"
+              : "content";
+        const sha256 = await hashPath(directory, path, status, mode, options.signal);
         return { path, status, sha256 };
       }),
     );
@@ -226,18 +229,26 @@ async function hashPath(
   directory: string,
   path: string,
   status: string,
-  metadataOnly: boolean,
+  mode: "content" | "metadata" | "preferences",
   signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
   const absolutePath = join(directory, path);
   try {
-    if (metadataOnly) {
-      // Notice replacements, writes and permission changes without opening ignored files.
+    if (mode !== "content") {
       const stats = await lstat(absolutePath, { bigint: true });
-      return digest(
-        `ignored\0${status}\0${stats.dev}\0${stats.ino}\0${stats.mode}\0${stats.size}\0${stats.mtimeNs}\0${stats.ctimeNs}`,
-      );
+      let metadata = fileMetadata(stats);
+      // Preference loading follows the link. Other ignored links stay opaque.
+      if (mode === "preferences" && stats.isSymbolicLink()) {
+        const target = await stat(absolutePath, { bigint: true }).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (isMissingFile(error)) return undefined;
+            throw error;
+          },
+        );
+        metadata += `\0${target ? fileMetadata(target) : "missing"}`;
+      }
+      return digest(`metadata\0${status}\0${metadata}`);
     }
     const stats = await lstat(absolutePath);
     if (stats.isSymbolicLink()) {
@@ -251,6 +262,10 @@ async function hashPath(
     if (isMissingFile(error)) return digest(`missing\0${status}`);
     throw error;
   }
+}
+
+function fileMetadata(stats: BigIntStats): string {
+  return [stats.dev, stats.ino, stats.mode, stats.size, stats.mtimeNs, stats.ctimeNs].join("\0");
 }
 
 async function hashFile(

@@ -373,6 +373,11 @@ async function runAttempt(
           break;
         case "result":
           result = event.result;
+          if (init && result.status === "SUCCESS") {
+            if (result.conversation_id !== init.conversation_id)
+              throw new Error("Antigravity conversation identity changed.");
+            input.onTelemetry?.({ type: "activity", activity: "provider" });
+          }
           break;
       }
     },
@@ -383,9 +388,6 @@ async function runAttempt(
       "Antigravity did not complete the review successfully. Check `agy login --status` and `agy models`.",
     );
   }
-  if (result.conversation_id !== init.conversation_id)
-    throw new Error("Antigravity conversation identity changed.");
-  input.onTelemetry?.({ type: "activity", activity: "provider" });
   return result;
 }
 
