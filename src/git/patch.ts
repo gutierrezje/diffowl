@@ -100,7 +100,6 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   let newLine: number | undefined;
   let combinedParents: number | undefined;
   let destinationMode: string | undefined;
-  let hasFileMetadata = false;
   let hasSourcePath = false;
   let hasDestinationPath = false;
 
@@ -108,14 +107,12 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunk) {
-      hasFileMetadata = true;
       newLine = Number(hunk[1]);
       combinedParents = undefined;
       continue;
     }
     const combinedHunk = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? \1/);
     if (combinedHunk) {
-      hasFileMetadata = true;
       newLine = Number(combinedHunk[2]);
       combinedParents = combinedHunk[1]!.length - 1;
       continue;
@@ -123,10 +120,6 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
-      // A mode change may precede rename headers and cannot establish the path by itself.
-      if (/^(?:index |new file mode |deleted file mode |--- |\+\+\+ )/.test(line)) {
-        hasFileMetadata = true;
-      }
       const mode =
         line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/)?.[1] ??
         line.match(/^(?:new file mode|new mode) (\d{6})$/)?.[1];
@@ -175,11 +168,11 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   }
 
   if (truncated) {
-    // The diff header alone can be ambiguous for paths containing spaces. Extended rename/copy
-    // headers must be complete, or ordinary file metadata must confirm a same-path patch.
+    // A partial header may hide a move or end before the first change. Only count a
+    // complete move or a same-path patch with at least one complete changed line.
     if (status === "renamed" || status === "copied") {
       if (!hasSourcePath || !hasDestinationPath) return null;
-    } else if (!hasFileMetadata || sourcePath !== path) {
+    } else if (sourcePath !== path || (additions === 0 && deletions === 0)) {
       return null;
     }
   }

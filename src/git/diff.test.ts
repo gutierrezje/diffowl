@@ -151,6 +151,11 @@ describe("parseDiff", () => {
     expect(() => parseDiff(raw + "\n", diagnostics)).toThrow("Cannot parse Git diff header");
   });
 
+  it("does not treat a truncated index header as a reviewable change", () => {
+    const raw = "diff --git a/one b/one\nindex 1234567..abcdef0 100644\n--- a/one\n+++ b/one\n";
+    expect(parseDiff(raw, ["Git diff output exceeded 2 MB"]).files).toEqual([]);
+  });
+
   it("does not count an unterminated line in a truncated hunk", () => {
     const raw = "diff --git a/one b/one\n@@ -1 +1,2 @@\n-old\n+complete\n+part";
     const result = parseDiff(raw, ["Git diff output exceeded 2 MB"]);

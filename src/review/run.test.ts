@@ -243,17 +243,23 @@ describe("runReviewPipeline", () => {
     },
   );
 
-  it("rejects a diff cut off before its first patch without calling the reviewer", async () => {
-    const snapshot = makeSnapshot([]);
-    snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
-    const deps = makeDeps(snapshot);
-    await expect(
-      runReviewPipeline(skipInput(deps.executor, { persistEmptyDiff: true }), deps),
-    ).rejects.toThrow(/truncated before any file patch/);
-    expect(deps.executor.execute).not.toHaveBeenCalled();
-    expect(deps.persistSkippedReview).not.toHaveBeenCalled();
-    expect(deps.persistCanonicalReview).not.toHaveBeenCalled();
-  });
+  it.each([{ files: [] }, { files: [codeFile()] }])(
+    "rejects a truncated diff with no included patch (visible files: $files)",
+    async ({ files }) => {
+      const snapshot = makeSnapshot(files);
+      snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+      const deps = makeDeps(snapshot);
+      deps.buildReviewContextFromDiff = defaultReviewPipelineDeps.buildReviewContextFromDiff;
+      const input = skipInput(deps.executor, {
+        config: { ...config, exclude: ["src/**"] },
+        persistEmptyDiff: true,
+      });
+      await expect(runReviewPipeline(input, deps)).rejects.toThrow(/truncated/);
+      expect(deps.executor.execute).not.toHaveBeenCalled();
+      expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+      expect(deps.persistCanonicalReview).not.toHaveBeenCalled();
+    },
+  );
 
   it("persists the resolved base ref and reviewed HEAD from the loaded snapshot", async () => {
     const snapshot = Object.assign(
