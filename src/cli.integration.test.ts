@@ -2318,6 +2318,51 @@ describe("numbered report findings", () => {
 });
 
 describe("diffowl findings summary", () => {
+  it("uses the project root for staged matches when invoked from a subdirectory", async () => {
+    const repo = await createRepo("diffowl-cli-summary-scope-");
+    await commitAll(repo, "initial");
+    await execa("git", ["config", "diff.relative", "true"], { cwd: repo });
+    await mkdir(join(repo, "web"));
+    await writeFile(join(repo, "normal.ts"), "export const value = 1;\n");
+    await execa("git", ["add", "normal.ts"], { cwd: repo });
+    const legacy = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd: repo });
+    const state = await openStateDatabase(join(repo, ".diffowl"));
+    try {
+      const review = insertReview(state.db, {
+        targetKind: "staged",
+        targetCommit: null,
+        diffHash: computeDiffHash(legacy.stdout),
+        model: "provider/model",
+        reasoning: "auto",
+        depth: "default",
+        sessionId: "scope",
+        summary: "seed",
+      });
+      reconcileReviewFindings(state.db, review.id, [
+        {
+          file: "normal.ts",
+          line: 1,
+          severity: "error",
+          confidence: "high",
+          title: "Example finding",
+          body: "Example body",
+          evidence: "seed();",
+        },
+      ]);
+    } finally {
+      closeStateDatabase(state);
+    }
+    const summary = async () => {
+      const result = await execa("node", [cliPath, "findings", "summary", "--format", "json"], {
+        cwd: join(repo, "web"),
+      });
+      return JSON.parse(result.stdout).open_count;
+    };
+    expect(await summary()).toBe(1);
+    await execa("git", ["mv", "normal.ts", "web/normal.ts"], { cwd: repo });
+    expect(await summary()).toBe(0);
+  }, 15_000);
+
   it("surfaces a reachable open finding, then nothing once it is resolved", async () => {
     const repo = await createRepo("diffowl-cli-findings-summary-");
     await writeFile(join(repo, "README.md"), "hello\n", "utf8");

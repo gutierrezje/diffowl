@@ -245,6 +245,11 @@ async function runReviewInCheckout(
       createdAt: pendingOperation.createdAt,
     });
     executionJournal.captureContext(operation);
+    if (snapshot.diff.diagnostics?.length && reviewContext.changedFiles.length === 0) {
+      throw new Error(
+        "Git diff was truncated before any reviewable patch could be read. Review a smaller change.",
+      );
+    }
     // Only the diff and reference locations remain over budget; never truncate them. The check
     // follows context capture so the failed attempt records what was too large.
     const inputChars = frameChars + localContext.length;
@@ -548,6 +553,11 @@ export async function runReviewSkipChecks(
     timings,
     findings: [],
   };
+
+  // A truncated prefix cannot establish that the diff is empty or documentation-only.
+  if (diff.diagnostics?.length) {
+    return { kind: "continue", snapshot, timings, operation };
+  }
 
   if (
     (snapshot.target.kind === "staged" || snapshot.target.kind === "base") &&

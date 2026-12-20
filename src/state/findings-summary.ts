@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { getStagedDiff } from "../git/diff.js";
+import { getLegacyStagedDiff, getStagedDiff, StagedDiffChangedError } from "../git/diff.js";
 import { filterReachableCommits } from "../git/reachability.js";
 import { closeStateDatabase, getStateDbPath, openStateDatabaseForRead } from "./db.js";
 import { trimHookLog } from "../review/retention.js";
@@ -265,8 +265,7 @@ async function resolveReachableCommits(
  *    staging area is per-worktree, so hash equality is the worktree discriminator — no new column
  *    and no per-worktree state.
  *
- * The diff is computed once per call, never per row: one `git diff --staged` per observation would
- * be the whole D-17 budget.
+ * The comparison runs once for all rows, including any legacy check, within one timeout budget.
  */
 async function admitStagedRows(
   diffOwlDir: string,
@@ -274,27 +273,27 @@ async function admitStagedRows(
   cwd: string | undefined,
   readStagedDiff: typeof getStagedDiff,
 ): Promise<SummaryRow[]> {
-  const stagedHash = await computeStagedDiffHash(diffOwlDir, cwd, readStagedDiff);
-  if (stagedHash === null) {
-    return [];
-  }
-  return stagedRows.filter((row) => row.diffHash === stagedHash);
-}
-
-async function computeStagedDiffHash(
-  diffOwlDir: string,
-  cwd: string | undefined,
-  readStagedDiff: typeof getStagedDiff,
-): Promise<string | null> {
+  const deadline = performance.now() + STAGED_DIFF_TIMEOUT_MS;
+  const hashes = new Set<string>();
   try {
     const staged = await readStagedDiff(cwd, { timeoutMs: STAGED_DIFF_TIMEOUT_MS });
-    // Must be computeDiffHash over DiffResult.raw — the same function over the same input that
-    // src/state/persist.ts hashed at review time. Any renormalization here would compare two
-    // different things and make the gate meaningless.
-    return computeDiffHash(staged.raw);
+    if (staged.diagnostics?.length) {
+      await logSummaryDegradation(
+        diffOwlDir,
+        "staged diff truncated",
+        staged.diagnostics.join(" "),
+      );
+      return [];
+    }
+    if (!staged.raw) return [];
+    hashes.add(computeDiffHash(staged.raw));
+    hashes.add(computeDiffHash(staged.raw.replace(/\r?\n$/, "")));
+    if (stagedRows.some((row) => !hashes.has(row.diffHash))) {
+      const legacy = await getLegacyStagedDiff(cwd, staged.raw, deadline);
+      if (legacy) hashes.add(computeDiffHash(legacy.replace(/\r?\n$/, "")));
+    }
   } catch (error) {
-    // Fail closed, not loud: D-03 states that if the staged diff cannot be produced inside the
-    // budget, D-17 wins and nothing is injected. Excluding is the safe direction.
+    // Keep only complete representations obtained within the budget. Excluding is the safe direction.
     //
     // Logged rather than swallowed for a reason specific to this gate. D-04's mitigation for an
     // excluded finding is "still visible via `diffowl findings list`", and that mitigation does not
@@ -303,8 +302,9 @@ async function computeStagedDiffHash(
     // log is the diagnostic channel, and it is structurally incapable of breaking session start
     // because logSummaryDegradation never rejects (see its own catch).
     await logSummaryDegradation(diffOwlDir, "staged diff unavailable", error);
-    return null;
+    if (error instanceof StagedDiffChangedError) return [];
   }
+  return stagedRows.filter((row) => hashes.has(row.diffHash));
 }
 
 /**

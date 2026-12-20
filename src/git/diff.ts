@@ -1,15 +1,20 @@
 import { execa } from "execa";
+import { createHash, type Hash } from "node:crypto";
+import { Transform } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
+import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
-export interface DiffResult {
-  files: DiffFile[];
-  raw: string;
-  summary: string;
-  diagnostics?: string[];
-}
+export {
+  parseDiff,
+  parseDiffPatches,
+  parseGitDiffLine,
+  parseCombinedDiffLine,
+  unescapePath,
+} from "./patch.js";
+export type { DiffFile, DiffPatch, DiffResult } from "./patch.js";
 
 export interface BranchDiffResult {
   baseRef: string;
@@ -30,23 +35,10 @@ export interface CommitComparison {
   scope: "first-parent" | "merge";
 }
 
-interface DiffFileBase {
-  path: string;
-  additions: number;
-  deletions: number;
-}
-
-export type DiffFile =
-  | (DiffFileBase & { status: "added" | "modified" | "deleted" })
-  | (DiffFileBase & { status: "renamed"; oldPath: string });
-
-type DiffFileDraft = DiffFileBase & {
-  sourcePath: string;
-  status: DiffFile["status"];
-};
-
 interface GitDiffSpawnOptions {
+  stdout?: { transform: Transform };
   maxBuffer: number;
+  stripFinalNewline: false;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeout?: number;
@@ -81,7 +73,12 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
       const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
       return collectGitDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, { env });
     });
-    return { baseCommit, headCommit, diff: parseDiff(raw.stdout, raw.diagnostics), scope: "merge" };
+    return {
+      baseCommit,
+      headCommit,
+      diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+      scope: "merge",
+    };
   }
   const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
@@ -91,7 +88,7 @@ export async function getCommitComparison(ref: string, cwd?: string): Promise<Co
   return {
     baseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics),
+    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
     scope: "first-parent",
   };
 }
@@ -164,7 +161,7 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
     baseCommit,
     mergeBaseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics),
+    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
   };
 }
 
@@ -232,19 +229,140 @@ export interface StagedDiffOptions {
   timeoutMs?: number;
 }
 
-/**
- * Get the diff for staged changes
- */
+const STAGED_DIFF = ["diff", "--staged", "--stat", "--patch"] as const;
+
 export async function getStagedDiff(
   cwd?: string,
   options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
-  const raw = await collectGitDiff(
-    ["diff", "--staged", "--stat", "--patch"],
-    cwd,
-    options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
+  const raw = await collectGitDiff(STAGED_DIFF, cwd, options);
+  return parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+}
+
+export class StagedDiffChangedError extends Error {}
+
+/** Old staged reviews used Git's configured prefixes, submodule format and relative paths. */
+export async function getLegacyStagedDiff(
+  cwd: string | undefined,
+  current: string,
+  deadline: number,
+): Promise<string | null> {
+  const remaining = () => {
+    const ms = Math.floor(deadline - performance.now());
+    if (ms <= 0) throw new Error("Timed out checking the legacy staged diff");
+    return ms;
+  };
+  const config = await execa(
+    "git",
+    ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix|submodule|relative)$"],
+    {
+      cwd: cwd ?? process.cwd(),
+      timeout: remaining(),
+      reject: false,
+    },
   );
-  return parseDiff(raw.stdout, raw.diagnostics);
+  if (config.exitCode === 1) return null;
+  if (config.failed) throw config;
+
+  let relativePrefix = "";
+  if (/^diff\.relative(?:\s|$)/m.test(config.stdout)) {
+    const relative = await execa("git", ["config", "--type=bool", "--get", "diff.relative"], {
+      cwd: cwd ?? process.cwd(),
+      timeout: remaining(),
+    });
+    if (relative.stdout === "true") {
+      const prefix = await execa("git", ["rev-parse", "--show-prefix"], {
+        cwd: cwd ?? process.cwd(),
+        timeout: remaining(),
+        stripFinalNewline: false,
+        encoding: "buffer",
+      });
+      relativePrefix = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(prefix.stdout)
+        .replace(/\n$/, "");
+    }
+  }
+
+  // Git emits one colon-prefixed raw record per change before the diffstat.
+  // Full object IDs, modes and paths identify the patch even if a hook swaps
+  // the index for one read and restores it before the next.
+  const read = async (legacyFormat: boolean) => {
+    const records = createHash("sha256");
+    const { stdout, diagnostics } = await collectGitDiff(
+      [...STAGED_DIFF, "--raw", "--no-abbrev"],
+      cwd,
+      {
+        timeoutMs: remaining(),
+        legacyFormat,
+        records,
+        recordPrefix: relativePrefix ? (legacyFormat ? relativePrefix : "") : undefined,
+      },
+    );
+    if (diagnostics.length) throw new Error(diagnostics.join(" "));
+    return { records: records.digest("hex"), patch: stdout };
+  };
+  const legacy = await read(true);
+  const confirmed = await read(false);
+  if (confirmed.patch !== current || (!relativePrefix && legacy.records !== confirmed.records)) {
+    throw new StagedDiffChangedError("Staged diff changed during the legacy comparison");
+  }
+  // A relative legacy view can omit changes outside the working directory. Its
+  // hash is usable only when it covers the same full index as the confirmed patch.
+  if (legacy.records !== confirmed.records) return null;
+  return legacy.patch;
+}
+
+// Consume the raw preamble before Execa applies the patch byte limit.
+// A single record can span chunks, and the first patch chunk can also contain records.
+function separateRawRecords(records: Hash, prefix?: string): Transform {
+  let lineStart = true;
+  let inPatch = false;
+  let pending: Buffer = Buffer.alloc(0);
+  const hashRecords = (chunk: Buffer) => {
+    if (prefix === undefined) {
+      records.update(chunk);
+      return;
+    }
+    // Git quotes tabs, newlines and other special path bytes in raw records. Decode
+    // each complete record before adding the working-directory prefix.
+    const data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    let start = 0;
+    for (let end = data.indexOf(0x0a); end !== -1; end = data.indexOf(0x0a, start)) {
+      const line = data.subarray(start, end);
+      const text = line.toString("utf8");
+      if (!Buffer.from(text).equals(line)) throw new Error("Cannot compare a non-UTF-8 Git path");
+      const [header, ...paths] = text.split("\t");
+      if (!header?.startsWith(":") || paths.length < 1 || paths.length > 2) {
+        throw new Error("Invalid Git raw diff record");
+      }
+      const names = paths.map((path) => unescapePath(path, true));
+      records.update(JSON.stringify([header, ...names.map((path) => prefix + path)]) + "\n");
+      start = end + 1;
+    }
+    pending = data.subarray(start);
+  };
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      if (inPatch) return done(null, chunk);
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (lineStart && chunk[offset] !== 0x3a) {
+          inPatch = true;
+          break;
+        }
+        const newline = chunk.indexOf(0x0a, offset);
+        lineStart = newline !== -1;
+        offset = lineStart ? newline + 1 : chunk.length;
+      }
+      try {
+        hashRecords(chunk.subarray(0, offset));
+        if (inPatch && pending.length) throw new Error("Incomplete Git raw diff record");
+        done(null, chunk.subarray(offset));
+      } catch (error) {
+        done(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+  });
 }
 
 /**
@@ -252,12 +370,25 @@ export async function getStagedDiff(
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
  * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
  * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(
-  [subcommand, ...options]: [string, ...string[]],
+  [subcommand, ...options]: readonly [string, ...string[]],
   cwd?: string,
-  { timeoutMs, env }: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
-): Promise<{ stdout: string; diagnostics: string[] }> {
+  {
+    timeoutMs,
+    env,
+    legacyFormat,
+    records,
+    recordPrefix,
+  }: {
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    legacyFormat?: boolean;
+    records?: Hash;
+    recordPrefix?: string | undefined;
+  } = {},
+): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
     "-c",
     "diff.noprefix=false",
@@ -266,9 +397,16 @@ async function collectGitDiff(
     subcommand,
     "--no-ext-diff",
     "--no-color",
+    ...(legacyFormat ? [] : ["--no-relative"]),
+    ...(legacyFormat ? [] : ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]),
+    "--ignore-submodules=none",
     ...options,
   ];
-  const spawnOptions: GitDiffSpawnOptions = { maxBuffer: MAX_DIFF_OUTPUT_BYTES };
+  const spawnOptions: GitDiffSpawnOptions = {
+    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    stripFinalNewline: false,
+  };
+  if (records) spawnOptions.stdout = { transform: separateRawRecords(records, recordPrefix) };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }
@@ -288,12 +426,15 @@ async function collectGitDiff(
 
   try {
     const { stdout } = await subprocess;
-    return { stdout, diagnostics: [] };
+    return { stdout: z.string().parse(stdout), diagnostics: [] };
   } catch (err) {
     const maxBufferError = MaxBufferErrorSchema.safeParse(err);
     if (maxBufferError.success) {
+      const stdout = maxBufferError.data.stdout;
       return {
-        stdout: maxBufferError.data.stdout,
+        stdout,
+        confirmedEmptyId:
+          timeoutMs === undefined ? await confirmEmptyBlob(stdout, cwd, env) : undefined,
         diagnostics: [
           `Git diff output exceeded ${formatBytes(MAX_DIFF_OUTPUT_BYTES)}; review context includes the truncated output captured before the limit.`,
         ],
@@ -303,6 +444,24 @@ async function collectGitDiff(
   } finally {
     if (backstop !== undefined) clearTimeout(backstop);
   }
+}
+
+// Only the trailing incomplete section can need object verification. Keep
+// Git's normal patch format and byte budget, including for legacy staged hashes.
+async function confirmEmptyBlob(raw: string, cwd?: string, env?: NodeJS.ProcessEnv) {
+  const index = raw.lastIndexOf("\nindex ");
+  if (index < 0 || index < raw.lastIndexOf("\ndiff --")) return;
+  const ids = raw.slice(index + 1).match(/^index ([a-f0-9]{4,64})\.\.([a-f0-9]{4,64})\r?\n/);
+  if (!ids) return;
+  const prefix = /^0+$/.test(ids[1]!) ? ids[2]! : /^0+$/.test(ids[2]!) ? ids[1]! : undefined;
+  if (!prefix || !emptyBlobIds.some((id) => id.startsWith(prefix))) return;
+  const { stdout, failed } = await execa("git", ["rev-parse", "--disambiguate=" + prefix], {
+    cwd: cwd ?? process.cwd(),
+    env: env ?? {},
+    reject: false,
+  });
+  // Multiple matches are newline-separated. Only a unique empty blob is proof.
+  return !failed && emptyBlobIds.includes(stdout) ? prefix : undefined;
 }
 
 /**
@@ -419,243 +578,9 @@ export async function hasCommits(): Promise<boolean> {
   }
 }
 
-export function parseDiff(raw: string, diagnostics: string[] = []): DiffResult {
-  const drafts: DiffFileDraft[] = [];
-  const lines = raw.split(/\r?\n/).map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-  let combinedParentCount: number | undefined;
-
-  for (const line of lines) {
-    // Parse diff --git a/path b/path
-    const gitDiffPaths = parseGitDiffLine(line);
-    if (gitDiffPaths) {
-      combinedParentCount = undefined;
-      drafts.push({
-        sourcePath: gitDiffPaths.pathA,
-        path: gitDiffPaths.pathB,
-        status: "modified",
-        additions: 0,
-        deletions: 0,
-      });
-      continue;
-    }
-
-    // Parse diff --cc path / diff --combined path
-    const combinedPath = parseCombinedDiffLine(line);
-    if (combinedPath) {
-      combinedParentCount = undefined;
-      drafts.push({
-        sourcePath: combinedPath,
-        path: combinedPath,
-        status: "modified",
-        additions: 0,
-        deletions: 0,
-      });
-      continue;
-    }
-
-    const combinedHunk = line.match(/^(@{3,}) /);
-    if (combinedHunk) {
-      combinedParentCount = combinedHunk[1]!.length - 1;
-      continue;
-    }
-
-    const lastFile = drafts[drafts.length - 1];
-    if (lastFile) {
-      if (line.startsWith("rename to ")) {
-        lastFile.path = unescapePath(line.slice("rename to ".length));
-        lastFile.status = "renamed";
-        continue;
-      }
-
-      // Detect new files
-      if (line === "--- /dev/null") {
-        lastFile.status = "added";
-        continue;
-      }
-
-      // Detect deleted files
-      if (line === "+++ /dev/null") {
-        lastFile.status = "deleted";
-        continue;
-      }
-
-      if (combinedParentCount !== undefined) {
-        const prefix = line.slice(0, combinedParentCount);
-        if (prefix.length !== combinedParentCount || !/^[ +-]+$/.test(prefix)) continue;
-        if (prefix.includes("+")) {
-          lastFile.additions++;
-        } else if (prefix.includes("-")) {
-          lastFile.deletions++;
-        }
-      } else if (line.startsWith("+") && !line.startsWith("+++")) {
-        lastFile.additions++;
-      } else if (line.startsWith("-") && !line.startsWith("---")) {
-        lastFile.deletions++;
-      }
-    }
-  }
-
-  const files = drafts.map(finalizeDiffFile);
-  const summary = files
-    .map((file) => {
-      const path = file.status === "renamed" ? `${file.oldPath} -> ${file.path}` : file.path;
-      return `${statusSymbol(file.status)} ${path} (+${file.additions}/-${file.deletions})`;
-    })
-    .join("\n");
-
-  const result: DiffResult = { files, raw, summary };
-  if (diagnostics.length > 0) {
-    result.diagnostics = diagnostics;
-  }
-  return result;
-}
-
-function finalizeDiffFile(draft: DiffFileDraft): DiffFile {
-  const { sourcePath, path, status, additions, deletions } = draft;
-  if (status === "renamed") {
-    return { oldPath: sourcePath, path, status, additions, deletions };
-  }
-  return { path, status, additions, deletions };
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
-}
-
-export function parseGitDiffLine(line: string): { pathA: string; pathB: string } | null {
-  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-  if (!cleanLine.startsWith("diff --git ")) return null;
-  const content = cleanLine.slice("diff --git ".length);
-
-  const paths: string[] = [];
-  let i = 0;
-
-  while (i < content.length && paths.length < 2) {
-    // Skip whitespace
-    while (i < content.length && content[i] === " ") {
-      i++;
-    }
-    if (i >= content.length) break;
-
-    if (content[i] === '"') {
-      // Quoted/Escaped path
-      i++; // Skip open quote
-      const start = i;
-      while (i < content.length) {
-        if (content[i] === '"') {
-          break;
-        }
-        if (content[i] === "\\" && i + 1 < content.length) {
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      paths.push(decodeGitQuotedPath(content.slice(start, i)));
-      i++; // Skip close quote
-    } else {
-      // Unquoted path (extends to next space or end of string)
-      let start = i;
-      while (i < content.length && content[i] !== " ") {
-        i++;
-      }
-      paths.push(content.slice(start, i));
-    }
-  }
-
-  if (paths.length !== 2) return null;
-
-  let pathA = paths[0] ?? "";
-  let pathB = paths[1] ?? "";
-
-  // Robustly handle prefixes: check if both paths start with a prefix character in [abciow] followed by a slash
-  // and the prefix characters are different (since standard, mnemonic, etc. prefixes differ).
-  const matchA = pathA.match(/^([abciow])\//);
-  const matchB = pathB.match(/^([abciow])\//);
-
-  if (matchA && matchB && matchA[1] !== matchB[1]) {
-    pathA = pathA.slice(2);
-    pathB = pathB.slice(2);
-  } else if (pathA.startsWith("a/") && pathB.startsWith("b/")) {
-    pathA = pathA.slice(2);
-    pathB = pathB.slice(2);
-  }
-
-  return { pathA, pathB };
-}
-
-export function parseCombinedDiffLine(line: string): string | null {
-  const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-  let content = "";
-  if (cleanLine.startsWith("diff --cc ")) {
-    content = cleanLine.slice("diff --cc ".length);
-  } else if (cleanLine.startsWith("diff --combined ")) {
-    content = cleanLine.slice("diff --combined ".length);
-  } else {
-    return null;
-  }
-
-  return unescapePath(content);
-}
-
-export function unescapePath(content: string): string {
-  if (content.startsWith('"') && content.endsWith('"')) {
-    return decodeGitQuotedPath(content.slice(1, -1));
-  }
-  return content;
-}
-
-function decodeGitQuotedPath(content: string): string {
-  const escapes = new Map([
-    ['"', '"'],
-    ["\\", "\\"],
-    ["a", "\x07"],
-    ["b", "\b"],
-    ["t", "\t"],
-    ["n", "\n"],
-    ["v", "\v"],
-    ["f", "\f"],
-    ["r", "\r"],
-  ]);
-  let path = "";
-  let i = 0;
-
-  while (i < content.length) {
-    if (content[i] !== "\\" || i + 1 >= content.length) {
-      path += content[i] ?? "";
-      i++;
-      continue;
-    }
-
-    const bytes: number[] = [];
-    while (content[i] === "\\" && /^[0-7]{3}/.test(content.slice(i + 1, i + 4))) {
-      bytes.push(Number.parseInt(content.slice(i + 1, i + 4), 8));
-      i += 4;
-    }
-    if (bytes.length > 0) {
-      path += Buffer.from(bytes).toString("utf-8");
-      continue;
-    }
-
-    path += escapes.get(content[i + 1] ?? "") ?? content[i + 1] ?? "";
-    i += 2;
-  }
-
-  return path;
-}
-
-function statusSymbol(status: DiffFile["status"]): string {
-  switch (status) {
-    case "added":
-      return "+";
-    case "deleted":
-      return "-";
-    case "renamed":
-      return ">";
-    default:
-      return "~";
-  }
 }
 
 const DOC_EXTENSIONS = new Set([".md", ".txt", ".rst", ".adoc"]);
