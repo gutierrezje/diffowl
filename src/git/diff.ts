@@ -1,4 +1,6 @@
 import { execa } from "execa";
+import { createHash, type Hash } from "node:crypto";
+import { Transform } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
@@ -34,6 +36,7 @@ export interface CommitComparison {
 }
 
 interface GitDiffSpawnOptions {
+  stdout?: { transform: Transform };
   maxBuffer: number;
   stripFinalNewline: false;
   cwd?: string;
@@ -260,21 +263,45 @@ export async function getLegacyStagedDiff(
   // Full object IDs, modes and paths identify the patch even if a hook swaps
   // the index for one read and restores it before the next.
   const read = async (legacyFormat: boolean) => {
+    const records = createHash("sha256");
     const { stdout, diagnostics } = await collectGitDiff(
       [...STAGED_DIFF, "--raw", "--no-abbrev"],
       cwd,
-      { timeoutMs: remaining(), legacyFormat },
+      { timeoutMs: remaining(), legacyFormat, records },
     );
     if (diagnostics.length) throw new Error(diagnostics.join(" "));
-    const records = stdout.match(/^(?::[^\n]*\n)+/)?.[0] ?? "";
-    return { records, patch: stdout.slice(records.length) };
+    return { records: records.digest("hex"), patch: stdout };
   };
   const legacy = await read(true);
   const confirmed = await read(false);
-  if (!legacy.records || legacy.records !== confirmed.records || confirmed.patch !== current) {
+  if (legacy.records !== confirmed.records || confirmed.patch !== current) {
     throw new StagedDiffChangedError("Staged diff changed during the legacy comparison");
   }
   return legacy.patch;
+}
+
+// Consume the raw preamble before Execa applies the patch byte limit.
+// A single record can span chunks, and the first patch chunk can also contain records.
+function separateRawRecords(records: Hash): Transform {
+  let lineStart = true;
+  let inPatch = false;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      if (inPatch) return done(null, chunk);
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (lineStart && chunk[offset] !== 0x3a) {
+          inPatch = true;
+          break;
+        }
+        const newline = chunk.indexOf(0x0a, offset);
+        lineStart = newline !== -1;
+        offset = lineStart ? newline + 1 : chunk.length;
+      }
+      records.update(chunk.subarray(0, offset));
+      done(null, chunk.subarray(offset));
+    },
+  });
 }
 
 /**
@@ -291,7 +318,8 @@ async function collectGitDiff(
     timeoutMs,
     env,
     legacyFormat,
-  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; legacyFormat?: boolean } = {},
+    records,
+  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; legacyFormat?: boolean; records?: Hash } = {},
 ): Promise<{ stdout: string; diagnostics: string[] }> {
   const args = [
     "-c",
@@ -310,6 +338,7 @@ async function collectGitDiff(
     maxBuffer: MAX_DIFF_OUTPUT_BYTES,
     stripFinalNewline: false,
   };
+  if (records) spawnOptions.stdout = { transform: separateRawRecords(records) };
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }
@@ -329,7 +358,7 @@ async function collectGitDiff(
 
   try {
     const { stdout } = await subprocess;
-    return { stdout, diagnostics: [] };
+    return { stdout: z.string().parse(stdout), diagnostics: [] };
   } catch (err) {
     const maxBufferError = MaxBufferErrorSchema.safeParse(err);
     if (maxBufferError.success) {
