@@ -9,6 +9,7 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
   const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
   const imports: string[] = [];
   const exportTargets = new Map<string, string>();
+  const imported = importedNames(ts, file);
   const topLevel: Declaration[] = [];
   const nested: Declaration[] = [];
   const visit = (node: tsType.Node) => {
@@ -23,7 +24,12 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
           const original = element.propertyName?.text ?? element.name.text;
           exportTargets.set(
             element.name.text,
-            JSON.stringify(["named", original, source, node.isTypeOnly || element.isTypeOnly]),
+            JSON.stringify([
+              "named",
+              source === null ? (imported.get(original) ?? original) : original,
+              source,
+              node.isTypeOnly || element.isTypeOnly,
+            ]),
           );
         }
       } else if (clause && ts.isNamespaceExport(clause)) {
@@ -35,7 +41,11 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
       ts.isSourceFile(node.parent) &&
       ts.isIdentifier(node.expression)
     ) {
-      exportTargets.set("default", JSON.stringify(["named", node.expression.text, null, false]));
+      // A default expression captures the value. A named export alias stays live.
+      exportTargets.set(
+        "default",
+        JSON.stringify(["expression", imported.get(node.expression.text) ?? node.expression.text]),
+      );
     }
     if (
       ts.isImportDeclaration(node) ||
@@ -75,6 +85,33 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
   visit(file);
   // Methods in one class must not consume the excerpt budget before later module exports.
   return { imports, declarations: topLevel.concat(nested), exportTargets };
+}
+
+// Imports may appear after a local export in the same module.
+function importedNames(ts: typeof tsType, file: tsType.SourceFile) {
+  const bindings = new Map<string, [string, string, boolean]>();
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+      continue;
+    const clause = statement.importClause;
+    if (!clause) continue;
+    const source = statement.moduleSpecifier.text;
+    if (clause.name) bindings.set(clause.name.text, [source, "default", clause.isTypeOnly]);
+    const named = clause.namedBindings;
+    if (!named) continue;
+    if (ts.isNamespaceImport(named)) {
+      bindings.set(named.name.text, [source, "*", clause.isTypeOnly]);
+    } else {
+      for (const item of named.elements) {
+        bindings.set(item.name.text, [
+          source,
+          item.propertyName?.text ?? item.name.text,
+          clause.isTypeOnly || item.isTypeOnly,
+        ]);
+      }
+    }
+  }
+  return bindings;
 }
 
 function namedDeclaration(ts: typeof tsType, node: tsType.Node) {

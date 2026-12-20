@@ -77,8 +77,13 @@ export async function analyzeSource(
     } else if (original === "parse-failed") {
       degradations.push(parserFailure);
     } else if (original && parsed.exportTargets) {
-      for (const [name, target] of parsed.exportTargets) {
-        if (original.exportTargets?.get(name) !== target) changedExports.push(name);
+      const names = new Set([
+        ...parsed.exportTargets.keys(),
+        ...(original.exportTargets?.keys() ?? []),
+      ]);
+      for (const name of names) {
+        if (original.exportTargets?.get(name) !== parsed.exportTargets.get(name))
+          changedExports.push(name);
       }
     }
   }

@@ -379,11 +379,16 @@ function referenceQueries(
     const candidates = new Set([...changedNames, ...termsByExport.keys()]);
     const selected = new Set<string>();
     for (const name of candidates) {
-      const term = termsByExport.get(name);
-      if (!term || term.length < 3 || (selected.size >= 4 && !selected.has(term))) continue;
-      // A star re-export forwards named exports but excludes the default.
       const direct = sites.direct.get(name) ?? [];
-      const indirect = name === "default" ? sites.namespace : sites.namespace.concat(sites.stars);
+      // A removed export can still have stale direct importers. Only use
+      // indirect evidence for bindings the module still exports.
+      const term = termsByExport.get(name) ?? name;
+      if (term.length < 3 || (selected.size >= 4 && !selected.has(term))) continue;
+      const indirect = !termsByExport.has(name)
+        ? []
+        : name === "default"
+          ? sites.namespace
+          : sites.namespace.concat(sites.stars);
       if (!direct.length && !indirect.length) continue;
       const edited = changed.has(name);
       const queries = edited ? changedExports : fallback;

@@ -722,6 +722,21 @@ describe("buildReviewContext", () => {
   it.each([
     ["source", 'export { price } from "./fees.js";', 'export { price } from "./costs.js";'],
     [
+      "removed public name",
+      'export { price } from "./fees.js";',
+      'export { price as cost } from "./fees.js";',
+    ],
+    [
+      "changed import",
+      'export { local as price };\nimport { price as local } from "./fees.js";',
+      'export { local as price };\nimport { price as local } from "./costs.js";',
+    ],
+    [
+      "live default",
+      "let price = 1;\nexport default price;\nprice++;",
+      "let price = 1;\nexport { price as default };\nprice++;",
+    ],
+    [
       "deleted alias",
       'export { alpha, bravo, charlie, delta,\n  oldName as\n  price\n} from "./fees.js";',
       'export { alpha, bravo, charlie, delta,\n  price\n} from "./fees.js";',
@@ -736,8 +751,9 @@ describe("buildReviewContext", () => {
     async (kind, before, after) => {
       const root = await createGitRepository();
       process.chdir(root);
-      const prefix =
-        kind === "source" ? "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;\n" : "";
+      const prefix = before.includes("alpha")
+        ? ""
+        : "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;\n";
       await writeFile("api.ts", prefix + before + "\n");
       await writeFile(
         "fees.ts",
@@ -748,7 +764,8 @@ describe("buildReviewContext", () => {
       for (let i = 0; i < 8; i++) {
         await writeFile(`barrel${i}.ts`, 'export * from "./api.js";\n');
       }
-      await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price);\n');
+      const clause = kind === "live default" ? "price" : "{ price }";
+      await writeFile("z-caller.ts", `import ${clause} from "./api.js";\ncharge(price);\n`);
       await commitAll(root, "base");
       await writeFile("api.ts", prefix + after + "\n");
       await execa("git", ["add", "api.ts"]);
