@@ -15,7 +15,6 @@ import {
   resolveSpecifier,
   type BlobOid,
   type ImportBinding,
-  type ImportClause,
   type ModuleBindings,
 } from "./ast/module-bindings.js";
 import { loadTypescript } from "./ast/load-typescript.js";
@@ -72,7 +71,6 @@ type QueryOverlay = {
 
 type ImportSiteHit = {
   importer: string;
-  target: string;
   binding: ImportBinding;
 };
 
@@ -83,8 +81,7 @@ type SnapshotKey =
 
 type ReferenceQuery = {
   term: string;
-  target: string;
-  symbol?: string;
+  hits: readonly ImportSiteHit[];
 };
 
 type PendingReference = {
@@ -282,7 +279,7 @@ function invertImports(
       if (!resolved) continue;
       const target = overlay.aliases.get(resolved) ?? resolved;
       const hits = inverted.get(target) ?? [];
-      hits.push({ importer, target, binding });
+      hits.push({ importer, binding });
       inverted.set(target, hits);
     }
   }
@@ -309,11 +306,7 @@ async function referencesFromGraph(
   for (const query of referenceQueries(graph, changedFiles, inverted)) {
     // Only terms with visible import sites spend the budget.
     if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
-    for (const hit of inverted.get(query.target) ?? []) {
-      if (query.symbol) {
-        const names = importedNames(hit.binding.clause);
-        if (names !== "all" && !names.includes(query.symbol)) continue;
-      }
+    for (const hit of query.hits) {
       const key = [query.term, hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
@@ -349,57 +342,71 @@ function referenceQueries(
     const hits = inverted.get(target);
     if (!hits || !isTsModulePath(target)) continue;
     // The graph resolves exact paths, including short names such as db.ts.
-    modules.push({ term: basename(target, extname(target)), target });
+    modules.push({ term: basename(target, extname(target)), hits });
     const oid = graph.files.get(target);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
-    const exportedNames = new Set(
-      bindings.exports.flatMap((binding) => {
-        if (binding.kind === "named") return [binding.name];
-        if (binding.kind === "default" && binding.name) return [binding.name];
-        return [];
-      }),
-    );
-
-    let visible = new Set<string>();
-    for (const hit of hits) {
-      const names = importedNames(hit.binding.clause);
-      if (names === "all") {
-        visible = exportedNames;
-        break;
-      }
-      for (const name of names) visible.add(name);
+    // The term shown to reviewers is the declaration name. Imports use the public
+    // export name, which stays "default" even when a caller chooses a local alias.
+    const exportsByTerm = new Map<string, Set<string>>();
+    for (const binding of bindings.exports) {
+      if (binding.kind === "star" || !binding.name) continue;
+      const names = exportsByTerm.get(binding.name) ?? new Set<string>();
+      names.add(binding.kind === "default" ? "default" : binding.name);
+      exportsByTerm.set(binding.name, names);
     }
+    const sites = importSitesByName(hits);
     const changed = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
-    const candidates = new Set([...changed, ...exportedNames]);
+    const candidates = new Set([...changed, ...exportsByTerm.keys()]);
     let selected = 0;
-    for (const symbol of candidates) {
-      if (symbol.length < 3 || !exportedNames.has(symbol) || !visible.has(symbol)) continue;
-      const query = { term: symbol, target, symbol };
-      if (changed.has(symbol)) changedExports.push(query);
-      else fallback.push(query);
+    for (const term of candidates) {
+      const names = exportsByTerm.get(term);
+      if (!names || term.length < 3) continue;
+      let matches = sites.namespace;
+      for (const name of names) {
+        // A star re-export forwards every named export except default.
+        const stars = name === "default" ? [] : sites.stars;
+        matches = matches.concat(stars, sites.direct.get(name) ?? []);
+      }
+      if (!matches.length) continue;
+      const queries = changed.has(term) ? changedExports : fallback;
+      queries.push({ term, hits: matches });
       if (++selected === 4) break;
     }
   }
   return modules.concat(changedExports, fallback);
 }
 
-function importedNames(clause: ImportClause): string[] | "all" {
-  switch (clause.kind) {
-    case "named":
-      return clause.names;
-    case "default":
-      return [clause.local];
-    case "namespace":
-    case "export-star":
-      return "all";
-    case "side-effect":
-      return [];
-    default: {
-      const _exhaustive: never = clause;
-      return _exhaustive;
+function importSitesByName(hits: readonly ImportSiteHit[]) {
+  const direct = new Map<string, ImportSiteHit[]>();
+  const namespace: ImportSiteHit[] = [];
+  const stars: ImportSiteHit[] = [];
+  for (const hit of hits) {
+    const clause = hit.binding.clause;
+    switch (clause.kind) {
+      case "namespace":
+        namespace.push(hit);
+        break;
+      case "export-star":
+        stars.push(hit);
+        break;
+      case "named":
+      case "default":
+        for (const name of clause.kind === "default" ? ["default"] : clause.names) {
+          const sites = direct.get(name) ?? [];
+          sites.push(hit);
+          direct.set(name, sites);
+        }
+        break;
+      case "side-effect":
+        break;
+      default: {
+        const _exhaustive: never = clause;
+        return _exhaustive;
+      }
     }
   }
+  return { direct, namespace, stars };
 }
 
 function resolutionPaths(graph: ImpactGraph, overlay: QueryOverlay): ReadonlySet<string> {

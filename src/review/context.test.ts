@@ -674,6 +674,28 @@ describe("buildReviewContext", () => {
     ).toContainEqual(expect.objectContaining({ path: "src/consumer.ts" }));
   });
 
+  it("separates aliased default imports from named exports and star re-exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "export default function Widget() { return 1; }\nexport const View = 1;\n";
+    await writeFile("widget.ts", source);
+    await writeFile("alias.ts", 'import View from "./widget.js";\n');
+    await writeFile("named.ts", 'import { default as View } from "./widget.js";\n');
+    await writeFile("barrel.ts", 'export * from "./widget.js";\n');
+    await commitAll(root, "base");
+    await writeFile("widget.ts", source.replaceAll("1", "2"));
+    await execa("git", ["add", "widget.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    const callers = (term: string) =>
+      context.references
+        .find((ref) => ref.term === term)
+        ?.matches.map((match) => match.path)
+        .sort();
+    expect(callers("Widget")).toEqual(["alias.ts", "named.ts"]);
+    expect(callers("View")).toEqual(["barrel.ts"]);
+  });
+
   it("keeps later changed files when an earlier module has hundreds of importers", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src/importers"), { recursive: true });
