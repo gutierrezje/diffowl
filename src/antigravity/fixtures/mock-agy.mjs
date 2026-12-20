@@ -40,7 +40,7 @@ if (args.includes("--version")) {
   const repairing = prompt.message.content.includes("Previous review document:");
   if (mode === "turn-write" || (mode === "retry-write" && !repairing))
     await writeFile("unexpected", "written during the turn");
-  if (mode === "agent-write" && agent !== "default") await writeFile(path, "changed");
+  if (mode === "agent-write" && agent !== "default") await writeFile(path, "!", { flag: "a" });
   const evidence = process.env.MOCK_AGY_EVIDENCE;
   if (evidence) {
     await writeFile(

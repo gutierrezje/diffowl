@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -182,8 +182,8 @@ describe("repository guard", () => {
     const omitted = await captureRepositoryState(directory);
     expect(omitted.paths).not.toContain("ignored.txt");
 
-    const included = await captureRepositoryState(directory, { includeIgnoredPaths: true });
-    const includedAgain = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const included = await captureRepositoryState(directory, { ignoredPaths: "content" });
+    const includedAgain = await captureRepositoryState(directory, { ignoredPaths: "content" });
     expect(included).toEqual(includedAgain);
     expect(included.entries).toContainEqual({
       path: "ignored.txt",
@@ -192,15 +192,34 @@ describe("repository guard", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "checks ignored permissions without opening private files or counting concurrent reports",
+    async () => {
+      const directory = await repository();
+      await writeFile(join(directory, ".gitignore"), "tool\n.diffowl/\n");
+      const tool = join(directory, "tool");
+      await writeFile(tool, "exit 0\n", { mode: 0o100 });
+      const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
+      await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "concurrent review");
+      await chmod(tool, 0o000);
+      const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(before, after)).toEqual({
+        kind: "changed",
+        changedPaths: ["tool"],
+      });
+    },
+  );
+
   it("detects content changes inside an explicitly included ignored directory", async () => {
     const directory = await repository();
     await writeFile(join(directory, ".gitignore"), "ignored/\n");
     await mkdir(join(directory, "ignored"));
     await writeFile(join(directory, "ignored", "child.txt"), "before");
 
-    const before = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const before = await captureRepositoryState(directory, { ignoredPaths: "content" });
     await writeFile(join(directory, "ignored", "child.txt"), "after");
-    const after = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const after = await captureRepositoryState(directory, { ignoredPaths: "content" });
 
     expect(compareRepositoryStates(before, after)).toEqual({
       kind: "changed",

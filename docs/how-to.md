@@ -72,7 +72,7 @@ diffowl review --staged --depth shallow
 
 For a single review, run `diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
 
-DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout, including ignored files. Hashing large ignored directories can take time.
+DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout. For ignored files outside `.diffowl/`, it compares filesystem metadata without opening the files.
 
 Default depth requires read-only exploration and is unavailable with this backend. The same restriction applies to automatic reviews and hooks. Shallow reviews do not establish readiness coverage.
 

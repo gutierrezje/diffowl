@@ -1,16 +1,9 @@
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { buffer } from "node:stream/consumers";
 import { execa } from "execa";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
@@ -125,7 +118,7 @@ async function execute(
   try {
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
-      includeIgnoredPaths: true,
+      ignoredPaths: "metadata" as const,
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,
@@ -405,7 +398,10 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
     if (name === file ? !entry.isFile() : !entry.isDirectory()) throw changed;
     path = join(path, name);
   }
-  if ((await readFile(path, "utf8")) !== instructions) throw changed;
+  // The end offset is inclusive. One extra byte detects appended content.
+  const expected = Buffer.from(instructions);
+  const actual = await buffer(createReadStream(path, { end: expected.length }));
+  if (!expected.equals(actual)) throw changed;
 }
 
 async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {

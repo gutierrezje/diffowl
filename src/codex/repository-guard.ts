@@ -35,7 +35,7 @@ export type RepositoryStateComparison =
 type GitOptions = ChildEnvironment & { cwd: string };
 
 export type RepositoryStateOptions = {
-  includeIgnoredPaths?: boolean;
+  ignoredPaths?: "metadata" | "content" | undefined;
   /**
    * True when the directory is a review's disposable checkout. Git then finds it from its own
    * Git entry alone, never through a binding to the checkout this process was started in.
@@ -60,7 +60,7 @@ export async function captureRepositoryState(
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
   const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha] = await settleOperations([
     runGit(git, statusArgs, options.signal),
-    options.includeIgnoredPaths === true
+    options.ignoredPaths
       ? runGit(
           git,
           ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
@@ -84,11 +84,14 @@ export async function captureRepositoryState(
   options.signal?.throwIfAborted();
   const statuses = parseStatus(statusOutput);
   for (const path of ignoredOutput.split("\0")) {
-    if (path !== "" && !DIFFOWL_RUNTIME_PATHS.has(path)) statuses.set(path, "!!");
+    // Concurrent reviews write reports and hook state here. Tracked files
+    // still participate through Git status and the staged/unstaged diffs.
+    if (options.ignoredPaths === "metadata" && path.startsWith(".diffowl/")) continue;
+    if (path !== "") statuses.set(path, "!!");
   }
   for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
   const paths = [...statuses.keys()].sort();
-  // Ignored dependency trees can exceed the process's open-file limit.
+  // Large file trees can exceed the process's open-file limit.
   const entries: RepositoryStateEntry[] = [];
   const batchSize = 32;
   for (let i = 0; i < paths.length; i += batchSize) {
@@ -96,7 +99,7 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        return { path, status, sha256: await hashPath(directory, path, status, options.signal) };
+        return { path, status, sha256: await hashPath(directory, path, status, options) };
       }),
     );
     entries.push(...batch);
@@ -164,17 +167,24 @@ async function hashPath(
   directory: string,
   path: string,
   status: string,
-  signal?: AbortSignal,
+  options: RepositoryStateOptions,
 ): Promise<string> {
-  signal?.throwIfAborted();
+  options.signal?.throwIfAborted();
   const absolutePath = join(directory, path);
   try {
+    if (status === "!!" && options.ignoredPaths === "metadata") {
+      // Notice replacements, writes and permission changes without opening ignored files.
+      const stats = await lstat(absolutePath, { bigint: true });
+      return digest(
+        `ignored\0${stats.dev}\0${stats.ino}\0${stats.mode}\0${stats.size}\0${stats.mtimeNs}\0${stats.ctimeNs}`,
+      );
+    }
     const stats = await lstat(absolutePath);
     if (stats.isSymbolicLink()) {
       return digest(`symlink\0${status}\0${await readlink(absolutePath)}`);
     }
     if (stats.isFile()) {
-      return hashFile(absolutePath, status, signal);
+      return hashFile(absolutePath, status, stats.mode, options.signal);
     }
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
@@ -183,9 +193,14 @@ async function hashPath(
   }
 }
 
-async function hashFile(path: string, status: string, signal?: AbortSignal): Promise<string> {
+async function hashFile(
+  path: string,
+  status: string,
+  mode: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(`file\0${status}\0`);
+  hash.update(`file\0${status}\0${mode}\0`);
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
   return hash.digest("hex");
 }
