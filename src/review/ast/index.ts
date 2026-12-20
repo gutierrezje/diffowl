@@ -17,7 +17,8 @@ interface SourceAnalysis extends Pick<ChangedFileContext, "imports" | "symbols" 
 export async function analyzeSource(
   path: string,
   content: string,
-  changedLines: number[],
+  addedLines: number[],
+  anchors: number[] = addedLines,
 ): Promise<SourceAnalysis> {
   const language = codeLanguageForPath(path);
   const empty: SourceAnalysis = { imports: [], symbols: [], astSymbols: [], degradations: [] };
@@ -27,7 +28,7 @@ export async function analyzeSource(
 
   if (!grammar && !typescript) {
     // No parser is expected for these files. The complete diff still counts for coverage.
-    if (changedLines.length) {
+    if (anchors.length) {
       empty.diagnostics = [`No syntax parser for ${language}. Using diff and file context.`];
     }
     return empty;
@@ -57,7 +58,8 @@ export async function analyzeSource(
   });
   const astSymbols: SourceAnalysis["astSymbols"] = [];
   let omittedSymbols = 0;
-  const changed = new Set(changedLines);
+  const added = new Set(addedLines);
+  const changed = new Set(anchors);
   const starts = [0];
   for (let i = 0; i < content.length; i++) {
     if (content[i] === "\n") starts.push(i + 1);
@@ -69,7 +71,9 @@ export async function analyzeSource(
     // Indentation-based grammars may include a final newline in the declaration.
     const text = content.slice(from, to).trimEnd();
     const endLine = lineNumber(starts, from + text.length - 1);
-    let line = startLine;
+    // A deletion sits immediately before its surviving anchor. On the first
+    // line that boundary is outside the declaration.
+    let line = added.has(startLine) ? startLine : startLine + 1;
     while (line <= endLine && !changed.has(line)) line++;
     if (line > endLine) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {

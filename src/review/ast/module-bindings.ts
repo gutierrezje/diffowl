@@ -17,7 +17,12 @@ export const BlobOidSchema = z.string().regex(GIT_OBJECT_ID).brand<"BlobOid">();
 const PositiveLineSchema = z.number().int().positive();
 
 export const ExportBindingSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("named"), name: z.string(), line: PositiveLineSchema }),
+  z.object({
+    kind: z.literal("named"),
+    name: z.string(),
+    localName: z.string().optional(),
+    line: PositiveLineSchema,
+  }),
   z.object({
     kind: z.literal("default"),
     name: z.string().optional(),
@@ -87,7 +92,8 @@ export function parseModuleBindings(input: {
     }
 
     if (ts.isExportAssignment(statement)) {
-      exports.push({ kind: "default", name: undefined, line });
+      const name = ts.isIdentifier(statement.expression) ? statement.expression.text : undefined;
+      exports.push({ kind: "default", name, line });
       continue;
     }
 
@@ -105,7 +111,8 @@ export function parseModuleBindings(input: {
     if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
         if (ts.isIdentifier(declaration.name)) {
-          exports.push({ kind: "named", name: declaration.name.text, line });
+          const name = declaration.name.text;
+          exports.push({ kind: "named", name, localName: name, line });
         }
       }
       continue;
@@ -113,7 +120,7 @@ export function parseModuleBindings(input: {
 
     const name = declarationName(ts, statement);
     if (name) {
-      exports.push({ kind: "named", name, line });
+      exports.push({ kind: "named", name, localName: name, line });
     }
   }
 
@@ -216,7 +223,12 @@ function addExportDeclaration(
       (element) => element.propertyName?.text ?? element.name.text,
     );
     for (const element of declaration.exportClause.elements) {
-      exports.push({ kind: "named", name: element.name.text, line });
+      const name = element.name.text;
+      if (from) {
+        exports.push({ kind: "named", name, line });
+      } else {
+        exports.push({ kind: "named", name, localName: element.propertyName?.text ?? name, line });
+      }
     }
     if (from) {
       imports.push({ specifier: from, line, clause: { kind: "named", names } });

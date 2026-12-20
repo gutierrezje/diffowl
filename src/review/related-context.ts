@@ -32,35 +32,13 @@ export async function findRelatedExcerpts(
   if (!source.readCandidates) return [];
   const directories = new Map<string, Directory>();
   for (const { file, content, astSymbols } of changed) {
-    if (content.status !== "loaded" || isTsModulePath(file.path)) continue;
-    const { name, ext, base } = posix.parse(file.path);
-    if (!ext || (languageForPath(file.path) && !codeLanguageForPath(file.path))) continue;
-
-    // Source files must be siblings. Build definitions can live higher up the tree.
-    const dir = posix.dirname(file.path);
-    for (let parent = dir; ; parent = posix.dirname(parent)) {
-      let scope = directories.get(parent);
-      if (!scope) {
-        scope = {
-          filenames: new Set(),
-          stems: new Set(),
-          declarations: new Set(),
-          extensions: new Set(),
-          identifiers: new Set(),
-          buildInputs: new Set(),
-        };
-        directories.set(parent, scope);
-      }
-      scope.buildInputs.add(base).add(name);
-      if (parent === dir) {
-        scope.filenames.add(base);
-        scope.stems.add(name);
-        for (const symbol of astSymbols) scope.declarations.add(symbol.name);
-        scope.extensions.add(ext);
-        collectIdentifiers(scope.identifiers, changes.get(file.path)?.edits ?? []);
-      }
-      if (parent === posix.dirname(parent)) break;
-    }
+    if (file.status === "renamed" && include(file.oldPath))
+      addSourcePath(directories, file.oldPath);
+    if (file.status !== "deleted" && content.status !== "loaded") continue;
+    const scope = addSourcePath(directories, file.path);
+    if (!scope || file.status === "deleted") continue;
+    for (const symbol of astSymbols) scope.declarations.add(symbol.name);
+    collectIdentifiers(scope.identifiers, changes.get(file.path)?.edits ?? []);
   }
   if (!directories.size) return [];
 
@@ -95,6 +73,36 @@ export async function findRelatedExcerpts(
     .sort((a, b) => b.names - a.names || b.terms - a.terms)
     .slice(0, MAX_EXCERPTS)
     .map((match) => match.excerpt);
+}
+
+// A deleted or renamed path can still appear in surviving source and build files.
+function addSourcePath(directories: Map<string, Directory>, path: string) {
+  if (isTsModulePath(path)) return;
+  const { name, ext, base } = posix.parse(path);
+  if (!ext || (languageForPath(path) && !codeLanguageForPath(path))) return;
+  const dir = posix.dirname(path);
+  for (let parent = dir; ; parent = posix.dirname(parent)) {
+    let scope = directories.get(parent);
+    if (!scope) {
+      scope = {
+        filenames: new Set(),
+        stems: new Set(),
+        declarations: new Set(),
+        extensions: new Set(),
+        identifiers: new Set(),
+        buildInputs: new Set(),
+      };
+      directories.set(parent, scope);
+    }
+    scope.buildInputs.add(base).add(name);
+    if (parent === dir) {
+      scope.filenames.add(base);
+      scope.stems.add(name);
+      scope.extensions.add(ext);
+    }
+    if (parent === posix.dirname(parent)) break;
+  }
+  return directories.get(dir);
 }
 
 function collectIdentifiers(identifiers: Set<string>, edits: string[]) {

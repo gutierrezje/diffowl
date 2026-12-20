@@ -674,6 +674,45 @@ describe("buildReviewContext", () => {
     ).toContainEqual(expect.objectContaining({ path: "src/consumer.ts" }));
   });
 
+  it.each([
+    { declaration: "export { calculate as quote };", term: "quote", clause: "{ quote }" },
+    { declaration: "export { calculate as default };", term: "default", clause: "quote" },
+    { declaration: "export default calculate;", term: "calculate", clause: "quote" },
+  ])(
+    "prioritizes direct callers for $declaration under excerpt pressure",
+    async ({ declaration, term, clause }) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const source = [
+        "export const alpha = 1;",
+        "export const bravo = 1;",
+        "export const charlie = 1;",
+        "export const delta = 1;",
+        "function calculate() { return 1; }",
+        declaration,
+        "",
+      ].join("\n");
+      await writeFile("quote.ts", source);
+      for (let index = 0; index < 8; index++) {
+        await writeFile(`barrel${index}.ts`, 'export * from "./quote.js";\n');
+      }
+      await writeFile("z-caller.ts", `import ${clause} from "./quote.js";\ncharge(quote());\n`);
+      await commitAll(root, "base");
+      await writeFile("quote.ts", source.replace("return 1", "return 2"));
+      await execa("git", ["add", "quote.ts"]);
+
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      const quote = context.references.find((reference) => reference.term === term);
+      expect(quote?.matches).toContainEqual(
+        expect.objectContaining({
+          path: "z-caller.ts",
+          snippet: expect.stringContaining("charge(quote());"),
+        }),
+      );
+      expect(renderReviewContext(context)).toContain("charge(quote());");
+    },
+  );
+
   it("separates aliased default imports from named exports and star re-exports", async () => {
     const root = await createGitRepository();
     process.chdir(root);
@@ -971,7 +1010,7 @@ describe("buildReviewContext", () => {
     await writeFile(
       blobPath,
       `${JSON.stringify({
-        version: 2,
+        version: 3,
         parserVersion: "0.0.0-mismatch",
         oid,
         exports: [],
@@ -1274,6 +1313,21 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("173: Setting 173");
     expect(rendered).not.toContain("181: ");
     expect(rendered).not.toContain("Changed lines:");
+  });
+
+  it("keeps a deletion boundary as nearby context without marking the next declaration changed", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const survivor = "def untouched():\n    return 1\n" + "# padding\n".repeat(110);
+    await writeFile("api.py", "def removed():\n    return 0\n" + survivor);
+    await writeFile("caller.py", "untouched()\n");
+    await commitAll(root, "base");
+    await writeFile("api.py", survivor);
+    await execa("git", ["add", "api.py"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.changedFiles[0]?.astSymbols).toEqual([]);
+    expect(context.relatedFiles).toEqual([]);
+    expect(renderReviewContext(context)).toContain("1: def untouched():");
   });
 
   it("keeps empty changed files as successfully loaded content", async () => {
@@ -2013,6 +2067,37 @@ describe("buildReviewContext", () => {
       "lib/Kernel.cxx",
     ]);
   });
+
+  it.each(["deleted", "renamed"] as const)(
+    "finds stale includes for a %s header in the old directory",
+    async (status) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await mkdir("lib");
+      await writeFile("lib/Kernel.h", "int run();\n");
+      await writeFile("lib/use.cpp", '#include "Kernel.h"\n');
+      await writeFile("CMakeLists.txt", "add_library(app lib/Kernel.h)\n");
+      await commitAll(root, "base");
+      await execa(
+        "git",
+        status === "deleted" ? ["rm", "lib/Kernel.h"] : ["mv", "lib/Kernel.h", "Api.h"],
+      );
+      await writeFile("lib/use.cpp", "UNSTAGED\n");
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+      expect(snapshot.diff.files[0]?.status).toBe(status);
+      const context = await buildReviewContextFromDiff(snapshot, config);
+      expect(context.relatedFiles.map((file) => file.path).sort()).toEqual([
+        "CMakeLists.txt",
+        "lib/use.cpp",
+      ]);
+      expect(renderReviewContext(context)).toContain('1: #include "Kernel.h"');
+      const excluded = await buildReviewContextFromDiff(snapshot, {
+        ...config,
+        exclude: ["lib/Kernel.h"],
+      });
+      expect(excluded.relatedFiles).toEqual([]);
+    },
+  );
 
   it("collects source excerpts and import references in SHA-256 repositories", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-sha256-"));

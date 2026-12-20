@@ -239,7 +239,7 @@ async function buildChangedFileContext(
   }
 
   const anchors = lines?.anchors ?? [];
-  const analysis = await analyzeSource(file.path, loaded.content, anchors);
+  const analysis = await analyzeSource(file.path, loaded.content, changedLines, anchors);
   const content = changedFileContent(
     file,
     loaded.content,

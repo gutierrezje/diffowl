@@ -34,7 +34,7 @@ const REFERENCE_SNIPPET_RADIUS = 2;
 const MAX_REFERENCE_SNIPPET_CHARS = 1_200;
 const MAX_REFERENCE_SNIPPET_FILE_BYTES = 256 * 1024;
 const MAX_PARSE_FILE_BYTES = 512 * 1024;
-const IMPACT_SCHEMA_VERSION = 2;
+const IMPACT_SCHEMA_VERSION = 3;
 
 const BlobCacheRecordSchema = z.object({
   version: z.literal(IMPACT_SCHEMA_VERSION),
@@ -354,17 +354,26 @@ function referenceQueries(
     const oid = graph.files.get(target);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
-    // The term shown to reviewers is the declaration name. Imports use the public
-    // export name, which stays "default" even when a caller chooses a local alias.
+    // Named exports use their public names, while named default declarations keep
+    // their declaration names. Imports of a default still use "default".
     const exportsByTerm = new Map<string, Set<string>>();
+    const termsByLocalName = new Map<string, string[]>();
     for (const binding of bindings.exports) {
       if (binding.kind === "star" || !binding.name) continue;
       const names = exportsByTerm.get(binding.name) ?? new Set<string>();
       names.add(binding.kind === "default" ? "default" : binding.name);
       exportsByTerm.set(binding.name, names);
+      const localName = binding.kind === "default" ? binding.name : binding.localName;
+      if (localName) {
+        const terms = termsByLocalName.get(localName) ?? [];
+        terms.push(binding.name);
+        termsByLocalName.set(localName, terms);
+      }
     }
     const sites = importSitesByName(hits);
-    const changed = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
+    const changed = new Set(
+      changedFile.astSymbols.flatMap((symbol) => termsByLocalName.get(symbol.name) ?? []),
+    );
     const candidates = new Set([...changed, ...exportsByTerm.keys()]);
     let selected = 0;
     for (const term of candidates) {
