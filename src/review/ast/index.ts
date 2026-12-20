@@ -9,7 +9,10 @@ const MAX_AST_SYMBOLS = 20;
 const MAX_SUMMARY_ITEMS = 30;
 const MAX_IMPORT_CHARS = 500;
 
-interface SourceAnalysis extends Pick<ChangedFileContext, "imports" | "symbols" | "astSymbols"> {
+interface SourceAnalysis extends Pick<
+  ChangedFileContext,
+  "imports" | "symbols" | "astSymbols" | "changedExports"
+> {
   diagnostics?: string[];
   degradations: ReviewContextDegradation[];
 }
@@ -65,7 +68,20 @@ export async function analyzeSource(
   const added = new Set(addedLines);
   const starts = lineStarts(content);
   const degradations: ReviewContextDegradation[] = [];
-  let owners: Map<number, Set<string>> | undefined;
+  const owners = new Map<number, Set<string>>();
+  const changedExports: string[] = [];
+  if (removed.size || (added.size && parsed.exportTargets?.size)) {
+    const original = await compareOriginal(content, added, removed, parse, owners);
+    if (original === "too-large") {
+      degradations.push({ code: "changed-file-truncated", count: 1 });
+    } else if (original === "parse-failed") {
+      degradations.push(parserFailure);
+    } else if (original && parsed.exportTargets) {
+      for (const [name, target] of parsed.exportTargets) {
+        if (original.exportTargets?.get(name) !== target) changedExports.push(name);
+      }
+    }
+  }
   const overlaps = (first: number, last: number) => {
     if (last < first) return false;
     if (added.has(first)) return true;
@@ -93,16 +109,7 @@ export async function analyzeSource(
           !!prefix.trim() &&
           !removed.get(bindingLine)?.[0]?.startsWith(prefix));
     }
-    // At either edge, only the original span can tell which declaration lost lines.
-    const atBoundary = removed.has(first) || added.has(first - 1) || removed.has(endLine + 1);
-    if (!edited && !owners && removed.size && atBoundary) {
-      owners = await deletionOwners(content, added, removed, parse);
-      if (!owners) {
-        degradations.push(parserFailure);
-        owners = new Map();
-      }
-    }
-    if (!edited && !owners?.get(first)?.has(name)) continue;
+    if (!edited && !owners.get(first)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
       omittedSymbols++;
       continue;
@@ -131,16 +138,22 @@ export async function analyzeSource(
   if (truncatedSymbols > 0) {
     degradations.push({ code: "ast-symbol-truncated", count: truncatedSymbols });
   }
-  return { imports, symbols, astSymbols, degradations };
+  return {
+    imports,
+    symbols,
+    astSymbols,
+    degradations,
+    ...(changedExports.length && { changedExports }),
+  };
 }
 
-async function deletionOwners(
+async function compareOriginal(
   content: string,
   added: Set<number>,
   removed: ReadonlyMap<number, string[]>,
   parse: (text: string) => Promise<ParsedSource | undefined>,
+  owners: Map<number, Set<string>>,
 ) {
-  const owners = new Map<number, Set<string>>();
   const before: string[] = [];
   // Indexed by original line number. A removed line has no surviving position.
   const surviving = new Map<number, number>();
@@ -151,7 +164,7 @@ async function deletionOwners(
     if (deleted) {
       for (const line of deleted) {
         deletedBytes += Buffer.byteLength(line) + 1;
-        if (deletedBytes > MAX_CONTEXT_FILE_BYTES) return owners;
+        if (deletedBytes > MAX_CONTEXT_FILE_BYTES) return "too-large" as const;
         before.push(line);
       }
     }
@@ -160,11 +173,12 @@ async function deletionOwners(
       surviving.set(before.length, anchor);
     }
   }
-  if (!deletedBytes) return owners;
+  if (!deletedBytes && removed.size) return;
   const original = before.join("\n");
-  if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return owners;
+  if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return "too-large" as const;
   const parsed = await parse(original).catch(() => undefined);
-  if (!parsed) return;
+  if (!parsed) return "parse-failed" as const;
+  if (!deletedBytes) return parsed;
   const starts = lineStarts(original);
   for (const { name, from, to, sharedPrefix } of parsed.declarations) {
     let first = lineNumber(starts, sharedPrefix?.from ?? from);
@@ -177,7 +191,7 @@ async function deletionOwners(
     names.add(name);
     owners.set(anchor, names);
   }
-  return owners;
+  return parsed;
 }
 
 function lineStarts(content: string) {

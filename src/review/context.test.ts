@@ -719,27 +719,43 @@ describe("buildReviewContext", () => {
     },
   );
 
-  it("prioritizes a changed re-export over earlier exports in a barrel", async () => {
-    const root = await createGitRepository();
-    process.chdir(root);
-    const source = [
-      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
-      'export { price } from "./fees.js";',
-      "",
-    ].join("\n");
-    await writeFile("api.ts", source);
-    await writeFile("fees.ts", "export const price = 1;\n");
-    await writeFile("costs.ts", "export const price = 2;\n");
-    for (let i = 0; i < 8; i++) {
-      await writeFile(`barrel${i}.ts`, 'export * from "./api.js";\n');
-    }
-    await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price);\n');
-    await commitAll(root, "base");
-    await writeFile("api.ts", source.replace("fees", "costs"));
-    await execa("git", ["add", "api.ts"]);
-    const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(renderReviewContext(context)).toContain("charge(price);");
-  });
+  it.each([
+    ["source", 'export { price } from "./fees.js";', 'export { price } from "./costs.js";'],
+    [
+      "deleted alias",
+      'export { alpha, bravo, charlie, delta,\n  oldName as\n  price\n} from "./fees.js";',
+      'export { alpha, bravo, charlie, delta,\n  price\n} from "./fees.js";',
+    ],
+    [
+      "alias on the source line",
+      'export { alpha, bravo, charlie, delta,\n oldName as price } from "./fees.js";',
+      'export { alpha, bravo, charlie, delta,\n cost as price } from "./fees.js";',
+    ],
+  ])(
+    "prioritizes a changed re-export over earlier exports in a barrel (%s)",
+    async (kind, before, after) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const prefix =
+        kind === "source" ? "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;\n" : "";
+      await writeFile("api.ts", prefix + before + "\n");
+      await writeFile(
+        "fees.ts",
+        "export const price = 1, oldName = 2, cost = 3, alpha = 1, bravo = 2, charlie = 3, delta = 4;\n",
+      );
+      await writeFile("costs.ts", "export const price = 2;\n");
+      await writeFile("early.ts", 'import { alpha, bravo, charlie, delta } from "./api.js";\n');
+      for (let i = 0; i < 8; i++) {
+        await writeFile(`barrel${i}.ts`, 'export * from "./api.js";\n');
+      }
+      await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price);\n');
+      await commitAll(root, "base");
+      await writeFile("api.ts", prefix + after + "\n");
+      await execa("git", ["add", "api.ts"]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(renderReviewContext(context)).toContain("charge(price);");
+    },
+  );
 
   it("prioritizes a changed named export even when the default has the same display name", async () => {
     const root = await createGitRepository();
@@ -1388,13 +1404,17 @@ describe("buildReviewContext", () => {
     },
   );
 
-  it.each([0, 3])(
-    "retains the owner of a deleted final return with diff.context=%i",
-    async (radius) => {
+  it.each([
+    [0, ""],
+    [3, ""],
+    [3, "\n"],
+  ] as const)(
+    "retains the owner of a deleted final return with diff.context=%i and gap %j",
+    async (radius, gap) => {
       const root = await createGitRepository();
       process.chdir(root);
       await execa("git", ["config", "diff.context", String(radius)]);
-      const first = "def calculate():\n    prepare()\n";
+      const first = "def calculate():\n    prepare()\n" + gap;
       const next = "def unchanged():\n    return 1\n";
       await writeFile("api.py", first + "    return 2\n" + next);
       await writeFile("caller.py", "calculate()\n");

@@ -22,9 +22,6 @@ export const ExportBindingSchema = z.discriminatedUnion("kind", [
     name: z.string(),
     localName: z.string().optional(),
     line: PositiveLineSchema,
-    endLine: PositiveLineSchema.optional(),
-    statementLine: PositiveLineSchema.optional(),
-    sourceLine: PositiveLineSchema.optional(),
   }),
   z.object({
     kind: z.literal("default"),
@@ -214,20 +211,6 @@ function addExportDeclaration(
 ): void {
   const specifier = declaration.moduleSpecifier;
   const from = specifier && ts.isStringLiteral(specifier) ? specifier.text : undefined;
-  const source = declaration.getSourceFile();
-  const lineAt = (position: number) => source.getLineAndCharacterOfPosition(position).line + 1;
-  const addNamedExport = (element: tsType.Node, name: string, localName?: string) => {
-    const binding: Extract<ExportBinding, { kind: "named" }> = {
-      kind: "named",
-      name,
-      line: lineAt(element.getStart(source)),
-      endLine: lineAt(element.getEnd() - 1),
-      statementLine: line,
-    };
-    if (localName) binding.localName = localName;
-    if (from && specifier) binding.sourceLine = lineAt(specifier.getStart(source));
-    exports.push(binding);
-  };
 
   if (!declaration.exportClause && from) {
     exports.push({ kind: "star", from, line });
@@ -241,7 +224,11 @@ function addExportDeclaration(
     );
     for (const element of declaration.exportClause.elements) {
       const name = element.name.text;
-      addNamedExport(element, name, from ? undefined : (element.propertyName?.text ?? name));
+      if (from) {
+        exports.push({ kind: "named", name, line });
+      } else {
+        exports.push({ kind: "named", name, localName: element.propertyName?.text ?? name, line });
+      }
     }
     if (from) {
       imports.push({ specifier: from, line, clause: { kind: "named", names } });
@@ -250,7 +237,7 @@ function addExportDeclaration(
   }
 
   if (declaration.exportClause && ts.isNamespaceExport(declaration.exportClause) && from) {
-    addNamedExport(declaration.exportClause, declaration.exportClause.name.text);
+    exports.push({ kind: "named", name: declaration.exportClause.name.text, line });
     imports.push({
       specifier: from,
       line,

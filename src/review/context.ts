@@ -258,6 +258,7 @@ async function buildChangedFileContext(
       imports: analysis.imports,
       symbols: analysis.symbols,
       changedLines,
+      ...(analysis.changedExports && { changedExports: analysis.changedExports }),
       astSymbols: analysis.astSymbols,
       content,
     },

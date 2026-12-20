@@ -8,9 +8,35 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
 
   const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
   const imports: string[] = [];
+  const exportTargets = new Map<string, string>();
   const topLevel: Declaration[] = [];
   const nested: Declaration[] = [];
   const visit = (node: tsType.Node) => {
+    if (ts.isExportDeclaration(node) && ts.isSourceFile(node.parent)) {
+      const source =
+        node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+          ? node.moduleSpecifier.text
+          : null;
+      const clause = node.exportClause;
+      if (clause && ts.isNamedExports(clause)) {
+        for (const element of clause.elements) {
+          const original = element.propertyName?.text ?? element.name.text;
+          exportTargets.set(
+            element.name.text,
+            JSON.stringify(["named", original, source, node.isTypeOnly || element.isTypeOnly]),
+          );
+        }
+      } else if (clause && ts.isNamespaceExport(clause)) {
+        exportTargets.set(clause.name.text, JSON.stringify(["namespace", source, node.isTypeOnly]));
+      }
+    } else if (
+      ts.isExportAssignment(node) &&
+      !node.isExportEquals &&
+      ts.isSourceFile(node.parent) &&
+      ts.isIdentifier(node.expression)
+    ) {
+      exportTargets.set("default", JSON.stringify(["named", node.expression.text, null, false]));
+    }
     if (
       ts.isImportDeclaration(node) ||
       ts.isImportEqualsDeclaration(node) ||
@@ -48,7 +74,7 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
   };
   visit(file);
   // Methods in one class must not consume the excerpt budget before later module exports.
-  return { imports, declarations: topLevel.concat(nested) };
+  return { imports, declarations: topLevel.concat(nested), exportTargets };
 }
 
 function namedDeclaration(ts: typeof tsType, node: tsType.Node) {

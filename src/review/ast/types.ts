@@ -11,4 +11,6 @@ export interface Declaration {
 export interface ParsedSource {
   imports: string[];
   declarations: Declaration[];
+  /** Explicit export names mapped to their source bindings. */
+  exportTargets?: Map<string, string>;
 }

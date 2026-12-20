@@ -69,6 +69,17 @@ it("distinguishes a shared variable prefix from a single initializer", async () 
   expect(inline.astSymbols.map((symbol) => symbol.name)).toEqual(["alpha"]);
 });
 
+it("accounts for original source beyond the size bound", async () => {
+  const analysis = await analyzeSource(
+    "api.py",
+    "def calculate(): pass\n",
+    [],
+    new Map([[1, ["#".repeat(512 * 1024)]]]),
+  );
+  expect(analysis.symbols).toEqual(["calculate"]);
+  expect(analysis.degradations).toEqual([{ code: "changed-file-truncated", count: 1 }]);
+});
+
 it("reports a failed original parse while keeping the current outline", async () => {
   const grammar = grammars.get("python")!;
   const loader = vi
