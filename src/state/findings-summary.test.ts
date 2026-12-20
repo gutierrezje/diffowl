@@ -444,17 +444,25 @@ describe("getFindingSummary staged-review gate", () => {
     expect(log).toContain("exceeded");
   });
 
-  it.each(["default", "custom"])(
-    "matches old and new staged reviews with %s prefixes only while the index is unchanged",
+  it.each(["default prefixes", "custom prefixes", "custom prefixes and submodule log"])(
+    "matches old and new staged reviews with %s only while the index is unchanged",
     async (prefixes) => {
       const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
       await commit("A");
       await stage("staged.ts", "export const handler = () => {};\n");
-      if (prefixes === "custom") {
+      if (prefixes !== "default prefixes") {
         await execa("git", ["config", "diff.srcPrefix", "i/"], { cwd: root });
         await execa("git", ["config", "diff.dstPrefix", "w/"], { cwd: root });
       }
-      // Older versions kept Git's configured prefixes and stripped the final newline.
+      if (prefixes === "custom prefixes and submodule log") {
+        await execa("git", ["config", "diff.submodule", "log"], { cwd: root });
+        await execa(
+          "git",
+          ["update-index", "--add", "--cacheinfo", "160000," + "1".repeat(40) + ",lib"],
+          { cwd: root },
+        );
+      }
+      // Older versions kept Git's configured patch format and stripped the final newline.
       const legacyDiff = await execa("git", ["diff", "--staged", "--stat", "--patch"], {
         cwd: root,
       });
@@ -480,6 +488,38 @@ describe("getFindingSummary staged-review gate", () => {
       expect(changed.openCount).toBe(0);
     },
   );
+
+  it("never combines staged findings from opposite sides of an index change", async () => {
+    const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
+    await commit("A");
+    await execa("git", ["config", "diff.srcPrefix", "i/"], { cwd: root });
+    await stage("a.ts", "after\n");
+    const legacy = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd: root });
+    await stage("a.ts", "before\n");
+    const currentHash = await stagedHash();
+    await withFindingDatabase(diffOwlDir, (db) => {
+      const before = insertReview(db, stagedReviewFor(currentHash, "session-before"));
+      reconcileReviewFindings(db, before.id, [candidateAt("a.ts")]);
+      const after = insertReview(
+        db,
+        stagedReviewFor(computeDiffHash(legacy.stdout), "session-after"),
+      );
+      reconcileReviewFindings(db, after.id, [candidateAt("a.ts", { evidence: "after" })]);
+    });
+
+    const summary = await getRealFindingSummary(diffOwlDir, {
+      cwd: root,
+      dependencies: {
+        ...summaryDependencies,
+        async getStagedDiff(cwd, options) {
+          const initial = await readRealStagedDiff(cwd, options);
+          await stage("a.ts", "after\n");
+          return initial;
+        },
+      },
+    });
+    expect(summary.openCount).toBeLessThanOrEqual(1);
+  });
 
   it("counts a staged finding while the staging area still hashes to what was reviewed", async () => {
     const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();

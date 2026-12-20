@@ -221,48 +221,51 @@ export interface StagedDiffOptions {
   timeoutMs?: number;
 }
 
-/**
- * Get the diff for staged changes
- */
+const STAGED_DIFF = ["diff", "--staged", "--stat", "--patch"] as const;
+
 export async function getStagedDiff(
   cwd?: string,
   options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
-  const raw = await collectGitDiff(
-    ["diff", "--staged", "--stat", "--patch"],
-    cwd,
-    options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
-  );
+  const raw = await collectGitDiff(STAGED_DIFF, cwd, options);
   return parseDiff(raw.stdout, raw.diagnostics);
 }
 
-/** Older staged reviews let Git choose the path prefixes and stripped one final newline. */
-export async function getStagedDiffWithConfiguredPrefixes(
+/** Old staged reviews used Git's configured prefixes and submodule format. */
+export async function getLegacyStagedDiff(
   cwd: string | undefined,
+  current: string,
   deadline: number,
 ): Promise<string | null> {
-  const timeout = Math.floor(deadline - performance.now());
-  if (timeout <= 0) return null;
-  const config = await execa("git", ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix)$"], {
-    cwd: cwd ?? process.cwd(),
-    timeout,
-    reject: false,
-  });
+  const remaining = () => {
+    const ms = Math.floor(deadline - performance.now());
+    if (ms <= 0) throw new Error("Timed out checking the legacy staged diff");
+    return ms;
+  };
+  const config = await execa(
+    "git",
+    ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix|submodule)$"],
+    {
+      cwd: cwd ?? process.cwd(),
+      timeout: remaining(),
+      reject: false,
+    },
+  );
   if (config.exitCode === 1) return null;
   if (config.failed) throw config;
 
-  const timeoutMs = Math.floor(deadline - performance.now());
-  if (timeoutMs <= 0) return null;
-  const { stdout, diagnostics } = await collectGitDiff(
-    ["diff", "--staged", "--stat", "--patch"],
-    cwd,
-    {
-      timeoutMs,
-      configuredPrefixes: true,
-    },
-  );
-  if (diagnostics.length) throw new Error(diagnostics.join(" "));
-  return stdout;
+  const legacy = await collectGitDiff(STAGED_DIFF, cwd, {
+    timeoutMs: remaining(),
+    legacyFormat: true,
+  });
+  if (legacy.diagnostics.length) throw new Error(legacy.diagnostics.join(" "));
+
+  // HEAD or the index may have changed between reads. Never combine different patches.
+  const confirmed = await collectGitDiff(STAGED_DIFF, cwd, { timeoutMs: remaining() });
+  if (confirmed.diagnostics.length || confirmed.stdout !== current) {
+    throw new Error("Staged diff changed during the legacy comparison");
+  }
+  return legacy.stdout;
 }
 
 /**
@@ -273,13 +276,13 @@ export async function getStagedDiffWithConfiguredPrefixes(
  * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(
-  [subcommand, ...options]: [string, ...string[]],
+  [subcommand, ...options]: readonly [string, ...string[]],
   cwd?: string,
   {
     timeoutMs,
     env,
-    configuredPrefixes,
-  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; configuredPrefixes?: boolean } = {},
+    legacyFormat,
+  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; legacyFormat?: boolean } = {},
 ): Promise<{ stdout: string; diagnostics: string[] }> {
   const args = [
     "-c",
@@ -290,8 +293,7 @@ async function collectGitDiff(
     "--no-ext-diff",
     "--no-color",
     "--no-relative",
-    ...(configuredPrefixes ? [] : ["--src-prefix=a/", "--dst-prefix=b/"]),
-    "--submodule=short",
+    ...(legacyFormat ? [] : ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]),
     "--ignore-submodules=none",
     ...options,
   ];

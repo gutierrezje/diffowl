@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { getStagedDiff, getStagedDiffWithConfiguredPrefixes } from "../git/diff.js";
+import { getLegacyStagedDiff, getStagedDiff } from "../git/diff.js";
 import { filterReachableCommits } from "../git/reachability.js";
 import { closeStateDatabase, getStateDbPath, openStateDatabaseForRead } from "./db.js";
 import { trimHookLog } from "../review/retention.js";
@@ -265,7 +265,7 @@ async function resolveReachableCommits(
  *    staging area is per-worktree, so hash equality is the worktree discriminator — no new column
  *    and no per-worktree state.
  *
- * Each representation is computed at most once across all rows, within one timeout budget.
+ * The comparison runs once for all rows, including any legacy check, within one timeout budget.
  */
 async function admitStagedRows(
   diffOwlDir: string,
@@ -289,7 +289,7 @@ async function admitStagedRows(
     hashes.add(computeDiffHash(staged.raw));
     hashes.add(computeDiffHash(staged.raw.replace(/\r?\n$/, "")));
     if (stagedRows.some((row) => !hashes.has(row.diffHash))) {
-      const legacy = await getStagedDiffWithConfiguredPrefixes(cwd, deadline);
+      const legacy = await getLegacyStagedDiff(cwd, staged.raw, deadline);
       if (legacy) hashes.add(computeDiffHash(legacy.replace(/\r?\n$/, "")));
     }
   } catch (error) {
