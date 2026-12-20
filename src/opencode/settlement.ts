@@ -53,6 +53,7 @@ export function createReviewSettlementCoordinator(options: {
   reconcile: () => Promise<ReconciliationResult>;
   onAbort: () => void;
   onText?: (text: string) => void;
+  getTextParts?: (messageId: string) => ReadonlyMap<string, string> | undefined;
   onHistory?: (result: HistoryText) => void;
   resolve: (text: string, source?: ReviewTextSource) => void;
   reject: (error: Error) => void;
@@ -249,17 +250,20 @@ export function createReviewSettlementCoordinator(options: {
     // earlier reads even if the stream returns to the same prefix.
     if (streamRevision && read.revisionAtRequest !== streamRevision) return { kind: "empty" };
     const current = streamedText;
-    if (result.completed || current === undefined || result.text === current) return result;
-    // An unfinished poll may add a missing suffix, never replace the stream.
-    // Reject old drafts before they can be reused by a metadata-only finish.
+    if (result.completed || current === undefined) return result;
+    // A missing part can precede the text we received. Without part IDs,
+    // only an extension of the combined stream is unambiguous.
+    const known = result.messageId ? options.getTextParts?.(result.messageId) : undefined;
     const candidate = result.text;
-    const extendsStream =
-      candidate.startsWith(current) &&
-      withdrawn?.every(
-        (draft) =>
-          draft.length <= current.length ||
-          (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
-      );
+    const compatible =
+      known && result.parts ? preservesParts(known, result.parts) : candidate.startsWith(current);
+    if (!compatible) return { kind: "empty" };
+    if (candidate === current) return result;
+    const extendsStream = withdrawn?.every(
+      (draft) =>
+        draft.length <= current.length ||
+        (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
+    );
     return extendsStream ? result : { kind: "empty" };
   };
 
@@ -406,4 +410,17 @@ export function createReviewSettlementCoordinator(options: {
       clearInterval(reconciliationInterval);
     },
   };
+}
+
+// History can fill gaps or extend a part, but cannot reorder or replace known parts.
+function preservesParts(known: ReadonlyMap<string, string>, history: ReadonlyMap<string, string>) {
+  const remaining = known.entries();
+  let next = remaining.next();
+  for (const [id, text] of history) {
+    if (next.done) return true;
+    if (id !== next.value[0]) continue;
+    if (!text.startsWith(next.value[1])) return false;
+    next = remaining.next();
+  }
+  return next.done;
 }

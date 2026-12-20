@@ -402,6 +402,7 @@ export async function runReview(
           usageByMessageId,
         ),
       onAbort: () => undefined,
+      getTextParts: (id) => textParts.get(id),
       onHistory: ({ messageId, parts, model, createdAt, completed }) => {
         if (!messageId) return;
         const source = assistants.get(messageId) ?? { messageId };
