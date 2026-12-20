@@ -14,3 +14,14 @@ pnpm exec vitest run src/review/readiness.test.ts -t 'late success'
 ```
 
 TLC checks that every published review completed, cancellation precludes publication, and the modeled execution cannot deadlock. The replay exercises both cancellation windows in disposable Git repositories with a controlled provider and real SQLite. It checks for one cancelled execution, no review row, and no readiness proof. Recheck the mapping when either await or the transaction boundary changes.
+
+## OpenCode 2 transport
+
+On macOS or Linux with OpenCode 2 on PATH, run the following from the repository root. The cancellation check needs POSIX `SIGINT` delivery. On Windows, [Node terminates the child immediately](https://nodejs.org/docs/latest-v22.x/api/process.html#signal-events), before the CLI can interrupt the review.
+
+```sh
+pnpm run build
+node verification/opencode-v2.mjs
+```
+
+This check starts the installed server in a temporary profile, reviews synthetic commits and serves model responses from a loopback HTTP fixture. It checks the selected model, the tools offered at each depth, a schema repair, interruption during a live request, the execution journal, Git cleanup and server shutdown. The interrupted response must close within 10 seconds while the server is still running. It requires no provider account. It does not measure model quality.

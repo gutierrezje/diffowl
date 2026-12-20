@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createVerifiedTransport } from "./connection.js";
 import {
   buildToolPolicy,
   extractPermissionRequest,
@@ -575,13 +576,19 @@ describe("releaseDirectory", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = z.object({ port: z.number() }).parse(server.address());
-    return { requests, port, close: () => new Promise((resolve) => server.close(resolve)) };
+    const transport = createVerifiedTransport(port, async () => true);
+    return {
+      requests,
+      port,
+      transport,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
   }
 
   it("asks the server to dispose the instance it keeps for the directory", async () => {
     const server = await serve(200);
     try {
-      await releaseDirectory("/tmp/review checkout/tree", server.port);
+      await releaseDirectory("/tmp/review checkout/tree", server.port, server.transport);
     } finally {
       await server.close();
     }
@@ -594,9 +601,9 @@ describe("releaseDirectory", () => {
   it("rejects when the server refuses", async () => {
     const server = await serve(500);
     try {
-      await expect(releaseDirectory("/tmp/checkout", server.port)).rejects.toThrow(
-        "OpenCode request failed (phase=instance-dispose",
-      );
+      await expect(
+        releaseDirectory("/tmp/checkout", server.port, server.transport),
+      ).rejects.toThrow("OpenCode request failed (phase=instance-dispose");
     } finally {
       await server.close();
     }

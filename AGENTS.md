@@ -142,9 +142,20 @@ reported gaps. An isolated commit or staged review is not a branch checkpoint.
 
 - After changing `src/**`, rebuild before running `node dist/cli.js`; the global binary and the dogfood hook do not pick up branch changes.
 - Run `pnpm run lint` before committing. Exercise changed CLI paths with the rebuilt binary in a disposable repository.
-- Choose verification by risk. Prefer integration and end-to-end checks for user journeys and property tests for rules across many inputs. Keep unit tests when they catch distinct failures.
-- Reproduce bugs before fixing them when practical. Use `/tdd` on request or when a cheap failing check helps. Check that important tests catch a broken implementation.
-- For consequential races or state machines, consider a small TLA+ model. State its bounds and assumptions, then replay critical event orders against the implementation. See the [review publication check](verification/README.md).
+
+## Verification
+
+Choose verification by risk. Prefer integration and end-to-end checks for user journeys and property tests for rules across many inputs.
+
+1. **Name the bug class each property prevents.** For example, a stale reply must never satisfy a newer request.
+2. **Show the property catches the bug.** Reproduce a historical failure or deliberately break the implementation in a disposable checkout. Confirm the check fails for the intended reason and passes with the fix.
+3. **Assert observable outcomes.** Check which reply reaches the caller. Leave polling frequency, internal state and call order flexible unless the contract requires them.
+4. **Retire redundant examples.** Once a property covers a regression, keep only examples and unit tests that catch distinct failures.
+5. **Separate product policy from enforcement.** Capture choices such as retry limits in a few explicit acceptance tests. Check that the mechanism respects the chosen limit without hard-coding today's value throughout the suite.
+
+Reproduce bugs before fixing them when practical. Use `/tdd` on request or when a cheap failing check helps.
+
+For consequential races or state machines, consider a small TLA+ model. State its bounds and assumptions, then replay critical event orders against the implementation. See the [review publication check](verification/README.md).
 
 ## Cursor Cloud specific instructions
 

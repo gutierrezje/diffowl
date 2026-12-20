@@ -63,9 +63,8 @@ import { canSelectModelInteractively, selectModel } from "./opencode/model-selec
 import {
   ensureServer,
   getInstalledOpencodeVersion,
-  getServerHealth,
-  serverAccessMessage,
-  readManagedServerPid,
+  getRunningServer,
+  OpenCodeAccessError,
   stopServer,
 } from "./opencode/server.js";
 import {
@@ -1248,18 +1247,6 @@ async function selectModelInteractively(
   }
 
   const port = config.server.port;
-  const serverPidBefore = await readManagedServerPid();
-  // A failed selection must not leave behind a server this query started. Only a spawn by this
-  // invocation rewrites the PID file, so a server that already ran (or came up meanwhile) is spared.
-  const failSelection = async (): Promise<never> => {
-    if ((await readManagedServerPid()) !== serverPidBefore) {
-      await stopServer(port).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(chalk.yellow(`Could not stop the OpenCode server setup started: ${message}`));
-      });
-    }
-    process.exit(1);
-  };
   const spinner = ora("Querying available models from OpenCode...").start();
   let models: string[] = [];
   try {
@@ -1272,7 +1259,7 @@ async function selectModelInteractively(
     for (const line of getOpenCodeFailureGuidance(message)) {
       console.error(chalk.dim(line));
     }
-    await failSelection();
+    process.exit(1);
   }
 
   let selectedModel = options.currentModel ?? models[0] ?? "";
@@ -1320,7 +1307,7 @@ async function selectModelInteractively(
   } else {
     console.error(chalk.red("\nNo active/connected providers found in OpenCode."));
     console.error(chalk.dim("Run opencode to configure a provider, then retry."));
-    await failSelection();
+    process.exit(1);
   }
 
   // Only update/save if a new model was selected or config is being initialized
@@ -1555,8 +1542,8 @@ serverCmd
     const config = await loadConfigOrExit();
     const spinner = ora("Starting OpenCode server...").start();
     try {
-      const url = await ensureServer(config.server.port);
-      spinner.succeed(`Server running at ${url}`);
+      await ensureServer(config.server.port);
+      spinner.succeed(`Server running at http://127.0.0.1:${config.server.port}`);
     } catch (err) {
       spinner.fail(err instanceof Error ? err.message : String(err));
       process.exit(1);
@@ -1568,10 +1555,15 @@ serverCmd
   .description("Stop the OpenCode server")
   .action(async () => {
     const config = await loadConfigOrExit();
-    if (await stopServer(config.server.port)) {
-      console.log(chalk.green("✓ Server stopped"));
-    } else {
-      console.log(chalk.yellow(`No OpenCode server found on port ${config.server.port}`));
+    try {
+      if (await stopServer(config.server.port)) {
+        console.log(chalk.green("✓ Server stopped"));
+      } else {
+        console.log(chalk.yellow(`No OpenCode server found on port ${config.server.port}`));
+      }
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+      process.exit(1);
     }
   });
 
@@ -1580,12 +1572,18 @@ serverCmd
   .description("Check if the OpenCode server is running")
   .action(async () => {
     const config = await loadConfigOrExit();
-    const health = await getServerHealth(config.server.port);
-    if (health?.authenticationRequired) {
-      console.log(chalk.yellow(`✗ ${serverAccessMessage(config.server.port)}`));
-      return;
+    let health;
+    try {
+      health = await getRunningServer(config.server.port);
+    } catch (error) {
+      if (error instanceof OpenCodeAccessError) {
+        console.log(chalk.yellow(`✗ ${error.message}`));
+        return;
+      }
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+      process.exit(1);
     }
-    if (!health?.healthy) {
+    if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
       return;
     }
