@@ -14,7 +14,7 @@ describe("reviewPolicySha256", () => {
     const expected = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 9,
+          version: 10,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -29,12 +29,12 @@ describe("reviewPolicySha256", () => {
     expect(reviewPolicySha256(config, "default")).toBe(expected);
   });
 
-  it("does not reuse checkpoints from before direct caller excerpts took priority", () => {
+  it("does not reuse checkpoints from before shared caller terms were grouped", () => {
     const config = DiffOwlConfigSchema.parse({});
-    const version8 = createHash("sha256")
+    const version9 = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 8,
+          version: 9,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -46,7 +46,7 @@ describe("reviewPolicySha256", () => {
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).not.toBe(version8);
+    expect(reviewPolicySha256(config, "default")).not.toBe(version9);
   });
 });
 

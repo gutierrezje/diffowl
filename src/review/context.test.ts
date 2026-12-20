@@ -696,23 +696,28 @@ describe("buildReviewContext", () => {
     expect(callers("View")).toEqual(["barrel.ts"]);
   });
 
-  it("retains direct caller code when star re-exports could fill the excerpt budget", async () => {
-    const root = await createGitRepository();
-    process.chdir(root);
-    await writeFile("prices.ts", "export const price = 1;\n");
-    for (let i = 0; i < 8; i++) {
-      await writeFile(`barrel${i}.ts`, 'export * from "./prices.js";\n');
-    }
-    await writeFile("caller.ts", 'import { price } from "./prices.js";\ncharge(price);\n');
-    await commitAll(root, "base");
-    await writeFile("prices.ts", "export const price = 2;\n");
-    await execa("git", ["add", "prices.ts"]);
+  it.each(["price", "prices"])(
+    "prioritizes direct callers of price in %s.ts across all import sites",
+    async (module) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const path = module + ".ts";
+      await writeFile(path, "export const price = 1;\nexport const other = 2;\n");
+      for (let i = 0; i < 8; i++) {
+        await writeFile(`barrel${i}.ts`, `export * from "./${module}.js";\n`);
+        await writeFile(`another${i}.ts`, `import { other } from "./${module}.js";\n`);
+      }
+      await writeFile("caller.ts", `import { price } from "./${module}.js";\ncharge(price);\n`);
+      await commitAll(root, "base");
+      await writeFile(path, "export const price = 2;\nexport const other = 2;\n");
+      await execa("git", ["add", path]);
 
-    const context = await buildReviewContext({ kind: "staged" }, config);
-    const rendered = renderReviewContext(context);
-    expect(rendered).toContain("charge(price);");
-    expect(rendered).toContain("barrel7.ts:1:");
-  });
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      const rendered = renderReviewContext(context);
+      expect(rendered).toContain("charge(price);");
+      expect(rendered).toContain("barrel7.ts:1:");
+    },
+  );
 
   it("keeps later changed files when an earlier module has hundreds of importers", async () => {
     const root = await createGitRepository();

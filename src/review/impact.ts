@@ -81,6 +81,7 @@ type SnapshotKey =
 
 type ReferenceQuery = {
   term: string;
+  direct?: readonly ImportSiteHit[];
   hits: readonly ImportSiteHit[];
 };
 
@@ -299,19 +300,25 @@ async function referencesFromGraph(
     ...skippedFiles.map((file) => file.path),
   ]);
   const inverted = invertImports(graph, overlay, ignoredPaths);
-  const pending: PendingReference[] = [];
-  const seen = new Set<string>();
-  const terms = new Set<string>();
-
+  const terms = new Map<string, ReferenceQuery[]>();
   for (const query of referenceQueries(graph, changedFiles, inverted)) {
-    // Only terms with visible import sites spend the budget.
     if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
-    for (const hit of query.hits) {
-      const key = [query.term, hit.importer, JSON.stringify(hit.binding)].join("\0");
+    const group = terms.get(query.term) ?? [];
+    group.push(query);
+    terms.set(query.term, group);
+  }
+
+  // A module and one or more exports may share a term. Rank the whole group
+  // before deduplicating so the module cannot consume the caller excerpt slots.
+  const pending: PendingReference[] = [];
+  for (const [term, group] of terms) {
+    const seen = new Set<string>();
+    const direct = group.flatMap((query) => query.direct ?? []);
+    for (const hit of direct.concat(group.flatMap((query) => query.hits))) {
+      const key = [hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
-      terms.add(query.term);
-      pending.push({ term: query.term, hit });
+      pending.push({ term, hit });
     }
   }
 
@@ -362,14 +369,13 @@ function referenceQueries(
     for (const term of candidates) {
       const names = exportsByTerm.get(term);
       if (!names || term.length < 3) continue;
-      // Spend the excerpt budget on explicit imports first. A star re-export
-      // only forwards the term if it has a named export as well.
+      // A star re-export forwards named exports but excludes the default.
       const direct = [...names].flatMap((name) => sites.direct.get(name) ?? []);
       const stars = names.has(term) && term !== "default" ? sites.stars : [];
-      const matches = direct.concat(sites.namespace, stars);
-      if (!matches.length) continue;
+      const indirect = sites.namespace.concat(stars);
+      if (!direct.length && !indirect.length) continue;
       const queries = changed.has(term) ? changedExports : fallback;
-      queries.push({ term, hits: matches });
+      queries.push({ term, direct, hits: indirect });
       if (++selected === 4) break;
     }
   }
