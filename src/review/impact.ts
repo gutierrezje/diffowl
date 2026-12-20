@@ -366,10 +366,10 @@ function referenceQueries(
     const changedLocals = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
     const changed = new Set(changedFile.changedExports ?? []);
     for (const binding of bindings.exports) {
-      if (binding.kind === "star" || !binding.name) continue;
+      if (binding.kind === "star") continue;
       const name = binding.kind === "default" ? "default" : binding.name;
       const localName = binding.kind === "default" ? binding.name : binding.localName;
-      termsByExport.set(name, binding.name);
+      termsByExport.set(name, binding.name ?? name);
       if (localName && changedLocals.has(localName)) changed.add(name);
     }
     const sites = importSitesByName(hits);

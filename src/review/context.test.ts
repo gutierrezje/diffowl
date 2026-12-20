@@ -721,6 +721,13 @@ describe("buildReviewContext", () => {
 
   it.each([
     ["source", 'export { price } from "./fees.js";', 'export { price } from "./costs.js";'],
+    ["removed declaration", "export function price() { return 1; }", ""],
+    ["removed modifier", "export function price() { return 1; }", "function price() { return 1; }"],
+    [
+      "require alias",
+      'import price = require("./fees.cjs");\nexport { price };',
+      'import price = require("./costs.cjs");\nexport { price };',
+    ],
     [
       "removed public name",
       'export { price } from "./fees.js";',
@@ -754,25 +761,45 @@ describe("buildReviewContext", () => {
       const prefix = before.includes("alpha")
         ? ""
         : "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;\n";
-      await writeFile("api.ts", prefix + before + "\n");
+      const path = kind === "require alias" ? "api.cts" : "api.ts";
+      const module = path === "api.cts" ? "./api.cjs" : "./api.js";
+      await writeFile(path, prefix + before + "\n");
       await writeFile(
         "fees.ts",
         "export const price = 1, oldName = 2, cost = 3, alpha = 1, bravo = 2, charlie = 3, delta = 4;\n",
       );
       await writeFile("costs.ts", "export const price = 2;\n");
-      await writeFile("early.ts", 'import { alpha, bravo, charlie, delta } from "./api.js";\n');
+      await writeFile("early.ts", `import { alpha, bravo, charlie, delta } from "${module}";\n`);
       for (let i = 0; i < 8; i++) {
-        await writeFile(`barrel${i}.ts`, 'export * from "./api.js";\n');
+        await writeFile(`barrel${i}.ts`, `export * from "${module}";\n`);
       }
       const clause = kind === "live default" ? "price" : "{ price }";
-      await writeFile("z-caller.ts", `import ${clause} from "./api.js";\ncharge(price);\n`);
+      await writeFile("z-caller.ts", `import ${clause} from "${module}";\ncharge(price);\n`);
       await commitAll(root, "base");
-      await writeFile("api.ts", prefix + after + "\n");
-      await execa("git", ["add", "api.ts"]);
+      await writeFile(path, prefix + after + "\n");
+      await execa("git", ["add", path]);
       const context = await buildReviewContext({ kind: "staged" }, config);
       expect(renderReviewContext(context)).toContain("charge(price);");
     },
   );
+
+  it("retains namespace users when a default export becomes anonymous", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "const handler = () => 1;\nexport default handler;\n";
+    await writeFile("api.ts", source);
+    await writeFile("caller.ts", 'import * as api from "./api.js";\napi.default();\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("default handler", "default () => handler()"));
+    await execa("git", ["add", "api.ts"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "default")?.matches).toContainEqual(
+      expect.objectContaining({
+        path: "caller.ts",
+        snippet: expect.stringContaining("api.default();"),
+      }),
+    );
+  });
 
   it("prioritizes a changed named export even when the default has the same display name", async () => {
     const root = await createGitRepository();

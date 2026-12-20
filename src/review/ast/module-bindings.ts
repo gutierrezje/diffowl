@@ -97,34 +97,30 @@ export function parseModuleBindings(input: {
       continue;
     }
 
-    if (!hasModifier(ts, statement, ts.SyntaxKind.ExportKeyword)) continue;
-
-    if (hasModifier(ts, statement, ts.SyntaxKind.DefaultKeyword)) {
-      exports.push({
-        kind: "default",
-        name: declarationName(ts, statement),
-        line,
-      });
-      continue;
-    }
-
-    if (ts.isVariableStatement(statement)) {
-      for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name)) {
-          const name = declaration.name.text;
-          exports.push({ kind: "named", name, localName: name, line });
-        }
-      }
-      continue;
-    }
-
-    const name = declarationName(ts, statement);
-    if (name) {
-      exports.push({ kind: "named", name, localName: name, line });
+    for (const binding of declaredExports(ts, statement)) {
+      exports.push({ ...binding, line });
     }
   }
 
   return { oid: input.oid, exports, imports };
+}
+
+// Both the import index and before/after comparison use the same public declarations.
+export function declaredExports(ts: typeof tsType, statement: tsType.Statement) {
+  if (!hasModifier(ts, statement, ts.SyntaxKind.ExportKeyword)) return [];
+  if (hasModifier(ts, statement, ts.SyntaxKind.DefaultKeyword)) {
+    return [{ kind: "default" as const, name: declarationName(ts, statement) }];
+  }
+  const names: string[] = [];
+  if (ts.isVariableStatement(statement)) {
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name)) names.push(declaration.name.text);
+    }
+  } else {
+    const name = declarationName(ts, statement);
+    if (name) names.push(name);
+  }
+  return names.map((name) => ({ kind: "named" as const, name, localName: name }));
 }
 
 export function resolveSpecifier(

@@ -1,5 +1,6 @@
 import type tsType from "typescript";
 import { loadTypescript } from "./load-typescript.js";
+import { declaredExports } from "./module-bindings.js";
 import type { Declaration, ParsedSource } from "./types.js";
 
 export function parseTypeScript(path: string, content: string): ParsedSource | undefined {
@@ -10,6 +11,12 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
   const imports: string[] = [];
   const exportTargets = new Map<string, string>();
   const imported = importedNames(ts, file);
+  for (const statement of file.statements) {
+    for (const binding of declaredExports(ts, statement)) {
+      const name = binding.kind === "default" ? "default" : binding.name;
+      exportTargets.set(name, JSON.stringify(["declaration", statement.kind, binding.name]));
+    }
+  }
   const topLevel: Declaration[] = [];
   const nested: Declaration[] = [];
   const visit = (node: tsType.Node) => {
@@ -38,13 +45,17 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
     } else if (
       ts.isExportAssignment(node) &&
       !node.isExportEquals &&
-      ts.isSourceFile(node.parent) &&
-      ts.isIdentifier(node.expression)
+      ts.isSourceFile(node.parent)
     ) {
       // A default expression captures the value. A named export alias stays live.
       exportTargets.set(
         "default",
-        JSON.stringify(["expression", imported.get(node.expression.text) ?? node.expression.text]),
+        JSON.stringify([
+          "expression",
+          ts.isIdentifier(node.expression)
+            ? (imported.get(node.expression.text) ?? node.expression.text)
+            : node.expression.getText(file),
+        ]),
       );
     }
     if (
@@ -89,8 +100,23 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
 
 // Imports may appear after a local export in the same module.
 function importedNames(ts: typeof tsType, file: tsType.SourceFile) {
-  const bindings = new Map<string, [string, string, boolean]>();
+  const bindings = new Map<
+    string,
+    [string, string, boolean] | ["require", string, null, boolean]
+  >();
   for (const statement of file.statements) {
+    if (ts.isImportEqualsDeclaration(statement)) {
+      const ref = statement.moduleReference;
+      if (ts.isExternalModuleReference(ref) && ts.isStringLiteral(ref.expression)) {
+        bindings.set(statement.name.text, [
+          "require",
+          ref.expression.text,
+          null,
+          statement.isTypeOnly,
+        ]);
+      }
+      continue;
+    }
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
       continue;
     const clause = statement.importClause;
