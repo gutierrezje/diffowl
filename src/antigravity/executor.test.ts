@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as repositoryGuard from "../codex/repository-guard.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewOptions } from "../review/types.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import { getInstalledAntigravityVersion } from "./runtime.js";
@@ -77,11 +79,18 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
       ]),
     );
     const settings = JSON.parse(request.args[request.args.indexOf("--settings") + 1]);
+    expect(settings.trustedWorkspaces).toEqual([request.cwd]);
+    expect(request.args[request.args.indexOf("--agent") + 1]).toBe("diffowl-review");
+    expect(request.instructions).toContain("tools: [finish]");
+    expect(request.instructions).toContain("excludeDefaultComponents: true");
+    expect(request.instructions).toContain(REVIEW_AGENT_NATIVE_JSON_PROMPT);
+    expect(request.instructions).not.toContain("Synthetic local context");
     expect(settings.toolPermission).toBe("strict");
     expect(settings.permissions.deny).toEqual(
       expect.arrayContaining(["read_file(*)", "write_file(*)", "command(*)", "mcp(*)"]),
     );
     expect(request.prompt.event).toBe("user");
+    expect(request.prompt.message.content).not.toContain(REVIEW_AGENT_NATIVE_JSON_PROMPT);
     expect(request.prompt.message.content).toContain("Synthetic local context");
     expect(request.cwd).not.toBe(setup.directory);
     expect(request.args.join(" ")).not.toContain("Synthetic local context");
@@ -125,6 +134,14 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
 
   it.each([
     ["signed-out", "signed out"],
+    ["old-cli", "1.5.28"],
+    ["login-failed", "login status"],
+    ["wrong-agent", "unrecognized stream event"],
+    ["login-write", "temporary workspace changed"],
+    ["catalog-write", "temporary workspace changed"],
+    ["turn-write", "temporary workspace changed"],
+    ["retry-write", "temporary workspace changed"],
+    ["agent-write", "temporary workspace changed"],
     ["catalog-failed", "model discovery failed"],
     ["catalog-malformed", "unrecognized model catalog"],
     ["wrong-model", "different model or workspace"],
@@ -144,13 +161,19 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await expect(run(setup, mode)).rejects.toThrow(message);
   });
 
-  it("repairs invalid native documents with the original context", async () => {
+  it("repairs a full-sized user prompt without charging instructions or repairs against it", async () => {
     const setup = await repository();
     const evidence = join(setup.root, "request.json");
-    const result = await run(setup, "retry", { MOCK_AGY_EVIDENCE: evidence });
+    const userPrompt = "Synthetic local context".padEnd(REVIEW_INPUT_LIMIT_CHARS, "x");
+    await expect(
+      run(setup, "signed-out", {}, { userPrompt: userPrompt + "x" }),
+    ).rejects.toMatchObject({ kind: "input-too-large", actualChars: userPrompt.length + 1 });
+    const result = await run(setup, "retry", { MOCK_AGY_EVIDENCE: evidence }, { userPrompt });
     expect(result.review.report.summary).toBe("Repaired review");
     const request = JSON.parse(await readFile(evidence, "utf8"));
-    expect(request.prompt.message.content).toContain("Synthetic local context");
+    expect(request.prompt.message.content.startsWith(userPrompt)).toBe(true);
+    expect(request.instructions).toContain(REVIEW_AGENT_NATIVE_JSON_PROMPT);
+    expect(request.instructions).not.toContain("Previous review document:");
     expect(request.prompt.message.content).toContain("Previous review document:");
   });
 
@@ -159,6 +182,64 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await expect(
       run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
     ).rejects.toThrow("Repository changed during Antigravity review");
+  });
+
+  it("checks existing ignored files before and after a successful review", async () => {
+    const setup = await repository();
+    const ignored = join(setup.directory, "ignored.txt");
+    await writeFile(join(setup.directory, ".gitignore"), "ignored.txt\n");
+    await writeFile(ignored, "original\n");
+
+    await expect(run(setup, "success")).resolves.toMatchObject({
+      review: { report: { summary: "Synthetic review" } },
+    });
+    await expect(run(setup, "mutation", { MOCK_AGY_EVIDENCE: ignored })).rejects.toThrow(
+      "Repository changed during Antigravity review: ignored.txt.",
+    );
+    expect(await readFile(ignored, "utf8")).toBe("changed\n");
+  });
+
+  it("allows a successful final repository check to use the review deadline", async () => {
+    const setup = await repository();
+    const capture = repositoryGuard.captureRepositoryState;
+    let snapshots = 0;
+    const spy = vi
+      .spyOn(repositoryGuard, "captureRepositoryState")
+      .mockImplementation(async (...args) => {
+        if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
+        return capture(...args);
+      });
+    try {
+      await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
+        review: { report: { summary: "Synthetic review" } },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
+
+  it("checks for changes when cancelled during the final snapshot", async () => {
+    const setup = await repository();
+    const controller = new AbortController();
+    const capture = repositoryGuard.captureRepositoryState;
+    let snapshots = 0;
+    const spy = vi
+      .spyOn(repositoryGuard, "captureRepositoryState")
+      .mockImplementation(async (...args) => {
+        if (++snapshots === 2) {
+          controller.abort();
+          await writeFile(join(setup.directory, "sample.ts"), "changed\n");
+        }
+        return capture(...args);
+      });
+    try {
+      await expect(run(setup, "success", {}, { signal: controller.signal })).rejects.toMatchObject({
+        message: "Repository changed during Antigravity review: sample.ts.",
+        cause: expect.any(ReviewCancelledError),
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each(["cancel", "timeout"] as const)(
@@ -275,6 +356,7 @@ function run(
     model?: string;
     reasoningVariant?: string;
     depth?: ReviewOptions["depth"];
+    userPrompt?: string;
     directory?: string;
     signal?: AbortSignal;
     timeout?: number;
@@ -288,6 +370,7 @@ function run(
     localContext: "Synthetic local context",
   };
   if (options.signal !== undefined) review.signal = options.signal;
+  if (options.userPrompt !== undefined) review.userPrompt = options.userPrompt;
   return createAntigravityReviewExecutor({
     model: options.model ?? "gemini-4-neon-high",
     reasoningVariant: options.reasoningVariant,

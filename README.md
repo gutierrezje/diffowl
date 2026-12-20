@@ -76,6 +76,8 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
 4. Review the last commit:
 
+   With Antigravity, run `diffowl review --depth shallow`. For other backends, run:
+
    ```bash
    diffowl
    ```

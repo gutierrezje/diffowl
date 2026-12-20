@@ -88,12 +88,19 @@ export async function captureRepositoryState(
   }
   for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
   const paths = [...statuses.keys()].sort();
-  const entries = await settleOperations(
-    paths.map(async (path): Promise<RepositoryStateEntry> => {
-      const status = statuses.get(path) ?? "clean";
-      return { path, status, sha256: await hashPath(directory, path, status, options.signal) };
-    }),
-  );
+  // Ignored dependency trees can exceed the process's open-file limit.
+  const entries: RepositoryStateEntry[] = [];
+  const batchSize = 32;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    options.signal?.throwIfAborted();
+    const batch = await settleOperations(
+      paths.slice(i, i + batchSize).map(async (path) => {
+        const status = statuses.get(path)!;
+        return { path, status, sha256: await hashPath(directory, path, status, options.signal) };
+      }),
+    );
+    entries.push(...batch);
+  }
   const sha256 = hashSnapshot(entries, stagedDiff, unstagedDiff, headSha);
   options.signal?.throwIfAborted();
   return { sha256, headSha, paths, entries };

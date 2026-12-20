@@ -62,7 +62,7 @@ Antigravity reviews require macOS or Linux. On Windows, DiffOwl cannot verify th
 
 Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
 
-Sign in with the installed `agy` CLI. Run `agy models` and substitute an available slug in the commands below.
+Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32.
 
 ```bash
 diffowl backend antigravity
@@ -72,7 +72,11 @@ diffowl review --staged --depth shallow
 
 For a single review, run `diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
 
-DiffOwl starts Antigravity in a fresh temporary directory with strict permissions and rejects any tool activity. The CLI still advertises tools in strict mode. Default depth requires verified read-only exploration, so the adapter refuses it. Shallow reviews do not establish readiness coverage. If you select Antigravity in `diffowl reviewers`, the same depth restriction applies to automatic reviews and hooks. The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
+DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout, including ignored files. Hashing large ignored directories can take time.
+
+Default depth requires read-only exploration and is unavailable with this backend. The same restriction applies to automatic reviews and hooks. Shallow reviews do not establish readiness coverage.
+
+The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
 
 ### Cursor
 

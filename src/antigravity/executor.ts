@@ -1,4 +1,13 @@
-import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,9 +35,10 @@ export interface AntigravityReviewExecutorOptions {
   command?: { executable: string; prefixArgs?: readonly string[]; env?: NodeJS.ProcessEnv };
 }
 
-// Headless mode has no tool allowlist. Deny every documented permission category for
-// the session, then reject any tool step even if the CLI reports a successful result.
-const SESSION_SETTINGS = JSON.stringify({
+const AGENT = "diffowl-review";
+// The CLI advertises its entire tool catalog even with a restricted agent.
+// Also deny actions at the session level and inspect every streamed step.
+const SESSION_SETTINGS = {
   agentMode: "plan",
   toolPermission: "strict",
   allowNonWorkspaceAccess: false,
@@ -46,12 +56,13 @@ const SESSION_SETTINGS = JSON.stringify({
       "mcp(*)",
     ],
   },
-});
+};
 
 const InitSchema = z.object({
   event: z.literal("init"),
   conversation_id: z.string().min(1),
   init: z.object({
+    agent: z.literal(AGENT),
     cwd: z.string().min(1),
     model: z.string().min(1),
     tools: z.array(z.string()),
@@ -112,8 +123,12 @@ async function execute(
     timeoutMs,
   );
   try {
-    const before = await captureRepositoryState(input.review.directory, {
+    const snapshotOptions = {
       disposable: input.review.disposableDirectory,
+      includeIgnoredPaths: true,
+    };
+    const before = await captureRepositoryState(input.review.directory, {
+      ...snapshotOptions,
       signal: controller.signal,
     }).catch((error: Error) => {
       controller.signal.throwIfAborted();
@@ -126,19 +141,27 @@ async function execute(
       outcome = { error: error instanceof Error ? error : new Error(String(error)) };
     }
     const cleanup = new AbortController();
-    const cleanupTimer = setTimeout(
-      () => cleanup.abort(new Error("Antigravity repository check deadline exceeded.")),
-      5_000,
-    );
+    let cleanupTimer: NodeJS.Timeout | undefined;
+    const startCleanupDeadline = () => {
+      cleanupTimer ??= setTimeout(
+        () => cleanup.abort(new Error("Antigravity repository check deadline exceeded.")),
+        5_000,
+      );
+    };
+    // A successful check uses the review deadline. After cancellation or failure,
+    // finish the integrity check within a separate, bounded cleanup allowance.
+    if ("error" in outcome || controller.signal.aborted) startCleanupDeadline();
+    else controller.signal.addEventListener("abort", startCleanupDeadline, { once: true });
     try {
       const after = await captureRepositoryState(input.review.directory, {
-        disposable: input.review.disposableDirectory,
+        ...snapshotOptions,
         signal: cleanup.signal,
       }).catch((error: Error) => {
-        if ("error" in outcome) {
+        const failure = "error" in outcome ? outcome.error : controller.signal.reason;
+        if (failure instanceof Error) {
           throw new AggregateError(
-            [outcome.error, error],
-            `${outcome.error.message} Repository check failed: ${error.message}`,
+            [failure, error],
+            `${failure.message} Repository check failed: ${error.message}`,
           );
         }
         throw error;
@@ -158,6 +181,7 @@ async function execute(
       }
     } finally {
       clearTimeout(cleanupTimer);
+      controller.signal.removeEventListener("abort", startCleanupDeadline);
     }
     if ("error" in outcome) throw outcome.error;
     controller.signal.throwIfAborted();
@@ -174,6 +198,9 @@ async function executeReview(
   signal: AbortSignal,
 ): Promise<ReviewExecutionResult> {
   const started = performance.now();
+  const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
+  if (prompts.user.length > REVIEW_INPUT_LIMIT_CHARS)
+    throw new ReviewInputTooLargeError(prompts.user.length, REVIEW_INPUT_LIMIT_CHARS);
   const env = antigravityEnvironment(options.command?.env);
   await checkGlobalCustomizations(env);
   signal.throwIfAborted();
@@ -191,35 +218,55 @@ async function executeReview(
   try {
     const cwd = await realpath(directory);
     const login = await runCommand(options, ["login", "--status"], cwd, env, signal);
+    await checkWorkspace(cwd);
     if (login.failed) {
       if (login.code === "ENOENT")
         throw new Error(
           "Antigravity executable was not found. Install `agy` and ensure it is on PATH.",
         );
-      throw new Error("Antigravity is signed out. Run `agy login` in your terminal.");
+      if (login.exitCode === 1 && /^Error: not signed in\b/m.test(login.stderr))
+        throw new Error("Antigravity is signed out. Run `agy login` in your terminal.");
+      throw new Error(
+        "Could not check Antigravity login status. Use agy 1.5.28 or newer and run `agy login --status` in your terminal.",
+      );
     }
     const catalog = await runCommand(
       options,
-      ["--settings", SESSION_SETTINGS, "models"],
+      ["--settings", JSON.stringify(SESSION_SETTINGS), "models"],
       cwd,
       env,
       signal,
     );
+    await checkWorkspace(cwd);
     if (catalog.failed)
       throw new Error(
         "Antigravity model discovery failed. Check `agy login --status` and `agy models`.",
       );
     const model = resolveAntigravityModel(options.model, catalog.stdout, options.reasoningVariant);
-    const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
+    // Only this file supplies system instructions. The diff and any prior model
+    // output stay in the user message, including on schema repair.
+    const instructions = `---
+name: ${AGENT}
+description: Review the supplied changes for DiffOwl.
+tools: [finish]
+excludeDefaultComponents: true
+inheritCustomizations: false
+inheritMcp: false
+subagent: false
+---
+${prompts.system}
+
+Review only the supplied context. Use finish to submit the review. Do not call other tools.`;
+    const agents = join(cwd, ".agents", "agents");
+    await mkdir(agents, { recursive: true });
+    await writeFile(join(agents, `${AGENT}.md`), instructions, { flag: "wx" });
     input.onStatus?.("Reviewing changes with Antigravity...");
     let user = prompts.user;
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
-      const content = `${prompts.system}\n\nReview only the supplied context. Do not invoke tools, read files, run commands, or delegate.\n\n${user}`;
-      if (content.length > REVIEW_INPUT_LIMIT_CHARS)
-        throw new ReviewInputTooLargeError(content.length, REVIEW_INPUT_LIMIT_CHARS);
       input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt });
-      const terminal = await runAttempt(options, model, content, cwd, env, signal, input);
+      const terminal = await runAttempt(options, model, user, cwd, env, signal, input);
+      await checkWorkspace(cwd, instructions);
       const decision = decideReviewAttempt({
         closed: validateReviewDocument(terminal.structured_output ?? null, "native-json"),
         attempt,
@@ -265,7 +312,9 @@ async function runAttempt(
   let result: z.output<typeof ResultSchema>["result"] | undefined;
   const args = [
     "--settings",
-    SESSION_SETTINGS,
+    JSON.stringify({ ...SESSION_SETTINGS, trustedWorkspaces: [cwd] }),
+    "--agent",
+    AGENT,
     "--input-format",
     "stream-json",
     "--output-format",
@@ -339,6 +388,26 @@ async function runAttempt(
   return result;
 }
 
+async function checkWorkspace(cwd: string, instructions?: string): Promise<void> {
+  const changed = new Error("Antigravity temporary workspace changed during review.");
+  if (!(await lstat(cwd)).isDirectory()) throw changed;
+  if (instructions === undefined) {
+    if ((await readdir(cwd)).length) throw changed;
+    return;
+  }
+  // Check each level before descending so a replacement symlink is never followed.
+  let path = cwd;
+  const file = `${AGENT}.md`;
+  for (const name of [".agents", "agents", file]) {
+    const entries = await readdir(path, { withFileTypes: true });
+    const entry = entries[0];
+    if (entries.length !== 1 || entry?.name !== name) throw changed;
+    if (name === file ? !entry.isFile() : !entry.isDirectory()) throw changed;
+    path = join(path, name);
+  }
+  if ((await readFile(path, "utf8")) !== instructions) throw changed;
+}
+
 async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
   const home = env["HOME"] || homedir();
   const paths = [
@@ -367,6 +436,8 @@ async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> 
       throw error;
     });
     if (!entry) continue;
+    // A clean agy profile can contain a zero-byte MCP placeholder.
+    if (path === ".gemini/config/mcp_config.json" && entry.isFile() && entry.size === 0) continue;
     if (entry.isDirectory() && (await readdir(target)).length === 0) continue;
     // Do not read configuration files, which can contain credentials. A fresh profile
     // avoids loading user hooks, MCP servers, plugins, and unrelated instructions.

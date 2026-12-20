@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -7,8 +7,19 @@ const mode = process.env.MOCK_AGY_MODE;
 if (args.includes("--version")) {
   console.log("1.5.32");
 } else if (args.includes("login")) {
-  if (mode === "signed-out") process.exitCode = 1;
+  if (mode === "login-write") await writeFile("AGENTS.md", "unexpected");
+  if (mode === "signed-out" || mode === "old-cli" || mode === "login-failed") {
+    console.error(
+      mode === "signed-out"
+        ? "Error: not signed in; run 'agy login' to sign in"
+        : mode === "old-cli"
+          ? "unknown flag: --status"
+          : "unexpected login failure",
+    );
+    process.exitCode = 1;
+  }
 } else if (args.includes("models")) {
+  if (mode === "catalog-write") await writeFile("GEMINI.md", "unexpected");
   if (mode === "catalog-failed") process.exitCode = 1;
   else if (mode === "catalog-malformed") console.log("not a model catalog");
   else
@@ -24,6 +35,12 @@ if (args.includes("--version")) {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
   const prompt = JSON.parse(input);
+  const agent = args.includes("--agent") ? args[args.indexOf("--agent") + 1] : "default";
+  const path = `.agents/agents/${agent}.md`;
+  const repairing = prompt.message.content.includes("Previous review document:");
+  if (mode === "turn-write" || (mode === "retry-write" && !repairing))
+    await writeFile("unexpected", "written during the turn");
+  if (mode === "agent-write" && agent !== "default") await writeFile(path, "changed");
   const evidence = process.env.MOCK_AGY_EVIDENCE;
   if (evidence) {
     await writeFile(
@@ -31,6 +48,7 @@ if (args.includes("--version")) {
       JSON.stringify({
         args,
         prompt,
+        instructions: agent === "default" ? null : await readFile(path, "utf8"),
         cwd: process.cwd(),
         pid: process.pid,
         leakedEnvironment: [
@@ -65,6 +83,7 @@ if (args.includes("--version")) {
       event: "init",
       conversation_id: conversation,
       init: {
+        agent: mode === "wrong-agent" ? "other" : agent,
         cwd: mode === "wrong-workspace" ? "/different" : process.cwd(),
         model: mode === "wrong-model" ? "other-model" : model,
         tools: ["view_file", "run_command", "write_to_file", "finish"],
@@ -87,9 +106,8 @@ if (args.includes("--version")) {
         step_update: { conversation_id: conversation, step_type: "tool" },
       });
     if (mode === "bad-json") process.stdout.write("not json\n");
-    const repairing = prompt.message.content.includes("Previous review document:");
     const structured_output =
-      mode === "invalid" || (mode === "retry" && !repairing)
+      mode === "invalid" || ((mode === "retry" || mode === "retry-write") && !repairing)
         ? { summary: "Incomplete" }
         : { summary: repairing ? "Repaired review" : "Synthetic review", findings: [] };
     if (mode !== "missing-result") {

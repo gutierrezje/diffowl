@@ -160,7 +160,11 @@ Set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the test child to avoid version drift.
   global fixture. It listed the workspace fixture only after the disposable
   settings included the directory in `trustedWorkspaces`. Listing agents
   alone cannot establish which tools a headless turn will receive.
-- With the existing sign-in, 1.5.32 passed `agy login --status` and returned
-  a model catalog with API-key variables omitted. No credentials were read
-  by the probe. No model turn or repository content was sent to Antigravity.
-  Successful schema output, tool isolation and review quality remain unverified.
+- With an isolated sign-in, 1.5.32 loaded a [custom agent](https://antigravity.google/docs/subagents/)
+  when the session trusted only its temporary workspace. The `init` event
+  identified the selected agent. An unknown name failed before a turn began.
+  A synthetic probe returned a codeword supplied only in the agent body.
+  With default components excluded and no tools, the response was plain
+  text. Adding only `finish` produced the schema-conforming result.
+  The CLI advertised the same broad tool catalog in both cases, so the
+  adapter also denies actions and checks the event stream and filesystem.
