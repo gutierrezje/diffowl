@@ -120,7 +120,10 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        const metadataOnly = options.ignoredPaths === "metadata" && ignored.has(path);
+        // A removed path may already hold a replacement with different casing
+        // or one created after ls-files ran. Git's diffs still cover tracked edits.
+        const metadataOnly =
+          options.ignoredPaths === "metadata" && (ignored.has(path) || /[DR]/.test(status));
         const sha256 = await hashPath(directory, path, status, metadataOnly, options.signal);
         return { path, status, sha256 };
       }),
