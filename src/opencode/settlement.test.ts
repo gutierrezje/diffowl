@@ -304,6 +304,26 @@ describe("createReviewSettlementCoordinator", () => {
     await assertion;
   });
 
+  it.each([true, false])(
+    "does not infer an empty answer from a failed idle read (recovers=%s)",
+    async (recovers) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const offline = { kind: "transport-error", error: new Error("offline") } as const;
+      let history: ReconciliationResult = offline;
+      const coordinator = createCoordinator(outcome, { reconcile: async () => history });
+      coordinator.acceptAssistantMessage(metadata);
+      coordinator.setSessionIdle(true);
+      if (recovers) history = saved;
+      await Promise.all([
+        recovers
+          ? expect(outcome.promise).resolves.toBe(final)
+          : expect(outcome.promise).rejects.toThrow("offline"),
+        vi.runAllTimersAsync(),
+      ]);
+    },
+  );
+
   it("passes a finished stream with no text to validation after the idle read", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
@@ -661,6 +681,7 @@ describe("createReviewSettlementCoordinator", () => {
   it.each([
     { first: "before", initial: stale, latest: final },
     { first: "during", initial: stale, latest: final },
+    { first: "readmitted", initial: stale, latest: final },
     { first: "before", initial: "FINAL", latest: "FINAL_REVIEW" },
     {
       first: "before",
@@ -683,7 +704,7 @@ describe("createReviewSettlementCoordinator", () => {
       history: stale,
     },
   ])(
-    "a poll cannot undo changes to $initial first seen $first the request",
+    "a poll cannot undo a stream edit (initial=$initial, timing=$first)",
     async ({ first, initial, interim, latest, history = initial }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
@@ -692,6 +713,11 @@ describe("createReviewSettlementCoordinator", () => {
       const update = (text: string) =>
         coordinator.acceptText(text, { messageId: "A", completed: false });
       if (first === "before") update(initial);
+      if (first === "readmitted") {
+        update(initial);
+        coordinator.acceptText("B", { messageId: "B", createdAt: 1, completed: false });
+        coordinator.acceptText(initial, { messageId: "A", createdAt: 2, completed: false });
+      }
       await vi.advanceTimersToNextTimerAsync();
       if (first === "during") update(initial);
       if (interim) update(interim);

@@ -172,6 +172,7 @@ export function createReviewSettlementCoordinator(options: {
     if ((toolStep || text === "") && order === "unknown") return false;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage || toolStep) {
+      if (isNewMessage) superseded.delete(incomingId);
       if (isNewMessage && currentMessageId !== undefined) {
         superseded.add(currentMessageId);
         changes.delete(currentMessageId);
@@ -363,7 +364,9 @@ export function createReviewSettlementCoordinator(options: {
       // A poll already in flight at idle can miss a suffix saved just
       // before idle. Give history one read after that boundary before
       // using the finished stream reply, even if history is still partial.
-      if (idleAfterFinish && completion === "streamed") {
+      // A failed read cannot establish that a metadata-only reply was empty.
+      const missingBody = cause && streamedText === undefined && !fullResponse;
+      if (idleAfterFinish && completion === "streamed" && !missingBody) {
         if (latest.idleAtRequest === idleAfterFinish) resolveCurrent();
         else refresh = true;
         return;
