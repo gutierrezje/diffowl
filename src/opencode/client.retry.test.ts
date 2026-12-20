@@ -447,7 +447,8 @@ async function review(
   try {
     const config = DiffOwlConfigSchema.parse({
       server: { port: fixture.port, auto_start: false },
-      timeout: options.timeout ?? 6,
+      // The first verified connection can take over six seconds on Windows CI.
+      timeout: options.timeout ?? 12,
     });
     const executor = createOpenCodeReviewExecutor(assignment);
     return await executor.execute({

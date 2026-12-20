@@ -545,28 +545,47 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
-  it("keeps a divergent partial history from replacing a finished stream while recovering a suffix", async () => {
+  it("an earlier message replacement cannot invalidate a later reply in the same poll", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
-    let history = stale;
-    const coordinator = createCoordinator(outcome, {
-      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: history }),
-    });
-    coordinator.acceptText(stale, { messageId: "A", completed: false });
-    coordinator.acceptText("missing", { messageId: "A", completed: false });
-    coordinator.acceptAssistantMessage({
-      messageId: "A",
-      text: undefined,
-      completed: true,
-      error: undefined,
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(coordinator.isSettled()).toBe(false);
-
-    history = "missing marker";
-    coordinator.setSessionIdle(true);
-    await expect(outcome.promise).resolves.toBe("missing marker");
+    const pending = deferred<ReconciliationResult>();
+    const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
+    coordinator.acceptText("first", { messageId: "A", createdAt: 1, completed: false });
+    await vi.advanceTimersToNextTimerAsync();
+    coordinator.acceptText("replaced", { messageId: "A", createdAt: 1, completed: false });
+    coordinator.acceptText("FINAL", { messageId: "B", createdAt: 2, completed: false });
+    pending.resolve({ kind: "text", messageId: "B", createdAt: 2, completed: true, text: final });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.isSettled()).toBe(true);
+    await expect(outcome.promise).resolves.toBe(final);
   });
+
+  it.each(["missing", "FINAL"])(
+    "keeps superseded partial history from overriding a replacement with %s",
+    async (replacement) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      let history = stale;
+      const coordinator = createCoordinator(outcome, {
+        reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: history }),
+      });
+      coordinator.acceptText(stale, { messageId: "A", completed: false });
+      coordinator.acceptText(replacement.slice(0, -1), { messageId: "A", completed: false });
+      coordinator.acceptText(replacement, { messageId: "A", completed: false });
+      coordinator.acceptAssistantMessage({
+        messageId: "A",
+        text: undefined,
+        completed: true,
+        error: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(coordinator.isSettled()).toBe(false);
+
+      history = replacement + " marker";
+      coordinator.setSessionIdle(true);
+      await expect(outcome.promise).resolves.toBe(history);
+    },
+  );
 
   it("rejects partial reconciled text as a timeout", async () => {
     vi.useFakeTimers();

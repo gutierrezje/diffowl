@@ -56,7 +56,7 @@ export function createReviewSettlementCoordinator(options: {
   let settled = false;
   let fullResponse = "";
   let streamedText: string | undefined;
-  let streamRevision = 0;
+  let streamRevision: { previous: string } | undefined;
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -139,6 +139,7 @@ export function createReviewSettlementCoordinator(options: {
       idleAfterFinish = undefined;
       fullResponse = "";
       streamedText = undefined;
+      streamRevision = undefined;
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -153,7 +154,9 @@ export function createReviewSettlementCoordinator(options: {
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
     if (!source?.reconciled && text !== undefined) {
-      if (streamedText !== undefined && streamedText !== text) streamRevision++;
+      if (streamedText !== undefined && !text.startsWith(streamedText)) {
+        streamRevision = { previous: streamedText };
+      }
       streamedText = text;
     }
     const candidate = source?.reconciled ? text : streamedText;
@@ -218,7 +221,11 @@ export function createReviewSettlementCoordinator(options: {
       if (result.kind === "text" && result.messageId && result.messageId === currentMessageId) {
         // A poll that predates a replacement cannot restore the superseded text.
         // The first stream update can still race a complete version in history.
-        if (snapshot.revisionAtRequest !== streamRevision && result.text !== streamedText) {
+        if (
+          streamRevision &&
+          snapshot.revisionAtRequest !== streamRevision &&
+          result.text !== streamedText
+        ) {
           refresh = !!idleAfterFinish || timeoutRequested;
           return;
         }
@@ -227,7 +234,8 @@ export function createReviewSettlementCoordinator(options: {
           !result.completed &&
           completion === "streamed" &&
           streamedText !== undefined &&
-          !result.text.startsWith(streamedText)
+          (!result.text.startsWith(streamedText) ||
+            streamRevision?.previous.startsWith(result.text))
         ) {
           result = { kind: "empty" };
         }
