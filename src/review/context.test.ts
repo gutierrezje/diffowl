@@ -2053,6 +2053,19 @@ describe("buildReviewContext", () => {
     expect(context.relatedFiles.map((file) => file.path)).toEqual(["checkout.php"]);
   });
 
+  it("matches sibling templates and names used in interpolated strings", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("config.h.in", "// generates config.h\n");
+    await writeFile("paths.kt", 'val sourceDirectory = "src"\nval targetDirectory = "out"\n');
+    await commitAll(root, "base");
+    await writeFile("config.h", "int value;\n");
+    await writeFile("command.kt", 'val path = "$sourceDirectory/$targetDirectory"\n');
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["config.h.in", "paths.kt"]);
+  });
+
   it("matches short declaration names as whole identifiers", async () => {
     const root = await createGitRepository();
     process.chdir(root);

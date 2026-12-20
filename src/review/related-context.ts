@@ -72,7 +72,7 @@ export async function findRelatedExcerpts(
       if (!scope) continue;
       const { name, base, ext } = posix.parse(path);
       const build = BUILD_FILES.has(base);
-      const sameStem = scope.stems.has(name);
+      const sameStem = scope.stems.has(name) || scope.filenames.has(name);
       const sibling =
         scope.filenames.size &&
         (sameStem || scope.extensions.has(ext) || codeLanguageForPath(path));
@@ -101,12 +101,19 @@ function collectIdentifiers(identifiers: Set<string>, edits: string[]) {
   // Prefer compound names so common keywords and short variables don't match.
   for (const line of edits) {
     if (identifiers.size >= MAX_IDENTIFIERS) return;
-    for (const word of line.match(IDENTIFIERS) ?? []) {
-      if (word.length < 8 || word.length > 80 || !/^\$?\p{L}/u.test(word)) continue;
+    for (const token of line.match(IDENTIFIERS) ?? []) {
+      const word = compoundName(token);
+      if (word.length < 8 || word.length > 80 || !/^\p{L}/u.test(word)) continue;
       if (/_\p{L}{2}|\p{Ll}\p{Lu}/u.test(word)) identifiers.add(word);
       if (identifiers.size >= MAX_IDENTIFIERS) return;
     }
   }
+}
+
+// A leading dollar can mark interpolation. Compare the underlying words
+// for the two-name heuristic, keeping exact spellings for declarations.
+function compoundName(token: string) {
+  return token.startsWith("$") ? token.slice(1) : token;
 }
 
 function matchExcerpt(path: string, content: string, scope: Directory) {
@@ -141,9 +148,10 @@ function findMatches(path: string, content: string, scope: Directory) {
       }
     }
     if (!build) {
-      for (const word of line.match(IDENTIFIERS) ?? []) {
-        if (scope.declarations.has(word)) {
-          names.add(word);
+      for (const token of line.match(IDENTIFIERS) ?? []) {
+        const word = compoundName(token);
+        if (scope.declarations.has(token)) {
+          names.add(token);
           hit = true;
         } else if (scope.identifiers.has(word)) {
           terms.add(word);
