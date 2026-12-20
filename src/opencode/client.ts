@@ -519,7 +519,7 @@ export async function runReview(
             break;
           }
           case "session-status": {
-            attempt.settlement.setSessionIdle(normalized.status === "idle", promptIds.size === 1);
+            attempt.settlement.setSessionIdle(normalized.status === "idle");
             if (normalized.status === "retry") {
               const retryMessage = normalized.message ?? "unknown error";
               onProgress?.({
@@ -543,7 +543,7 @@ export async function runReview(
           }
           case "session-idle":
             onProgress?.({ type: "idle", message: "OpenCode session is idle." });
-            attempt.settlement.setSessionIdle(true, promptIds.size === 1);
+            attempt.settlement.setSessionIdle(true);
             break;
           default: {
             const _exhaustive: never = normalized;

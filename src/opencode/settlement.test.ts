@@ -164,7 +164,7 @@ describe("createReviewSettlementCoordinator", () => {
         reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: stored }),
       });
       coordinator.acceptText(stream, { messageId: "A", completed: true });
-      if (event === "idle") coordinator.setSessionIdle(true, true);
+      if (event === "idle") coordinator.setSessionIdle(true);
       else coordinator.finish();
       await expect(outcome.promise).resolves.toBe(expected);
     }
@@ -182,7 +182,7 @@ describe("createReviewSettlementCoordinator", () => {
       await vi.advanceTimersToNextTimerAsync();
       coordinator.acceptText("FINAL", { messageId: "A", completed: true });
       history = Promise.resolve({ kind: "text", messageId: "A", completed: true, text: final });
-      if (event === "idle") coordinator.setSessionIdle(true, true);
+      if (event === "idle") coordinator.setSessionIdle(true);
       else coordinator.finish();
       pending.resolve({ kind: "empty" });
       await expect(outcome.promise).resolves.toBe(final);
@@ -519,6 +519,51 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(canonical);
   });
 
+  it("ignores a history result from before a streamed replacement of the same message", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const pending = deferred<ReconciliationResult>();
+    const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
+    coordinator.acceptText(stale, { messageId: "A", completed: false });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    coordinator.acceptText(final, { messageId: "A", completed: false });
+    pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.isSettled()).toBe(false);
+
+    coordinator.acceptAssistantMessage({
+      messageId: "A",
+      text: undefined,
+      completed: true,
+      error: undefined,
+    });
+    await expect(outcome.promise).resolves.toBe(final);
+  });
+
+  it("keeps a divergent partial history from replacing a finished stream while recovering a suffix", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    let history = stale;
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: history }),
+    });
+    coordinator.acceptText(stale, { messageId: "A", completed: false });
+    coordinator.acceptText("missing", { messageId: "A", completed: false });
+    coordinator.acceptAssistantMessage({
+      messageId: "A",
+      text: undefined,
+      completed: true,
+      error: undefined,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(coordinator.isSettled()).toBe(false);
+
+    history = "missing marker";
+    coordinator.setSessionIdle(true);
+    await expect(outcome.promise).resolves.toBe("missing marker");
+  });
+
   it("rejects partial reconciled text as a timeout", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
@@ -760,22 +805,6 @@ describe("createReviewSettlementCoordinator", () => {
     expect(coordinator.acceptText(replacement, { messageId: "msg-2" })).toBe(true);
 
     await expect(outcome.promise).resolves.toBe(replacement);
-  });
-
-  it("keeps length-monotonic updates for the same message id", () => {
-    vi.useFakeTimers();
-    const outcome = deferred<string>();
-    const onText = vi.fn();
-    const coordinator = createCoordinator(outcome, { onText });
-
-    coordinator.acceptText('FINAL_REVIEW_JSON\n{"summary":"longer incomplete', {
-      messageId: "msg-1",
-    });
-    coordinator.acceptText('FINAL_REVIEW_JSON\n{"s"', { messageId: "msg-1" });
-
-    expect(onText).toHaveBeenLastCalledWith('FINAL_REVIEW_JSON\n{"summary":"longer incomplete');
-    expect(coordinator.hasResponse()).toBe(true);
-    expect(coordinator.isSettled()).toBe(false);
   });
 
   it("ignores text received after settlement", async () => {

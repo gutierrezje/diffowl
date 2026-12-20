@@ -10,7 +10,7 @@ export interface ReviewSettlementCoordinator {
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
   finish(): void;
-  setSessionIdle(idle: boolean, initialPrompt?: boolean): void;
+  setSessionIdle(idle: boolean): void;
   isSettled(): boolean;
   hasResponse(): boolean;
   reject(error: Error): void;
@@ -55,6 +55,7 @@ export function createReviewSettlementCoordinator(options: {
 }): ReviewSettlementCoordinator {
   let settled = false;
   let fullResponse = "";
+  let streamedText: string | undefined;
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -116,7 +117,7 @@ export function createReviewSettlementCoordinator(options: {
     return true;
   };
 
-  const acceptText = (text: string, source?: ReviewTextSource) => {
+  const acceptText = (text: string | undefined, source?: ReviewTextSource) => {
     const incomingId = source?.messageId;
     if (settled) return false;
     if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
@@ -136,6 +137,7 @@ export function createReviewSettlementCoordinator(options: {
       completion = toolStep ? "streaming" : undefined;
       idleAfterFinish = undefined;
       fullResponse = "";
+      streamedText = undefined;
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -147,22 +149,27 @@ export function createReviewSettlementCoordinator(options: {
     if (finalSnapshot) completion = "stored";
     else if (source?.completed) completion = "streamed";
     else if (source?.completed === false) completion ??= "streaming";
+    // Stream updates contain the current text of all parts, including replacements.
+    // A metadata-only finish must use that text even if an older poll was longer.
+    if (!source?.reconciled && text !== undefined) streamedText = text;
+    const streamed = !source?.reconciled ? streamedText : undefined;
+    const candidate = streamed ?? text;
     if (
-      (finalSnapshot && text !== fullResponse) ||
-      text.length > fullResponse.length ||
-      (source?.reconciled && text.length === fullResponse.length && text !== fullResponse)
+      candidate !== undefined &&
+      candidate !== fullResponse &&
+      (!source?.reconciled || finalSnapshot || candidate.length >= fullResponse.length)
     ) {
-      if (source?.reconciled && incomingId === undefined && text !== fullResponse) {
+      if (source?.reconciled && incomingId === undefined) {
         currentMessageId = undefined;
         currentCreatedAt = undefined;
         currentModel = source.model;
       }
-      fullResponse = text;
+      fullResponse = candidate;
       options.onText?.(fullResponse);
     }
     if (incomingId !== undefined && source?.createdAt !== undefined)
       currentCreatedAt = source.createdAt;
-    if (source?.model !== undefined && (incomingId !== undefined || text === fullResponse))
+    if (source?.model !== undefined && (incomingId !== undefined || candidate === fullResponse))
       currentModel = source.model;
 
     // A closed JSON object can precede a tool-calls finish reason.
@@ -183,7 +190,13 @@ export function createReviewSettlementCoordinator(options: {
 
   const readSnapshot = async () => {
     const messageAtRequest = currentMessageId;
-    return { messageAtRequest, idleAtRequest: idleAfterFinish, result: await options.reconcile() };
+    const streamedAtRequest = streamedText;
+    return {
+      messageAtRequest,
+      streamedAtRequest,
+      idleAtRequest: idleAfterFinish,
+      result: await options.reconcile(),
+    };
   };
 
   const reconcile = async () => {
@@ -201,6 +214,28 @@ export function createReviewSettlementCoordinator(options: {
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
       const snapshot = cause ? poll : latest;
       let result = snapshot.result;
+      if (result.kind === "text" && result.messageId && result.messageId === currentMessageId) {
+        // A poll that predates a replacement cannot restore the superseded text.
+        // The first stream update can still race a complete version in history.
+        if (
+          snapshot.messageAtRequest === currentMessageId &&
+          snapshot.streamedAtRequest !== undefined &&
+          snapshot.streamedAtRequest !== streamedText &&
+          result.text !== streamedText
+        ) {
+          refresh = !!idleAfterFinish || timeoutRequested;
+          return;
+        }
+        // Partial history can supply a missing suffix, but cannot undo a finished stream.
+        if (
+          !result.completed &&
+          completion === "streamed" &&
+          streamedText !== undefined &&
+          !result.text.startsWith(streamedText)
+        ) {
+          result = { kind: "empty" };
+        }
+      }
       // A persisted snapshot may predate a newer message received over the stream.
       if (result.kind === "text" || result.kind === "review-error") {
         const order = messageOrder(result);
@@ -221,7 +256,11 @@ export function createReviewSettlementCoordinator(options: {
       // A poll already in flight at idle can miss a suffix saved just
       // before idle. Give history one read after that boundary before
       // using the finished stream reply, even if history is still partial.
-      if (idleAfterFinish && completion === "streamed" && fullResponse) {
+      if (
+        idleAfterFinish &&
+        completion === "streamed" &&
+        (fullResponse || streamedText !== undefined)
+      ) {
         if (latest.idleAtRequest === idleAfterFinish) resolveCurrent();
         else refresh = true;
         return;
@@ -270,16 +309,16 @@ export function createReviewSettlementCoordinator(options: {
       }
       // Untimed metadata alone cannot displace a response already in progress.
       if (!text && order === "unknown") return false;
-      return acceptText(text ?? "", source);
+      return acceptText(text, source);
     },
     acceptText,
-    setSessionIdle: (idle, initialPrompt) => {
+    setSessionIdle: (idle) => {
       if (settled) return;
       sessionIdle = idle;
       if (!idle) idleAfterFinish = undefined;
-      // A retry can still receive an idle event from an earlier prompt.
+      // An idle event from an earlier prompt cannot finish an active stream.
       if (finishStoredReply()) return;
-      if (idle && initialPrompt && completion === "streamed") reconcileFinishedStream();
+      if (idle && completion === "streamed") reconcileFinishedStream();
     },
     finish: () => {
       if (settled) return;

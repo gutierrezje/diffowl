@@ -90,6 +90,55 @@ const rejectFirst: Prompt = (send, id) => stream(send, reply(id, "A", invalid, u
 const finish: Prompt = (send, id) => stream(send, reply(id, "C", valid("REPAIRED"), usage(3)));
 
 describe("OpenCode v1 retry transport", () => {
+  it.each([
+    { previous: "OLDER", current: "NEWER" },
+    { previous: "SUPERSEDED", current: "CURRENT" },
+  ])(
+    "uses the latest streamed replacement $current when the message finishes",
+    async ({ previous, current }) => {
+      const result = await review([
+        (send, id) => {
+          const original = reply(id, "A", valid(previous), { finish: "" });
+          stream(send, original);
+          const replacement = reply(id, "A", valid(current), { finish: "" });
+          for (const part of replacement.parts)
+            send({ type: "message.part.updated", properties: { part } });
+          send({
+            type: "message.updated",
+            properties: { info: reply(id, "A", valid(current)).info },
+          });
+        },
+      ]);
+      expect(result.review.report.summary).toBe(current);
+    },
+  );
+
+  it("repairs a finished retry without history, ignoring idle before its finish", async () => {
+    let finished = false;
+    let retriedEarly = false;
+    const result = await review(
+      [
+        rejectFirst,
+        (send, id) => {
+          stream(send, reply(id, "B", "missing", { finish: "" }));
+          send(idle);
+          setTimeout(() => {
+            finished = true;
+            stream(send, reply(id, "B", "missing marker"));
+            send(idle);
+          }, 25);
+        },
+        (send, id) => {
+          retriedEarly = !finished;
+          finish(send, id);
+        },
+      ],
+      { onMessages: (res) => res.writeHead(503).end() },
+    );
+    expect(retriedEarly).toBe(false);
+    expect(result.review.report.summary).toBe("REPAIRED");
+  });
+
   it("ignores stale answers, unowned failures and idle while waiting for the current reply", async () => {
     let previous = "";
     const result = await review([
