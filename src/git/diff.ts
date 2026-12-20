@@ -64,31 +64,40 @@ export async function getCommitDiff(ref: string, cwd?: string): Promise<DiffResu
   return (await getCommitComparison(ref, cwd)).diff;
 }
 
-export async function getCommitComparison(ref: string, cwd?: string): Promise<CommitComparison> {
+type IncludePath = (path: string) => boolean;
+
+export async function getCommitComparison(
+  ref: string,
+  cwd?: string,
+  includePath?: IncludePath,
+): Promise<CommitComparison> {
   const headCommit = await resolveCommitRef(ref, cwd);
   const [baseCommit = null, ...otherParents] = await resolveParents(headCommit, cwd);
   const secondParent = otherParents.length === 1 ? otherParents[0] : undefined;
   if (baseCommit !== null && secondParent !== undefined) {
-    const raw = await withScratchObjectStore(cwd, async (env) => {
+    const diff = await withScratchObjectStore(cwd, async (env) => {
       const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
-      return collectGitDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, { env });
+      return readCommittedDiff(
+        ["diff", "--stat", "--patch", tree, headCommit],
+        cwd,
+        includePath,
+        env,
+      );
     });
     return {
       baseCommit,
       headCommit,
-      diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+      diff,
       scope: "merge",
     };
   }
   const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
-  const raw = await collectGitDiff(command, cwd);
-
   return {
     baseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    diff: await readCommittedDiff(command, cwd, includePath),
     scope: "first-parent",
   };
 }
@@ -145,15 +154,20 @@ export async function withScratchObjectStore<T>(
   }
 }
 
-export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<BranchDiffResult> {
+export async function getBranchDiff(
+  baseRef?: string,
+  cwd?: string,
+  includePath?: IncludePath,
+): Promise<BranchDiffResult> {
   const selectedBaseRef = baseRef ?? (await resolveDefaultBranchRef(cwd));
   const baseCommit = await resolveCommitRef(selectedBaseRef, cwd);
   const headCommit = await resolveCommitRef("HEAD", cwd);
   const { stdout } = await execa("git", ["merge-base", baseCommit, headCommit], cwd ? { cwd } : {});
   const mergeBaseCommit = stdout.trim();
-  const raw = await collectGitDiff(
+  const diff = await readCommittedDiff(
     ["diff", "--stat", "--patch", `${mergeBaseCommit}..${headCommit}`],
     cwd,
+    includePath,
   );
 
   return {
@@ -161,7 +175,49 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
     baseCommit,
     mergeBaseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    diff,
+  };
+}
+
+async function readCommittedDiff(
+  command: readonly [string, ...string[]],
+  cwd: string | undefined,
+  includePath?: IncludePath,
+  env?: NodeJS.ProcessEnv,
+): Promise<DiffResult> {
+  const options = env && { env };
+  const raw = await collectGitDiff(command, cwd, options);
+  const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+  if (!includePath || diff.diagnostics?.length) return diff;
+
+  // A rename out of scope still removes an included file. Read just those
+  // deletions from the same pinned trees, without sending the destination edits.
+  const removed = diff.files.flatMap((file) =>
+    file.status === "renamed" && !includePath(file.path) && includePath(file.oldPath)
+      ? [file.oldPath]
+      : [],
+  );
+  if (removed.length === 0) return diff;
+  const deletions = await collectGitDiff(
+    [
+      ...command,
+      "--no-renames",
+      "--diff-filter=D",
+      "--",
+      ...removed.map((path) => `:(top,literal)${path}`),
+    ],
+    cwd,
+    options,
+  );
+  const extra = parseDiff(deletions.stdout, deletions.diagnostics, deletions.confirmedEmptyId);
+  const paths = new Set(extra.files.map((file) => file.path));
+  if (extra.diagnostics?.length || removed.some((path) => !paths.has(path))) {
+    throw new Error("Git did not return every deletion for files renamed out of review scope.");
+  }
+  return {
+    ...diff,
+    files: [...diff.files, ...extra.files],
+    patches: [...(diff.patches ?? []), ...(extra.patches ?? [])],
   };
 }
 

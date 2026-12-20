@@ -15,6 +15,33 @@ afterEach(async () => {
 });
 
 describe("Git patches in the default review context", () => {
+  it("reviews a committed deletion without edits at the excluded rename destination", async () => {
+    const { root, git, put } = await createRepository();
+    await git("config", "diff.renames", "true");
+    const original = Array.from({ length: 20 }, (_, i) => `export const value${i} = ${i};\n`).join(
+      "",
+    );
+    await put("src/old [1].ts", original);
+    await put("src/consumer.ts", "import { value19 } from './old [1].js';\n");
+    await git("add", "-A");
+    await git("commit", "-qm", "base");
+    await git("mv", "src/old [1].ts", "src/new.test.ts");
+    await put("src/new.test.ts", original + "export const excluded = true;\n");
+    await git("commit", "-qam", "rename with edits");
+    const target = { kind: "commit", ref: "HEAD" } as const;
+    const originalDiff = await loadReviewSnapshot(root, target);
+    expect(originalDiff.diff.files).toMatchObject([{ status: "renamed" }]);
+    const config = DiffOwlConfigSchema.parse({});
+    const snapshot = await loadReviewSnapshot(root, target, config);
+    expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
+    const context = await buildReviewContextFromDiff(snapshot, config);
+    expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["src/old [1].ts"]);
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("-export const value19 = 19;");
+    expect(rendered).toContain("src/consumer.ts");
+    expect(rendered).not.toContain("export const excluded");
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {

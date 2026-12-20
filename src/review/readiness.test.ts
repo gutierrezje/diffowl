@@ -188,6 +188,28 @@ describe("review readiness", () => {
     });
   });
 
+  it("reviews the removal when a file moves out of scope", async () => {
+    await git("config", "diff.renames", "true");
+    await git("mv", "price.ts", "price.test.ts");
+    await git("commit", "-m", "move price into an excluded file");
+
+    const result = await pipelineReview(
+      [],
+      { kind: "base", ref: head },
+      root,
+      async (_, __, context) => {
+        expect(context).toContain("deleted file mode");
+        expect(context).toContain("-export const price = 12;");
+        expect(context).not.toContain("### File Context: price.test.ts");
+      },
+    );
+    if (result.kind !== "completed") throw new Error("Expected a review of the source deletion");
+    expect(await getReadiness({ projectRoot: root, base: head })).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: result.persisted.reviewId },
+    });
+  });
+
   it("covers an excluded repair without covering an earlier code change", async () => {
     const checkpoint = await reviewBranch();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");
@@ -666,6 +688,7 @@ describe("review readiness", () => {
     duringReview: (
       reviewDirectory: string,
       disposableDirectory?: boolean,
+      localContext?: string,
     ) => Promise<void> = async () => {},
     cancel?: AbortController,
   ) {
@@ -692,7 +715,11 @@ describe("review readiness", () => {
         executor: {
           assignment,
           async execute(options) {
-            await duringReview(options.review.directory, options.review.disposableDirectory);
+            await duringReview(
+              options.review.directory,
+              options.review.disposableDirectory,
+              options.review.localContext,
+            );
             return {
               review: { report: { summary: "Reviewed", findings }, sessionId: "test" },
               timings: [],

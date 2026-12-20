@@ -9,12 +9,12 @@ import { removeTempDir } from "../test/helpers.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 6 without focus when focus is unset", () => {
+  it("hashes version 7 without focus when focus is unset", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
     const legacy = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 6,
+          version: 7,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -28,24 +28,27 @@ describe("reviewPolicySha256", () => {
     expect(reviewPolicySha256(config, "default")).toBe(legacy);
   });
 
-  it("does not reuse version 5 checkpoints, which could omit selected patches", () => {
-    const config = DiffOwlConfigSchema.parse({});
-    const version5 = createHash("sha256")
-      .update(
-        JSON.stringify({
-          version: 5,
-          depth: "default",
-          include: config.include,
-          exclude: config.exclude,
-          rules: config.rules,
-          minConfidence: config.min_confidence,
-          skipDocOnly: config.skip_doc_only,
-        }),
-      )
-      .digest("hex");
+  it.each([5, 6])(
+    "does not reuse version %i checkpoints that could omit selected patches",
+    (version) => {
+      const config = DiffOwlConfigSchema.parse({});
+      const previous = createHash("sha256")
+        .update(
+          JSON.stringify({
+            version,
+            depth: "default",
+            include: config.include,
+            exclude: config.exclude,
+            rules: config.rules,
+            minConfidence: config.min_confidence,
+            skipDocOnly: config.skip_doc_only,
+          }),
+        )
+        .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).not.toBe(version5);
-  });
+      expect(reviewPolicySha256(config, "default")).not.toBe(previous);
+    },
+  );
 });
 
 describe("blockingContextDegradations", () => {

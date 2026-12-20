@@ -76,8 +76,12 @@ When the file filters exclude every path in a complete, nonempty committed
 diff, DiffOwl publishes an `all-files-excluded` report without starting a
 provider. The report can serve as a branch checkpoint or cover an exact repair
 under the same policy. A truncated diff cannot prove that every path was
-excluded. Empty diffs and reviews skipped solely by `skip_doc_only` still
-provide no coverage.
+excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
+no coverage.
+
+Review policy version 7 covers the deletion at the original path when a commit
+moves a file to an excluded path. Earlier reviews could omit that deletion, so
+readiness requires a new checkpoint after the upgrade.
 
 Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
 (including shallow-depth symbol selection), and import-reference source

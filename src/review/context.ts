@@ -75,7 +75,7 @@ export async function buildReviewContext(
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
   return buildReviewContextFromDiff(
-    await loadReviewSnapshot(getProjectRoot(), target),
+    await loadReviewSnapshot(getProjectRoot(), target, config),
     config,
     depth,
   );
@@ -87,7 +87,9 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
+  config?: DiffOwlConfig,
 ): Promise<LoadedReviewSnapshot> {
+  const includePath = config && ((path: string) => shouldReviewFile(path, config));
   switch (target.kind) {
     case "staged":
       return {
@@ -104,6 +106,7 @@ export async function loadReviewSnapshot(
       const comparison = await getCommitComparison(
         target.kind === "commit" ? target.ref : "HEAD",
         root,
+        includePath,
       );
       return {
         root,
@@ -117,7 +120,7 @@ export async function loadReviewSnapshot(
       };
     }
     case "base": {
-      const branch = await getBranchDiff(target.ref, root);
+      const branch = await getBranchDiff(target.ref, root, includePath);
       return {
         root,
         target: { kind: "base", ref: branch.baseRef },

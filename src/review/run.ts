@@ -535,7 +535,7 @@ export async function runReviewSkipChecks(
   deps: ReviewPipelineDeps = defaultReviewPipelineDeps,
 ): Promise<ReviewSkipCheckOutcome> {
   const timings = [...input.timings];
-  const snapshot = await deps.loadReviewSnapshot(input.projectRoot, input.target);
+  const snapshot = await deps.loadReviewSnapshot(input.projectRoot, input.target, input.config);
   const { diff } = snapshot;
   const reviewInput = createReviewInputIdentity({
     targetKind: snapshot.target.kind,
