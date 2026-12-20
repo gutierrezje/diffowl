@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -155,6 +155,9 @@ describe("repository guard", () => {
       expect(snapshot.entries).toContainEqual(
         expect.objectContaining({ path: "tracked.txt", status: "R " }),
       );
+      await utimes(join(directory, "renamed.txt"), 1, 1);
+      const touched = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(snapshot, touched)).toEqual({ kind: "unchanged" });
     },
   );
 

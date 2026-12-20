@@ -94,11 +94,12 @@ export async function captureRepositoryState(
       runGit(git, ["rev-parse", "--show-prefix"], options.signal),
     ]);
   options.signal?.throwIfAborted();
-  const statuses = parseStatus(statusOutput, prefix);
+  const { statuses, metadataPaths } = parseStatus(statusOutput, prefix);
   // An ignored replacement can share a staged deletion or rename's path.
   // Keep its read policy independent of the status shown in diagnostics.
-  const ignored = new Set(ignoredOutput.split("\0").filter(Boolean));
-  for (const path of ignored) {
+  for (const path of ignoredOutput.split("\0")) {
+    if (!path) continue;
+    metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
   // A hook can write state in the project or an enclosing checkout.
@@ -120,10 +121,7 @@ export async function captureRepositoryState(
     const batch = await settleOperations(
       paths.slice(i, i + batchSize).map(async (path) => {
         const status = statuses.get(path)!;
-        // A removed path may already hold a replacement with different casing
-        // or one created after ls-files ran. Git's diffs still cover tracked edits.
-        const metadataOnly =
-          options.ignoredPaths === "metadata" && (ignored.has(path) || /[DR]/.test(status));
+        const metadataOnly = options.ignoredPaths === "metadata" && metadataPaths.has(path);
         const sha256 = await hashPath(directory, path, status, metadataOnly, options.signal);
         return { path, status, sha256 };
       }),
@@ -186,11 +184,14 @@ function isReviewOutput(path: string): boolean {
   );
 }
 
-function parseStatus(output: string, prefix: string): Map<string, string> {
+function parseStatus(output: string, prefix: string) {
   // Porcelain v1 paths start at the Git root. ls-files and file reads start
   // at the project directory, which may be nested in a larger checkout.
   const projectPath = (path: string) => (prefix ? posix.relative(prefix, path) : path);
   const statuses = new Map<string, string>();
+  // A removed path can hold a replacement that ls-files missed. A rename
+  // removes only the source. Its destination still needs a content hash.
+  const metadataPaths = new Set<string>();
   const records = output.split("\0");
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
@@ -201,15 +202,18 @@ function parseStatus(output: string, prefix: string): Map<string, string> {
     // or ignored entry for one path. The tracked change takes precedence.
     if (path === "" || (status === "??" && statuses.has(path))) continue;
     statuses.set(path, status);
+    if (status.includes("D")) metadataPaths.add(path);
     if (status.includes("R") || status.includes("C")) {
       const original = records[index + 1];
       if (original !== undefined && original !== "") {
-        statuses.set(projectPath(original), status);
+        const source = projectPath(original);
+        statuses.set(source, status);
+        if (status.includes("R")) metadataPaths.add(source);
         index += 1;
       }
     }
   }
-  return statuses;
+  return { statuses, metadataPaths };
 }
 
 async function hashPath(
