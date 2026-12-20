@@ -213,6 +213,12 @@ export function createReviewSettlementCoordinator(options: {
     };
   };
 
+  const invalidated = (read: Awaited<ReturnType<typeof readSnapshot>>) =>
+    read.result.kind === "text" &&
+    read.result.messageId === currentMessageId &&
+    streamRevision !== undefined &&
+    read.revisionAtRequest !== streamRevision;
+
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
     reconciliationRunning = true;
@@ -220,9 +226,11 @@ export function createReviewSettlementCoordinator(options: {
     try {
       const startedBeforeDeadline = !timeoutRequested;
       const poll = await readSnapshot();
-      // A poll started before the deadline can miss a later saved review.
-      const latest =
-        startedBeforeDeadline && timeoutRequested && !settled ? await readSnapshot() : poll;
+      // At a terminal boundary allow one fresh read, even if the stream keeps changing.
+      const needsFinalRead =
+        (startedBeforeDeadline && timeoutRequested) ||
+        ((idleAfterFinish || timeoutRequested) && invalidated(poll));
+      const latest = needsFinalRead && !settled ? await readSnapshot() : poll;
       if (settled) return;
       // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
@@ -236,7 +244,7 @@ export function createReviewSettlementCoordinator(options: {
       ) {
         // A newer stream revision invalidates a read even if the text has
         // returned to the same prefix. The idle/deadline logic owns refreshes.
-        if (streamRevision && snapshot.revisionAtRequest !== streamRevision) {
+        if (invalidated(snapshot)) {
           result = { kind: "empty" };
         } else if (!result.completed && completion === "streamed" && result.text !== streamedText) {
           // Only fill an unambiguous missing suffix from unfinished history.

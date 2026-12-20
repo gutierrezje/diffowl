@@ -189,6 +189,24 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
+  it.each(["idle", "timeout"])(
+    "recovers the current reply when text changes during the %s read",
+    async (boundary) => {
+      vi.useFakeTimers();
+      const outcome = deferred<string>();
+      const pending = deferred<ReconciliationResult>();
+      let history = pending.promise;
+      const coordinator = createCoordinator(outcome, { reconcile: () => history });
+      coordinator.acceptText("FINAL", { messageId: "A", completed: true });
+      if (boundary === "idle") coordinator.setSessionIdle(true);
+      else coordinator.timeout();
+      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
+      history = Promise.resolve({ kind: "text", messageId: "A", completed: true, text: final });
+      pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
+      await expect(outcome.promise).resolves.toBe(final);
+    },
+  );
+
   it("passes a completed unmarked reply to validation when the stream closes", async () => {
     vi.useFakeTimers();
     const outcome = deferred<string>();
