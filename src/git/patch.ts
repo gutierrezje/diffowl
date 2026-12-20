@@ -55,9 +55,9 @@ export function parseDiffPatches(
   for (const [index, start] of headers.entries()) {
     const end = headers[index + 1] ?? raw.length;
     const section = raw.slice(start, end);
-    const patch = parsePatch(section, truncated && index === headers.length - 1);
-    if (!patch) continue;
     const previous = patches[patches.length - 1];
+    const patch = parsePatch(section, truncated && index === headers.length - 1, previous?.file);
+    if (!patch) continue;
     // Git represents a file type change as a deletion followed by an addition for the same path.
     if (
       previous?.file.path === patch.file.path &&
@@ -79,11 +79,14 @@ export function parseDiffPatches(
   return patches;
 }
 
-function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
+function parsePatch(raw: string, truncated: boolean, previous?: DiffFile): DiffPatch | null {
   const lines = raw.split("\n");
   // A buffer limit can cut any line, including a rename or copy destination.
   if (truncated) {
-    lines.pop();
+    const fragment = lines.pop();
+    // Even an incomplete next header terminates this section. "di" alone
+    // could still be the start of a dissimilarity index.
+    if (fragment?.startsWith("dif")) truncated = false;
     raw = raw.slice(0, raw.lastIndexOf("\n") + 1);
   }
   if (lines.length === 0) return null;
@@ -126,7 +129,10 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
     if (newLine === undefined) {
       // A mode pair may precede a rename. The following index confirms that
       // any move headers have already been read, even if the hunk is cut off.
-      if ((destinationMode && line.startsWith("index ")) || line.startsWith("Binary files ")) {
+      if (
+        (status === "modified" && destinationMode && line.startsWith("index ")) ||
+        line.startsWith("Binary files ")
+      ) {
         hasMetadataChange = true;
       }
       const mode =
@@ -177,14 +183,15 @@ function parsePatch(raw: string, truncated: boolean): DiffPatch | null {
   }
 
   if (truncated) {
-    // An index line alone carries no reviewable change. A complete creation or
-    // deletion also matters on its own, including either half of a type change.
+    // An index or creation/deletion header alone is not a patch. A creation
+    // after a same-path deletion does establish a change of file type.
     if (status === "renamed" || status === "copied") {
       if (!hasSourcePath || !hasDestinationPath) return null;
     } else {
       if (sourcePath !== path) return null;
-      if (status === "modified" && !hasMetadataChange && additions === 0 && deletions === 0)
-        return null;
+      const typeChange =
+        status === "added" && previous?.status === "deleted" && previous.path === path;
+      if (!typeChange && !hasMetadataChange && additions === 0 && deletions === 0) return null;
     }
   }
 

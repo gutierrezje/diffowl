@@ -151,8 +151,12 @@ describe("parseDiff", () => {
     expect(() => parseDiff(raw + "\n", diagnostics)).toThrow("Cannot parse Git diff header");
   });
 
-  it("does not treat a truncated index header as a reviewable change", () => {
-    const raw = "diff --git a/one b/one\nindex 1234567..abcdef0 100644\n--- a/one\n+++ b/one\n";
+  it.each([
+    "index 1234567..abcdef0 100644\n--- a/one\n+++ b/one",
+    "new file mode 100644",
+    "deleted file mode 100644",
+  ])("does not review an unfinished patch containing only %s", (metadata) => {
+    const raw = `diff --git a/one b/one\n${metadata}\n`;
     expect(parseDiff(raw, ["Git diff output exceeded 2 MB"]).files).toEqual([]);
   });
 
@@ -529,6 +533,9 @@ describe("parseDiff", () => {
 
     const resultMode = parseDiff(rawDiffMode);
 
+    const partial = parseDiff(rawDiffMode + "\ndiff --g", ["Git diff output exceeded 2 MB"]);
+    expect(partial.files).toEqual(resultMode.files);
+    expect(partial.patches?.[0]?.raw).toBe(rawDiffMode + "\n");
     expect(resultMode.files).toHaveLength(1);
     const file = resultMode.files[0]!;
     expect(file.path).toBe("foo.sh");
