@@ -98,6 +98,7 @@ describe("repository guard", () => {
   });
 
   it("guards existing files when the project is below the Git root", async () => {
+    vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
     const directory = await repository();
     const project = join(directory, "pkg");
     await mkdir(project);
@@ -218,6 +219,14 @@ describe("repository guard", () => {
       const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
       await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
       await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "concurrent review");
+      for (const output of [
+        "active-hook-review.json.123.tmp",
+        ".hook.log.70ed4e71-0b1c-48ee-8335-b7303388d51e.tmp",
+        "server.lock",
+        "server.pid",
+        "server.pid.70ed4e71-0b1c-48ee-8335-b7303388d51e",
+      ])
+        await writeFile(join(directory, ".diffowl", output), "runtime state");
       await writeFile(join(directory, ".diffowl", "preferences.yml"), "backend: codex\n");
       await chmod(tool, 0o000);
       const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });

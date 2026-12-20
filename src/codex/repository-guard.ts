@@ -64,7 +64,17 @@ export async function captureRepositoryState(
       options.ignoredPaths
         ? runGit(
             git,
-            ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":/"],
+            // The repository-wide pathspec is ours, even in a literal-pathspec shell.
+            [
+              "--no-literal-pathspecs",
+              "ls-files",
+              "--others",
+              "--ignored",
+              "--exclude-standard",
+              "-z",
+              "--",
+              ":/",
+            ],
             options.signal,
           )
         : Promise.resolve(""),
@@ -145,14 +155,20 @@ async function runGit(
 }
 
 function isReviewOutput(path: string): boolean {
+  if (!path.startsWith(".diffowl/")) return false;
+  const name = path.slice(".diffowl/".length);
   return (
-    path.startsWith(".diffowl/reviews/") ||
-    path.startsWith(".diffowl/impact/") ||
-    path.startsWith(".diffowl/pending-reviews/") ||
-    path === ".diffowl/hook.log" ||
-    path === ".diffowl/hook-review.lock" ||
-    path === ".diffowl/active-hook-review.json" ||
-    path === ".diffowl/last-hook-status.json"
+    name.startsWith("reviews/") ||
+    name.startsWith("impact/") ||
+    name.startsWith("pending-reviews/") ||
+    name === "hook.log" ||
+    name === "hook-review.lock" ||
+    name === "active-hook-review.json" ||
+    name === "last-hook-status.json" ||
+    /^active-hook-review\.json\.\d+\.tmp$/.test(name) ||
+    /^\.hook\.log\.[\da-f-]{36}\.tmp$/.test(name) ||
+    /^server\.pid(?:\.[\da-f-]{36})?$/.test(name) ||
+    /^server\.lock(?:-journal|-wal|-shm)?$/.test(name)
   );
 }
 
