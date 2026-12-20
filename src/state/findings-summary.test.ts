@@ -518,7 +518,7 @@ describe("getFindingSummary staged-review gate", () => {
         },
       },
     });
-    expect(summary.openCount).toBeLessThanOrEqual(1);
+    expect(summary.openCount).toBe(0);
   });
 
   it("counts a staged finding while the staging area still hashes to what was reviewed", async () => {

@@ -231,6 +231,8 @@ export async function getStagedDiff(
   return parseDiff(raw.stdout, raw.diagnostics);
 }
 
+export class StagedDiffChangedError extends Error {}
+
 /** Old staged reviews used Git's configured prefixes and submodule format. */
 export async function getLegacyStagedDiff(
   cwd: string | undefined,
@@ -254,18 +256,25 @@ export async function getLegacyStagedDiff(
   if (config.exitCode === 1) return null;
   if (config.failed) throw config;
 
-  const legacy = await collectGitDiff(STAGED_DIFF, cwd, {
-    timeoutMs: remaining(),
-    legacyFormat: true,
-  });
-  if (legacy.diagnostics.length) throw new Error(legacy.diagnostics.join(" "));
-
-  // HEAD or the index may have changed between reads. Never combine different patches.
-  const confirmed = await collectGitDiff(STAGED_DIFF, cwd, { timeoutMs: remaining() });
-  if (confirmed.diagnostics.length || confirmed.stdout !== current) {
-    throw new Error("Staged diff changed during the legacy comparison");
+  // Git emits one colon-prefixed raw record per change before the diffstat.
+  // Full object IDs, modes and paths identify the patch even if a hook swaps
+  // the index for one read and restores it before the next.
+  const read = async (legacyFormat: boolean) => {
+    const { stdout, diagnostics } = await collectGitDiff(
+      [...STAGED_DIFF, "--raw", "--no-abbrev"],
+      cwd,
+      { timeoutMs: remaining(), legacyFormat },
+    );
+    if (diagnostics.length) throw new Error(diagnostics.join(" "));
+    const records = stdout.match(/^(?::[^\n]*\n)+/)?.[0] ?? "";
+    return { records, patch: stdout.slice(records.length) };
+  };
+  const legacy = await read(true);
+  const confirmed = await read(false);
+  if (!legacy.records || legacy.records !== confirmed.records || confirmed.patch !== current) {
+    throw new StagedDiffChangedError("Staged diff changed during the legacy comparison");
   }
-  return legacy.stdout;
+  return legacy.patch;
 }
 
 /**

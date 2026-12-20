@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { getLegacyStagedDiff, getStagedDiff } from "../git/diff.js";
+import { getLegacyStagedDiff, getStagedDiff, StagedDiffChangedError } from "../git/diff.js";
 import { filterReachableCommits } from "../git/reachability.js";
 import { closeStateDatabase, getStateDbPath, openStateDatabaseForRead } from "./db.js";
 import { trimHookLog } from "../review/retention.js";
@@ -302,6 +302,7 @@ async function admitStagedRows(
     // log is the diagnostic channel, and it is structurally incapable of breaking session start
     // because logSummaryDegradation never rejects (see its own catch).
     await logSummaryDegradation(diffOwlDir, "staged diff unavailable", error);
+    if (error instanceof StagedDiffChangedError) return [];
   }
   return stagedRows.filter((row) => hashes.has(row.diffHash));
 }
