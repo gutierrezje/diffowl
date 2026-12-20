@@ -68,23 +68,15 @@ describe("resolveTargetCommit", () => {
 });
 
 describe("runReviewSkipChecks", () => {
-  it.each([{ files: [] }, { files: [docFile()] }])(
-    "does not skip a truncated diff with $files",
-    async ({ files }) => {
-      const snapshot = makeSnapshot(files);
-      snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
-      const deps = makeDeps(snapshot);
-
-      const outcome = await runReviewSkipChecks(
-        skipInput(deps.executor, { persistEmptyDiff: true }),
-        deps,
-      );
-
-      expect(outcome.kind).toBe("continue");
-      expect(deps.persistSkippedReview).not.toHaveBeenCalled();
-      expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
-    },
-  );
+  it("does not skip a truncated diff whose visible files are documentation", async () => {
+    const snapshot = makeSnapshot([docFile()]);
+    snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+    const deps = makeDeps(snapshot);
+    const outcome = await runReviewSkipChecks(skipInput(deps.executor), deps);
+    expect(outcome.kind).toBe("continue");
+    expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+    expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
+  });
 
   it("returns a non-persisted empty-diff outcome when persistence is not requested", async () => {
     const deps = makeDeps(makeSnapshot([]));
@@ -250,6 +242,18 @@ describe("runReviewPipeline", () => {
       expect(deps.buildReviewContextFromDiff).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects a diff cut off before its first patch without calling the reviewer", async () => {
+    const snapshot = makeSnapshot([]);
+    snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+    const deps = makeDeps(snapshot);
+    await expect(
+      runReviewPipeline(skipInput(deps.executor, { persistEmptyDiff: true }), deps),
+    ).rejects.toThrow(/truncated before any file patch/);
+    expect(deps.executor.execute).not.toHaveBeenCalled();
+    expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+    expect(deps.persistCanonicalReview).not.toHaveBeenCalled();
+  });
 
   it("persists the resolved base ref and reviewed HEAD from the loaded snapshot", async () => {
     const snapshot = Object.assign(

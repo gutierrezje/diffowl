@@ -245,6 +245,11 @@ async function runReviewInCheckout(
       createdAt: pendingOperation.createdAt,
     });
     executionJournal.captureContext(operation);
+    if (snapshot.diff.diagnostics?.length && snapshot.diff.files.length === 0) {
+      throw new Error(
+        "Git diff was truncated before any file patch could be read. Review a smaller change.",
+      );
+    }
     // Only the diff and reference locations remain over budget; never truncate them. The check
     // follows context capture so the failed attempt records what was too large.
     const inputChars = frameChars + localContext.length;
