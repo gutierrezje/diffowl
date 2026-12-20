@@ -44,6 +44,9 @@ type SettlementOutcome =
   | { kind: "resolve"; text: string; source?: ReviewTextSource }
   | { kind: "reject"; error: Error };
 
+// Beyond this bound, only completed history can resolve ambiguous replacements.
+const MAX_WITHDRAWN_DRAFTS = 8;
+
 export function createReviewSettlementCoordinator(options: {
   timeoutMs: number;
   reconcile: () => Promise<ReconciliationResult>;
@@ -57,8 +60,7 @@ export function createReviewSettlementCoordinator(options: {
   let fullResponse = "";
   let streamedText: string | undefined;
   let streamRevision: symbol | undefined;
-  let withdrawnText: string | undefined;
-  let ambiguousHistory = false;
+  let withdrawn: string[] | undefined = [];
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -142,8 +144,7 @@ export function createReviewSettlementCoordinator(options: {
       fullResponse = "";
       streamedText = undefined;
       streamRevision = undefined;
-      withdrawnText = undefined;
-      ambiguousHistory = false;
+      withdrawn = [];
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -158,16 +159,17 @@ export function createReviewSettlementCoordinator(options: {
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
     if (!source?.reconciled && text !== undefined) {
-      if (streamedText !== undefined && text !== streamedText) {
+      const previous = streamedText;
+      if (previous !== undefined && text !== previous) {
         streamRevision = Symbol();
-        // One withdrawn draft covers consecutive truncations. If drafts diverge,
-        // only a completed history entry can identify the final version.
-        if (!text.startsWith(streamedText)) {
-          if (withdrawnText === undefined || streamedText.startsWith(withdrawnText)) {
-            withdrawnText = streamedText;
-          } else if (!withdrawnText.startsWith(streamedText)) {
-            ambiguousHistory = true;
-          }
+        // Consecutive truncations are covered by the longest withdrawn draft.
+        if (
+          withdrawn &&
+          !text.startsWith(previous) &&
+          !withdrawn.some((draft) => draft.startsWith(previous))
+        ) {
+          if (withdrawn.length < MAX_WITHDRAWN_DRAFTS) withdrawn.push(previous);
+          else withdrawn = undefined;
         }
       }
       streamedText = text;
@@ -239,11 +241,15 @@ export function createReviewSettlementCoordinator(options: {
       ) {
         const candidate = result.text;
         // A compatible suffix can fill a missed update. A withdrawn suffix cannot.
+        const current = streamedText;
         const extendsStream =
-          candidate.startsWith(streamedText) &&
-          !ambiguousHistory &&
-          !withdrawnText?.startsWith(candidate);
-        if (candidate !== streamedText && !extendsStream) {
+          candidate.startsWith(current) &&
+          withdrawn?.every(
+            (draft) =>
+              draft.length <= current.length ||
+              (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
+          );
+        if (candidate !== current && !extendsStream) {
           if (streamRevision && snapshot.revisionAtRequest !== streamRevision) {
             refresh = !!idleAfterFinish || timeoutRequested;
             return;

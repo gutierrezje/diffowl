@@ -523,9 +523,15 @@ describe("createReviewSettlementCoordinator", () => {
     { first: "before", initial: stale, latest: final },
     { first: "during", initial: stale, latest: final },
     { first: "before", initial: "FINAL", latest: "FINAL_REVIEW" },
+    {
+      first: "before",
+      initial: stale.slice(0, stale.indexOf(',"findings"')),
+      latest: "FINAL",
+      history: stale,
+    },
   ])(
     "a poll cannot undo changes to $initial first seen $first the request",
-    async ({ first, initial, latest }) => {
+    async ({ first, initial, latest, history = initial }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
       const pending = deferred<ReconciliationResult>();
@@ -536,7 +542,7 @@ describe("createReviewSettlementCoordinator", () => {
       await vi.advanceTimersToNextTimerAsync();
       if (first === "during") update(initial);
       update(latest);
-      pending.resolve({ kind: "text", messageId: "A", completed: true, text: initial });
+      pending.resolve({ kind: "text", messageId: "A", completed: true, text: history });
       await vi.advanceTimersByTimeAsync(0);
       expect(coordinator.isSettled()).toBe(false);
       expect(coordinator.acceptText(final, { messageId: "A", completed: true })).toBe(true);
@@ -556,6 +562,19 @@ describe("createReviewSettlementCoordinator", () => {
     pending.resolve({ kind: "text", messageId: "B", createdAt: 2, completed: true, text: final });
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.isSettled()).toBe(true);
+    await expect(outcome.promise).resolves.toBe(final);
+  });
+
+  it("recovers a missing suffix unrelated to earlier drafts of the same reply", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, {
+      reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: final }),
+    });
+    coordinator.acceptText("first draft", { messageId: "A", completed: false });
+    coordinator.acceptText("second draft", { messageId: "A", completed: false });
+    coordinator.acceptText("FINAL_REVIEW_JSON", { messageId: "A", completed: true });
+    coordinator.setSessionIdle(true);
     await expect(outcome.promise).resolves.toBe(final);
   });
 
