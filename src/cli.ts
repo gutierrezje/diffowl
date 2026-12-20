@@ -1643,6 +1643,7 @@ findingsCmd
     // command reads git and SQLite only; it needs no model and no config.
     try {
       const summary = await getFindingSummary(await getSharedDiffOwlDir(), {
+        cwd: getProjectRoot(),
         includeUnreachable: options.all === true,
       });
       writeFindingSummary(summary, format);

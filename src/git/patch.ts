@@ -307,14 +307,14 @@ export function parseCombinedDiffLine(line: string): string | null {
   return null;
 }
 
-export function unescapePath(content: string): string {
+export function unescapePath(content: string, strictUtf8 = false): string {
   if (content.startsWith('"') && content.endsWith('"')) {
-    return decodeGitQuotedPath(content.slice(1, -1));
+    return decodeGitQuotedPath(content.slice(1, -1), strictUtf8);
   }
   return content;
 }
 
-function decodeGitQuotedPath(content: string): string {
+function decodeGitQuotedPath(content: string, strictUtf8: boolean): string {
   const escapes = new Map([
     ['"', '"'],
     ["\\", "\\"],
@@ -340,7 +340,10 @@ function decodeGitQuotedPath(content: string): string {
       index += 4;
     }
     if (bytes.length > 0) {
-      path += Buffer.from(bytes).toString("utf-8");
+      const encoded = Buffer.from(bytes);
+      path += strictUtf8
+        ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(encoded)
+        : encoded.toString("utf-8");
       continue;
     }
     path += escapes.get(content[index + 1] ?? "") ?? content[index + 1] ?? "";

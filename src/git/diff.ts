@@ -275,11 +275,11 @@ export async function getLegacyStagedDiff(
         cwd: cwd ?? process.cwd(),
         timeout: remaining(),
         stripFinalNewline: false,
+        encoding: "buffer",
       });
-      relativePrefix = prefix.stdout.replace(/\n$/, "");
-      if (relativePrefix.includes("\uFFFD")) {
-        throw new Error("Cannot compare a non-UTF-8 Git working directory");
-      }
+      relativePrefix = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(prefix.stdout)
+        .replace(/\n$/, "");
     }
   }
 
@@ -303,9 +303,12 @@ export async function getLegacyStagedDiff(
   };
   const legacy = await read(true);
   const confirmed = await read(false);
-  if (legacy.records !== confirmed.records || confirmed.patch !== current) {
+  if (confirmed.patch !== current || (!relativePrefix && legacy.records !== confirmed.records)) {
     throw new StagedDiffChangedError("Staged diff changed during the legacy comparison");
   }
+  // A relative legacy view can omit changes outside the working directory. Its
+  // hash is usable only when it covers the same full index as the confirmed patch.
+  if (legacy.records !== confirmed.records) return null;
   return legacy.patch;
 }
 
@@ -332,10 +335,7 @@ function separateRawRecords(records: Hash, prefix?: string): Transform {
       if (!header?.startsWith(":") || paths.length < 1 || paths.length > 2) {
         throw new Error("Invalid Git raw diff record");
       }
-      const names = paths.map((path) => unescapePath(path));
-      if (names.some((path) => path.includes("\uFFFD"))) {
-        throw new Error("Cannot compare a non-UTF-8 Git path");
-      }
+      const names = paths.map((path) => unescapePath(path, true));
       records.update(JSON.stringify([header, ...names.map((path) => prefix + path)]) + "\n");
       start = end + 1;
     }

@@ -438,6 +438,11 @@ describe("parseDiff", () => {
     expect(unescapePath('"src/caf\\303\\251.ts"')).toBe("src/café.ts");
   });
 
+  it("strictly decodes quoted Git paths without removing valid Unicode characters", () => {
+    expect(unescapePath('"\\357\\273\\277\\357\\277\\275.ts"', true)).toBe("\uFEFF\uFFFD.ts");
+    expect(() => unescapePath('"\\377.ts"', true)).toThrow();
+  });
+
   it("parses quoted paths emitted by Git for non-ASCII filenames", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-quoted-path-"));
     tempDirs.push(root);
