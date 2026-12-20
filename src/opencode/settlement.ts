@@ -56,7 +56,9 @@ export function createReviewSettlementCoordinator(options: {
   let settled = false;
   let fullResponse = "";
   let streamedText: string | undefined;
-  let streamRevision: { previous: string } | undefined;
+  let streamRevision: symbol | undefined;
+  let withdrawnText: string | undefined;
+  let ambiguousHistory = false;
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -140,6 +142,8 @@ export function createReviewSettlementCoordinator(options: {
       fullResponse = "";
       streamedText = undefined;
       streamRevision = undefined;
+      withdrawnText = undefined;
+      ambiguousHistory = false;
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -154,8 +158,17 @@ export function createReviewSettlementCoordinator(options: {
     // Stream updates contain the current text of all parts, including replacements.
     // A metadata-only finish must use that text even if an older poll was longer.
     if (!source?.reconciled && text !== undefined) {
-      if (streamedText !== undefined && !text.startsWith(streamedText)) {
-        streamRevision = { previous: streamedText };
+      if (streamedText !== undefined && text !== streamedText) {
+        streamRevision = Symbol();
+        // One withdrawn draft covers consecutive truncations. If drafts diverge,
+        // only a completed history entry can identify the final version.
+        if (!text.startsWith(streamedText)) {
+          if (withdrawnText === undefined || streamedText.startsWith(withdrawnText)) {
+            withdrawnText = streamedText;
+          } else if (!withdrawnText.startsWith(streamedText)) {
+            ambiguousHistory = true;
+          }
+        }
       }
       streamedText = text;
     }
@@ -218,26 +231,24 @@ export function createReviewSettlementCoordinator(options: {
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
       const snapshot = cause ? poll : latest;
       let result = snapshot.result;
-      if (result.kind === "text" && result.messageId && result.messageId === currentMessageId) {
-        // A poll that predates a replacement cannot restore the superseded text.
-        // The first stream update can still race a complete version in history.
-        if (
-          streamRevision &&
-          snapshot.revisionAtRequest !== streamRevision &&
-          result.text !== streamedText
-        ) {
-          refresh = !!idleAfterFinish || timeoutRequested;
-          return;
-        }
-        // Partial history can supply a missing suffix, but cannot undo a finished stream.
-        if (
-          !result.completed &&
-          completion === "streamed" &&
-          streamedText !== undefined &&
-          (!result.text.startsWith(streamedText) ||
-            streamRevision?.previous.startsWith(result.text))
-        ) {
-          result = { kind: "empty" };
+      if (
+        result.kind === "text" &&
+        result.messageId &&
+        result.messageId === currentMessageId &&
+        streamedText !== undefined
+      ) {
+        const candidate = result.text;
+        // A compatible suffix can fill a missed update. A withdrawn suffix cannot.
+        const extendsStream =
+          candidate.startsWith(streamedText) &&
+          !ambiguousHistory &&
+          !withdrawnText?.startsWith(candidate);
+        if (candidate !== streamedText && !extendsStream) {
+          if (streamRevision && snapshot.revisionAtRequest !== streamRevision) {
+            refresh = !!idleAfterFinish || timeoutRequested;
+            return;
+          }
+          if (!result.completed && completion === "streamed") result = { kind: "empty" };
         }
       }
       // A persisted snapshot may predate a newer message received over the stream.

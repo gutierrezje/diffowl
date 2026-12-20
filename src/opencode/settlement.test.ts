@@ -519,28 +519,27 @@ describe("createReviewSettlementCoordinator", () => {
     await expect(outcome.promise).resolves.toBe(canonical);
   });
 
-  it.each(["before", "during"])(
-    "ignores an older poll when the first text arrived %s that poll and was replaced",
-    async (first) => {
+  it.each([
+    { first: "before", initial: stale, latest: final },
+    { first: "during", initial: stale, latest: final },
+    { first: "before", initial: "FINAL", latest: "FINAL_REVIEW" },
+  ])(
+    "a poll cannot undo changes to $initial first seen $first the request",
+    async ({ first, initial, latest }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
       const pending = deferred<ReconciliationResult>();
       const coordinator = createCoordinator(outcome, { reconcile: () => pending.promise });
-      const start = () => coordinator.acceptText(stale, { messageId: "A", completed: false });
-      if (first === "before") start();
+      const update = (text: string) =>
+        coordinator.acceptText(text, { messageId: "A", completed: false });
+      if (first === "before") update(initial);
       await vi.advanceTimersToNextTimerAsync();
-      if (first === "during") start();
-      coordinator.acceptText(final, { messageId: "A", completed: false });
-      pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
+      if (first === "during") update(initial);
+      update(latest);
+      pending.resolve({ kind: "text", messageId: "A", completed: true, text: initial });
       await vi.advanceTimersByTimeAsync(0);
       expect(coordinator.isSettled()).toBe(false);
-
-      coordinator.acceptAssistantMessage({
-        messageId: "A",
-        text: undefined,
-        completed: true,
-        error: undefined,
-      });
+      expect(coordinator.acceptText(final, { messageId: "A", completed: true })).toBe(true);
       await expect(outcome.promise).resolves.toBe(final);
     },
   );
@@ -570,6 +569,7 @@ describe("createReviewSettlementCoordinator", () => {
         reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: history }),
       });
       coordinator.acceptText(stale, { messageId: "A", completed: false });
+      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
       coordinator.acceptText(replacement.slice(0, -1), { messageId: "A", completed: false });
       coordinator.acceptText(replacement, { messageId: "A", completed: false });
       coordinator.acceptAssistantMessage({
