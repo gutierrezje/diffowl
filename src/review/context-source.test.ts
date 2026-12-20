@@ -16,6 +16,35 @@ afterEach(async () => {
 });
 
 describe("ReviewContextSource.listModules", () => {
+  it("lists root-relative index modules across packages when started in a subdirectory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
+    tempDirs.push(root);
+    await execa("git", ["init"], { cwd: root });
+    await execa("git", ["config", "diff.relative", "true"], { cwd: root });
+    await mkdir(join(root, "packages", "api"), { recursive: true });
+    await mkdir(join(root, "packages", "web"), { recursive: true });
+    await writeFile(join(root, "packages/api/value.ts"), "export const value = 1;\n");
+    await writeFile(
+      join(root, "packages/web/use.ts"),
+      'import { value } from "../api/value.js";\nexport const result = value;\n',
+    );
+    await execa("git", ["add", "."], { cwd: root });
+    const { stdout: apiOid } = await execa("git", ["rev-parse", ":packages/api/value.ts"], {
+      cwd: root,
+    });
+    const { stdout: webOid } = await execa("git", ["rev-parse", ":packages/web/use.ts"], {
+      cwd: root,
+    });
+
+    const modules = await createGitContextSource(join(root, "packages/api"), {
+      kind: "staged",
+    }).listModules();
+    expect([...modules]).toEqual([
+      ["packages/api/value.ts", apiOid],
+      ["packages/web/use.ts", webOid],
+    ]);
+  });
+
   it("lists commit, index, and worktree TypeScript blobs from their own snapshots", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
     tempDirs.push(root);

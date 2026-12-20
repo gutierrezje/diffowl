@@ -1,6 +1,6 @@
 # Backend and model preferences
 
-Preference commands let a user select OpenCode, Codex, Cursor, or Claude and preserve one model
+Preference commands let a user select OpenCode, Codex, Cursor, Claude, or Antigravity and preserve one model
 per backend without rewriting committed project policy.
 
 ## Sub-features
@@ -66,3 +66,14 @@ Preview with `diffowl reviewers --author luna --format json` and then
 byte for byte. These previews require no provider login. The CLI integration
 suite exercises branch reviews through both fixture executables. The hook queue
 suite drains mixed authors twice to check retry behavior.
+
+## Antigravity
+
+- In a disposable repository, preview `diffowl reviewers antigravity:gemini-neon-high codex:luna`
+  with `--author luna` and `--author gemini`. Confirm each selects the other family.
+- Stage a synthetic change. With a clean profile already signed in to `agy`,
+  select a model from `agy models` and run `diffowl review --staged --depth shallow --backend antigravity --model <slug> --format json`.
+  Check the requested slug, a null `effective_model`, the report, SQLite and unchanged Git state.
+- Repeat at default depth. Expect an actionable error and no published review.
+  If global customizations block the shallow run, record the refusal. Leave
+  the user's profile and authentication untouched.

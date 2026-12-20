@@ -103,6 +103,8 @@ export function renderReviewAgentPrompt(
 
 export const REVIEW_AGENT_PROMPT = renderReviewAgentPrompt("marker");
 
+export const REVIEW_AGENT_NATIVE_JSON_PROMPT = renderReviewAgentPrompt("native-json");
+
 export type ReviewPromptPolicy = Pick<DiffOwlConfig, "include" | "exclude" | "rules" | "focus">;
 
 /**

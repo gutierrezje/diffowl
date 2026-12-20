@@ -250,6 +250,7 @@ function overlayFromDiff(diff: DiffResult): QueryOverlay {
         ghosts.add(file.path);
         break;
       case "added":
+      case "copied":
       case "modified":
         break;
       default: {

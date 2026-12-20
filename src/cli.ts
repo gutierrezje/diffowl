@@ -1046,7 +1046,7 @@ program
     for (const { backend: runtimeBackend, version } of runtimes) {
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${
-          version !== null ? `available (${version})` : "not installed"
+          version !== null ? `available (${version})` : "unavailable"
         }`,
       );
     }
@@ -1642,6 +1642,7 @@ findingsCmd
     // command reads git and SQLite only; it needs no model and no config.
     try {
       const summary = await getFindingSummary(await getSharedDiffOwlDir(), {
+        cwd: getProjectRoot(),
         includeUnreachable: options.all === true,
       });
       writeFindingSummary(summary, format);

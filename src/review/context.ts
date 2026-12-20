@@ -5,9 +5,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedDiff,
-  parseCombinedDiffLine,
-  parseGitDiffLine,
-  unescapePath,
+  parseDiffPatches,
   type DiffFile,
   type DiffResult,
 } from "../git/diff.js";
@@ -148,11 +146,45 @@ export async function buildReviewContextFromDiff(
   const source = snapshot.source ?? createFilesystemContextSource(root);
   const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
   const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
-  const changedLines = getChangedLinesByFile(diffResult.raw);
+  const patches =
+    diffResult.patches ??
+    parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
+  const changedLines = new Map<string, number[]>();
+  const gitlinks = new Set<string>();
+  const modeLessMoves = new Set<string>();
+  for (const patch of patches) {
+    if (patch.destinationMode === "160000") gitlinks.add(patch.file.path);
+    if (
+      !patch.destinationMode &&
+      (patch.file.status === "renamed" || patch.file.status === "copied")
+    ) {
+      modeLessMoves.add(patch.file.path);
+    }
+    const previous = changedLines.get(patch.file.path);
+    changedLines.set(
+      patch.file.path,
+      previous ? previous.concat(patch.changedLines) : patch.changedLines,
+    );
+  }
+  // Pure renames and copies have no index mode in the patch. Resolve their modes together
+  // against the same Git source as the diff before reading any file contents.
+  const movePaths = reviewableFiles
+    .filter((file) => modeLessMoves.has(file.path))
+    .map((file) => file.path);
+  const modes =
+    source.kind !== "worktree" && movePaths.length > 0 && source.fileModes
+      ? await source.fileModes(movePaths).catch(() => new Map<string, string>())
+      : new Map<string, string>();
   const changedFileResults = await Promise.all(
-    reviewableFiles.map((file) =>
-      buildChangedFileContext(source, file, changedLines.get(file.path) ?? []),
-    ),
+    reviewableFiles.map(async (file) => {
+      const mode =
+        gitlinks.has(file.path) || modes.get(file.path) === "160000"
+          ? "gitlink"
+          : source.kind !== "worktree" && modeLessMoves.has(file.path) && !modes.has(file.path)
+            ? "unavailable"
+            : "file";
+      return buildChangedFileContext(source, file, changedLines.get(file.path) ?? [], mode);
+    }),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
   const diagnostics: string[] = [...(snapshot.notes ?? []), ...(diffResult.diagnostics ?? [])];
@@ -187,7 +219,7 @@ export async function buildReviewContextFromDiff(
   return {
     target,
     depth,
-    diff: diffResult,
+    diff: { ...diffResult, patches },
     changedFiles,
     skippedFiles,
     relatedFiles,
@@ -201,12 +233,13 @@ async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
   changedLines: number[],
+  mode: "file" | "gitlink" | "unavailable",
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
-  if (file.status === "deleted") {
+  if (file.status === "deleted" || mode !== "file") {
     return {
       fileContext: {
         file,
@@ -214,10 +247,19 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: { status: "skipped", reason: "deleted file" },
+        // Gitlinks name commits in another repository, so there is no file to read here.
+        content: {
+          status: "skipped",
+          reason:
+            file.status === "deleted"
+              ? "deleted file"
+              : mode === "gitlink"
+                ? "Git submodule"
+                : "Git file mode unavailable",
+        },
       },
       diagnostics: [],
-      degradations: [],
+      degradations: mode === "unavailable" ? [{ code: "changed-file-unavailable", count: 1 }] : [],
     };
   }
 
@@ -362,12 +404,15 @@ function extractSymbols(content: string): string[] {
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
+  // A pure copy has no hunks, so the destination is the only source of its code.
+  if (file.status === "copied" && file.additions === 0 && file.deletions === 0) return true;
+
   const totalLines = content.split("\n").length;
   if (content.length <= MAX_INLINE_FILE_CHARS && totalLines <= MAX_INLINE_FILE_LINES) {
     return true;
   }
 
-  if (file.status === "added") {
+  if (file.status === "added" || file.status === "copied") {
     return false;
   }
 
@@ -383,86 +428,6 @@ function mergeSymbols(...groups: string[][]): string[] {
     }
   }
   return [...symbols].slice(0, 30);
-}
-
-function getChangedLinesByFile(rawDiff: string): Map<string, number[]> {
-  const changed = new Map<string, number[]>();
-  let currentPath: string | undefined;
-  let newLine: number | undefined;
-  let combinedParentCount: number | undefined;
-
-  for (const line of rawDiff.split(/\r?\n/).map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l))) {
-    const gitDiffPaths = parseGitDiffLine(line);
-    if (gitDiffPaths) {
-      currentPath = gitDiffPaths.pathB;
-      newLine = undefined;
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    const combinedPath = parseCombinedDiffLine(line);
-    if (combinedPath) {
-      currentPath = combinedPath;
-      newLine = undefined;
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    if (line.startsWith("rename to ")) {
-      currentPath = unescapePath(line.slice("rename to ".length));
-      continue;
-    }
-
-    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunkMatch) {
-      newLine = Number(hunkMatch[1]);
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    const combinedHunkMatch = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? \1/);
-    if (combinedHunkMatch) {
-      newLine = Number(combinedHunkMatch[2]);
-      combinedParentCount = combinedHunkMatch[1]!.length - 1;
-      continue;
-    }
-
-    if (!currentPath || newLine === undefined) continue;
-
-    if (combinedParentCount !== undefined) {
-      const prefix = line.slice(0, combinedParentCount);
-      if (prefix.length !== combinedParentCount || !/^[ +-]+$/.test(prefix)) continue;
-      if (prefix.includes("+")) {
-        const lines = changed.get(currentPath) ?? [];
-        lines.push(newLine);
-        changed.set(currentPath, lines);
-        newLine++;
-      } else if (/^ +$/.test(prefix)) {
-        newLine++;
-      }
-      continue;
-    }
-
-    if (line.startsWith("+++")) {
-      continue;
-    }
-
-    if (line.startsWith("+")) {
-      const lines = changed.get(currentPath) ?? [];
-      lines.push(newLine);
-      changed.set(currentPath, lines);
-      newLine++;
-      continue;
-    }
-
-    if (line.startsWith("-")) {
-      continue;
-    }
-
-    newLine++;
-  }
-
-  return changed;
 }
 
 function testCandidates(path: string): string[] {

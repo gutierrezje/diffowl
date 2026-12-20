@@ -1,5 +1,6 @@
 import { extname } from "node:path";
-import { parseCombinedDiffLine, parseGitDiffLine } from "../git/diff.js";
+import { parseDiffPatches } from "../git/diff.js";
+import { fence } from "./fence.js";
 import type {
   RenderedReviewContext,
   RenderReviewContextOptions,
@@ -70,10 +71,20 @@ export function renderReviewContextDocument(
   }
   lines.push("");
   lines.push("### Diff");
-  const diff = filterDiffRaw(
-    context.diff.raw,
-    new Set(context.changedFiles.map((fileContext) => fileContext.file.path)),
-  );
+  const includedPaths = new Set(context.changedFiles.map((fileContext) => fileContext.file.path));
+  const patches = (
+    context.diff.patches ??
+    parseDiffPatches(context.diff.raw, { truncated: !!context.diff.diagnostics?.length })
+  ).filter((patch) => includedPaths.has(patch.file.path));
+  const renderedPaths = new Set(patches.map((patch) => patch.file.path));
+  const missingPaths = [...includedPaths].filter((path) => !renderedPaths.has(path));
+  if (missingPaths.length > 0) {
+    degradations.push({ code: "render-diff-missing", count: missingPaths.length });
+  }
+  const diff =
+    includedPaths.size === 0
+      ? "No included file diffs."
+      : patches.map((patch) => patch.raw).join("");
   const renderedDiff = shallow
     ? truncateText(diff, MAX_QUICK_DIFF_CHARS)
     : { text: diff, truncated: false };
@@ -265,33 +276,6 @@ function fitSupplementalExcerpts(
   return omitted;
 }
 
-function filterDiffRaw(rawDiff: string, includedPaths: Set<string>): string {
-  if (includedPaths.size === 0) {
-    return "No included file diffs.";
-  }
-
-  const lines: string[] = [];
-  let includeCurrentFile = false;
-
-  for (const line of rawDiff.split(/\r?\n/).map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l))) {
-    const gitDiffPaths = parseGitDiffLine(line);
-    if (gitDiffPaths) {
-      includeCurrentFile = includedPaths.has(gitDiffPaths.pathB);
-    } else {
-      const combinedPath = parseCombinedDiffLine(line);
-      if (combinedPath) {
-        includeCurrentFile = includedPaths.has(combinedPath);
-      }
-    }
-
-    if (includeCurrentFile) {
-      lines.push(line);
-    }
-  }
-
-  return lines.join("\n");
-}
-
 function summarizeLines(lines: number[]): string {
   const sortedLines = [...new Set(lines)].sort((a, b) => a - b);
   const firstLine = sortedLines[0];
@@ -330,10 +314,6 @@ function truncateText(text: string, maxChars: number) {
     text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
     truncated: true,
   };
-}
-
-function fence(content: string, language = ""): string {
-  return `\`\`\`${language}\n${content.replaceAll("```", "'''")}\n\`\`\``;
 }
 
 function languageForPath(path: string): string {

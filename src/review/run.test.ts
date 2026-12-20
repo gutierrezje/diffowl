@@ -68,6 +68,16 @@ describe("resolveTargetCommit", () => {
 });
 
 describe("runReviewSkipChecks", () => {
+  it("does not skip a truncated diff whose visible files are documentation", async () => {
+    const snapshot = makeSnapshot([docFile()]);
+    snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+    const deps = makeDeps(snapshot);
+    const outcome = await runReviewSkipChecks(skipInput(deps.executor), deps);
+    expect(outcome.kind).toBe("continue");
+    expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+    expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
+  });
+
   it("returns a non-persisted empty-diff outcome when persistence is not requested", async () => {
     const deps = makeDeps(makeSnapshot([]));
     const inputTimings = [{ phase: "preflight", label: "Preflight", ms: 1 }];
@@ -230,6 +240,24 @@ describe("runReviewPipeline", () => {
       expect(deps.executor.execute).not.toHaveBeenCalled();
       expect(deps.startReviewExecutionJournal).not.toHaveBeenCalled();
       expect(deps.buildReviewContextFromDiff).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ files: [] }, { files: [codeFile()] }])(
+    "rejects a truncated diff with no included patch (visible files: $files)",
+    async ({ files }) => {
+      const snapshot = makeSnapshot(files);
+      snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
+      const deps = makeDeps(snapshot);
+      deps.buildReviewContextFromDiff = defaultReviewPipelineDeps.buildReviewContextFromDiff;
+      const input = skipInput(deps.executor, {
+        config: { ...config, exclude: ["src/**"] },
+        persistEmptyDiff: true,
+      });
+      await expect(runReviewPipeline(input, deps)).rejects.toThrow(/truncated/);
+      expect(deps.executor.execute).not.toHaveBeenCalled();
+      expect(deps.persistSkippedReview).not.toHaveBeenCalled();
+      expect(deps.persistCanonicalReview).not.toHaveBeenCalled();
     },
   );
 

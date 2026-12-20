@@ -38,6 +38,14 @@ function makeSnapshot(diff: Partial<DiffResult> = {}): LoadedReviewSnapshot {
 }
 
 describe("renderBaselineDiff", () => {
+  it("preserves literal backticks in the same diff shown to the review arm", () => {
+    const raw = 'diff --git a/example.ts b/example.ts\n+const example = "````";\n';
+    const rendered = renderBaselineDiff(makeSnapshot({ raw }));
+
+    expect(rendered).toContain("`````diff\n" + raw + "`````");
+    expect(rendered).not.toContain("'''");
+  });
+
   it("renders only the diff section without file-context enrichment", () => {
     const rendered = renderBaselineDiff(makeSnapshot());
 

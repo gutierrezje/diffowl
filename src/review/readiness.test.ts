@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
 import { ReviewCancelledError } from "./errors.js";
 import { getReadiness } from "./readiness.js";
@@ -35,6 +35,9 @@ import { defaultReviewPipelineDeps, runReviewPipeline } from "./run.js";
 import type { ReviewTarget } from "./target.js";
 
 describe("review readiness", () => {
+  let template: string;
+  let initialBase: string;
+  let initialHead: string;
   let root: string;
   let base: string;
   let head: string;
@@ -45,8 +48,9 @@ describe("review readiness", () => {
       })
     ).stdout;
 
-  beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "diffowl-readiness-"));
+  beforeAll(async () => {
+    template = await mkdtemp(join(tmpdir(), "diffowl-readiness-template-"));
+    root = template;
     await git("init", "-b", "main");
     await git("config", "user.email", "test@example.com");
     await git("config", "user.name", "Readiness Test");
@@ -54,11 +58,21 @@ describe("review readiness", () => {
     await writeFile(join(root, "price.ts"), "export const price = 10;\n");
     await git("add", ".");
     await git("commit", "-m", "base");
-    base = await git("rev-parse", "HEAD");
+    initialBase = await git("rev-parse", "HEAD");
     await git("checkout", "-b", "feature");
     await writeFile(join(root, "price.ts"), "export const price = 12;\n");
     await git("commit", "-am", "change");
-    head = await git("rev-parse", "HEAD");
+    initialHead = await git("rev-parse", "HEAD");
+  });
+
+  afterAll(() => removeTempDir(template));
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "diffowl-readiness-"));
+    // Copy .git too. Tests move both branches and write state in the repository.
+    await cp(template, root, { recursive: true });
+    base = initialBase;
+    head = initialHead;
   });
 
   afterEach(async () => {
