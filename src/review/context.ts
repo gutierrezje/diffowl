@@ -13,6 +13,7 @@ import { extractAstSymbols } from "./ast/index.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
+  readGitEntries,
   toPosixGitPath,
   type ReviewContextSource,
 } from "./context-source.js";
@@ -41,7 +42,7 @@ const MAX_FILE_CHARS = 12_000;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
 const MAX_INLINE_FILE_LINES = 80;
-const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
+export const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 const MIN_CHANGED_RATIO_FOR_INLINE_CONTENT = 0.4;
 
 const LOCKFILE_EXCLUDES = new Set([
@@ -89,7 +90,8 @@ export async function loadReviewSnapshot(
   target: ReviewTarget,
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
-    case "staged":
+    case "staged": {
+      const index = await readGitEntries(root, null);
       return {
         root,
         target,
@@ -97,8 +99,9 @@ export async function loadReviewSnapshot(
         mergeBaseCommit: null,
         targetCommit: null,
         diff: await getStagedDiff(root),
-        source: createGitContextSource(root, { kind: "staged" }),
+        source: createGitContextSource(root, { kind: "staged", index }),
       };
+    }
     case "commit":
     case "last-commit": {
       const comparison = await getCommitComparison(
@@ -144,8 +147,9 @@ export async function buildReviewContextFromDiff(
 ): Promise<ReviewContext> {
   const { root, target, diff: diffResult } = snapshot;
   const source = snapshot.source ?? createFilesystemContextSource(root);
-  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
-  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
+  const shouldReviewFile = reviewFileFilter(config);
+  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path));
+  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path));
   const patches =
     diffResult.patches ??
     parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
@@ -349,15 +353,11 @@ async function buildRelatedFileContexts(
   return related;
 }
 
-function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
-  if (LOCKFILE_EXCLUDES.has(basename(path))) return false;
-
-  const include = config.include.length > 0 ? config.include : ["**/*"];
-  if (!include.some((pattern) => picomatch.isMatch(path, pattern))) {
-    return false;
-  }
-
-  return !config.exclude.some((pattern) => picomatch.isMatch(path, pattern));
+export function reviewFileFilter(config: DiffOwlConfig) {
+  const include = picomatch(config.include.length ? config.include : ["**/*"]);
+  const exclude = picomatch(config.exclude);
+  return (path: string) =>
+    !LOCKFILE_EXCLUDES.has(basename(path)) && include(path) && !exclude(path);
 }
 
 async function readTextFile(

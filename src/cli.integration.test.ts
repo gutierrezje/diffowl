@@ -662,7 +662,7 @@ describe("diffowl CLI", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "previews and runs a shallow Antigravity alias through the CLI and the hook queue",
+    "previews and runs a default-depth Antigravity alias through the CLI and the hook queue",
     async () => {
       const repo = await createRepo("diffowl-cli-agy-");
       const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
@@ -680,7 +680,7 @@ describe("diffowl CLI", () => {
       };
       const run = (...args: string[]) =>
         execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
-      await writeFile(join(repo, ".diffowl.yml"), "context:\n  depth: shallow\n");
+      await writeFile(join(repo, ".diffowl.yml"), "{}\n");
       await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
       await stageCodeChange(repo);
       await commitAll(repo, "initial");
@@ -711,7 +711,9 @@ describe("diffowl CLI", () => {
         effective_model: null,
         session_id: "agy-fixture-conversation",
       });
-      expect(JSON.parse(await readFile(evidence, "utf8")).args).toContain("gemini-4-neon-high");
+      const { args } = JSON.parse(await readFile(evidence, "utf8"));
+      expect(args).toContain("gemini-4-neon-high");
+      expect(JSON.parse(args[args.indexOf("--json-schema") + 1]).properties.requests).toBeDefined();
       const lock = join(dir, "hook-review.lock");
       await writeFile(lock, String(process.pid));
       await run("hook-run");

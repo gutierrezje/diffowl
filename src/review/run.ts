@@ -263,6 +263,7 @@ async function runReviewInCheckout(
   executionJournal.record({ type: "phase", phase: "protocol-check" });
 
   const executorOptions: ReviewExecutorOptions = {
+    snapshot,
     review: {
       target: snapshot.target,
       directory,

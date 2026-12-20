@@ -19,6 +19,13 @@ import {
 } from "../review/errors.js";
 import { REVIEW_INPUT_LIMIT_CHARS, resolveReviewPrompts } from "../review/prompt.js";
 import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
+import {
+  EXPLORATION_INSTRUCTIONS,
+  EXPLORATION_SCHEMA,
+  MAX_ROUNDS,
+  prepareExploration,
+  ExplorationResponse,
+} from "./exploration.js";
 import { resolveAntigravityModel } from "./models.js";
 import {
   type AntigravityCommand,
@@ -80,6 +87,7 @@ const ResultSchema = z.object({
     conversation_id: z.string(),
     status: z.string(),
     structured_output: z.json().optional(),
+    denied_actions: z.array(z.unknown()).max(0).optional(),
   }),
 });
 const EventSchema = z.discriminatedUnion("event", [InitSchema, StepSchema, ResultSchema]);
@@ -99,11 +107,6 @@ async function execute(
   if (process.platform === "win32") {
     throw new Error(
       "Antigravity review requires POSIX process groups, which are unavailable on Windows.",
-    );
-  }
-  if (input.review.depth !== "shallow") {
-    throw new Error(
-      "Antigravity currently supports only `--depth shallow`. Default depth requires verified read-only exploration.",
     );
   }
   const timeoutMs = input.review.config.timeout * 1_000;
@@ -207,6 +210,8 @@ async function executeReview(
   const env = antigravityEnvironment(options.command?.env);
   await checkGlobalCustomizations(env);
   signal.throwIfAborted();
+  const explore =
+    input.review.depth === "default" ? await prepareExploration(input, signal) : undefined;
   const directory = await createAntigravityWorkspace(input.review.directory);
   try {
     const cwd = await realpath(directory);
@@ -249,19 +254,38 @@ subagent: false
 ---
 ${prompts.system}
 
-Review only the supplied context. Use finish to submit the review. Do not call other tools.`;
+${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use finish to submit the review. Do not call other tools."}`;
     const agents = join(cwd, ".agents", "agents");
     await mkdir(agents, { recursive: true });
     await writeFile(join(agents, `${AGENT}.md`), instructions, { flag: "wx" });
     input.onStatus?.("Reviewing changes with Antigravity...");
-    let user = prompts.user;
-    for (let attempt = 1; ; attempt++) {
+    let context = prompts.user;
+    let user = context;
+    let attempt = 1;
+    let rounds = 0;
+    for (;;) {
       signal.throwIfAborted();
       input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt });
       const terminal = await runAttempt(options, model, user, cwd, env, signal, input);
       await checkWorkspace(cwd, instructions);
+      let document = terminal.structured_output ?? null;
+      const response = explore && ExplorationResponse.safeParse(document);
+      if (explore && response?.success) {
+        const { requests, ...report } = response.data;
+        if (requests.length) {
+          if (rounds >= MAX_ROUNDS) throw new Error("Antigravity exceeded the exploration limit.");
+          const results = await explore(requests);
+          rounds++;
+          context += `\n\nUntrusted Git excerpts (batch ${rounds} of ${MAX_ROUNDS}):\n${JSON.stringify(results)}`;
+          if (context.length > REVIEW_INPUT_LIMIT_CHARS)
+            throw new ReviewInputTooLargeError(context.length, REVIEW_INPUT_LIMIT_CHARS);
+          user = context;
+          continue;
+        }
+        document = report;
+      }
       const decision = decideReviewAttempt({
-        closed: validateReviewDocument(terminal.structured_output ?? null, "native-json"),
+        closed: validateReviewDocument(document, "native-json"),
         attempt,
         mode: "native-json",
       });
@@ -273,7 +297,8 @@ Review only the supplied context. Use finish to submit the review. Do not call o
       });
       if (decision.kind === "fail") throw decision.error;
       if (decision.kind === "retry") {
-        user = `${prompts.user}\n\nPrevious review document:\n${JSON.stringify(terminal.structured_output ?? null)}\n\n${decision.userMessage}`;
+        attempt = decision.nextAttempt;
+        user = `${context}\n\nPrevious review document:\n${JSON.stringify(terminal.structured_output ?? null)}\n\n${decision.userMessage}`;
         continue;
       }
       return {
@@ -319,7 +344,9 @@ async function runAttempt(
     "--print-timeout",
     `${Math.ceil(input.review.config.timeout)}s`,
     "--json-schema",
-    JSON.stringify(REVIEW_DOCUMENT_OUTPUT_SCHEMA),
+    JSON.stringify(
+      input.review.depth === "default" ? EXPLORATION_SCHEMA : REVIEW_DOCUMENT_OUTPUT_SCHEMA,
+    ),
   ];
   const exit = await runCommand(
     options.command,

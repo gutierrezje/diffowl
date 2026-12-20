@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ReviewConfidenceSchema, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
+import type { LoadedReviewSnapshot } from "./context.js";
 import type { ReviewTarget } from "./target.js";
 import type { ReviewUsage } from "./usage.js";
 import type {
@@ -83,6 +84,8 @@ export interface ReviewResult {
 
 export interface ReviewExecutorOptions {
   review: ReviewOptions;
+  /** Pinned source for backends that read Git objects instead of the checkout. */
+  snapshot?: Pick<LoadedReviewSnapshot, "root" | "source">;
   onStatus?: (message: string) => void;
   onWarning?: (message: string) => void;
   onTelemetry?: (event: ReviewExecutionTelemetryEvent) => void;

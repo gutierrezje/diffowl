@@ -395,7 +395,7 @@ async function runBaselineReview(
   if (options.signal) {
     reviewOptions.signal = options.signal;
   }
-  const execution = await executor.execute({ review: reviewOptions });
+  const execution = await executor.execute({ review: reviewOptions, snapshot });
   const reviewResult = execution.review;
 
   const filtered = applyActionableFindingFilters(

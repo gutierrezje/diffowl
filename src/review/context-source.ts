@@ -34,6 +34,7 @@ interface ContextSourceBase {
 
 export interface GitIndexContextSource extends ContextSourceBase {
   kind: "git-index";
+  index?: string | undefined;
 }
 
 export interface GitCommitContextSource extends ContextSourceBase {
@@ -93,7 +94,7 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
 
 export function createGitContextSource(
   root: string,
-  target: { kind: "staged" } | { kind: "commit"; sha: string },
+  target: { kind: "staged"; index?: string } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
   const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths);
@@ -120,13 +121,18 @@ export function createGitContextSource(
   if (target.kind === "staged") {
     return {
       kind: "git-index",
+      index: target.index,
       read,
       fileModes,
       readModules(entries, maxBytes, signal) {
         return readGitModules(root, entries, maxBytes, signal);
       },
       async listModules(signal) {
-        return listIndexModules(root, signal);
+        return parseModuleList(
+          target.index ?? (await readGitEntries(root, null, signal)),
+          /^(?:100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s,
+          signal,
+        );
       },
     };
   }
@@ -140,7 +146,11 @@ export function createGitContextSource(
       return readGitModules(root, entries, maxBytes, signal);
     },
     async listModules(signal) {
-      return listCommitModules(root, target.sha, signal);
+      return parseModuleList(
+        await readGitEntries(root, target.sha, signal),
+        /^\d+ blob ([0-9a-f]{40})\t(.*)$/s,
+        signal,
+      );
     },
   };
 }
@@ -231,29 +241,13 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
   return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
 }
 
-async function listIndexModules(
-  root: string,
-  signal?: AbortSignal,
-): Promise<ReadonlyMap<string, string>> {
-  const { stdout } = await execa(
-    "git",
-    ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"],
-    gitListOptions(root, signal),
-  );
-  return parseModuleList(stdout, /^(?:100644|100755|120000) ([0-9a-f]{40}) 0\t(.*)$/s, signal);
-}
-
-async function listCommitModules(
-  root: string,
-  sha: string,
-  signal?: AbortSignal,
-): Promise<ReadonlyMap<string, string>> {
-  const { stdout } = await execa(
-    "git",
-    ["ls-tree", "-r", "-z", "--full-tree", sha, "--"],
-    gitListOptions(root, signal),
-  );
-  return parseModuleList(stdout, /^\d+ blob ([0-9a-f]{40})\t(.*)$/s, signal);
+export async function readGitEntries(root: string, commit: string | null, signal?: AbortSignal) {
+  const args =
+    commit === null
+      ? ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"]
+      : ["ls-tree", "-r", "-z", "--full-tree", commit, "--"];
+  const { stdout } = await execa("git", args, gitListOptions(root, signal));
+  return stdout;
 }
 
 function parseModuleList(
