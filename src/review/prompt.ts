@@ -101,6 +101,8 @@ export function renderReviewAgentPrompt(
   return `${instructions.intro}\n\n${contract}\n\n${instructions.guidance}`;
 }
 
+export const REVIEW_AGENT_PROMPT = renderReviewAgentPrompt("marker");
+
 export type ReviewPromptPolicy = Pick<DiffOwlConfig, "include" | "exclude" | "rules" | "focus">;
 
 /**

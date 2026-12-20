@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildReviewPrompt, renderReviewAgentPrompt, resolveReviewPrompts } from "./prompt.js";
+import {
+  REVIEW_AGENT_PROMPT,
+  buildReviewPrompt,
+  renderReviewAgentPrompt,
+  resolveReviewPrompts,
+} from "./prompt.js";
 
-const REVIEW_AGENT_PROMPT = renderReviewAgentPrompt("marker");
 const REVIEW_AGENT_NATIVE_JSON_PROMPT = renderReviewAgentPrompt("native-json");
 
 const config = {

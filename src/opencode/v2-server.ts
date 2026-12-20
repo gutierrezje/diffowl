@@ -5,13 +5,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OpenCodeClient } from "@opencode/client";
 import { z } from "zod";
-import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
-import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
+import { BASELINE_AGENT_INSTRUCTIONS } from "../eval/baseline.js";
+import { REVIEW_AGENT_PROMPT, renderReviewAgentPrompt } from "../review/prompt.js";
 import type { ReviewContextDepth } from "../config.js";
 import type { V2Server } from "./server.js";
 
 export const REVIEW_AGENT_ID = "diffowl-review";
 const BASELINE_AGENT_ID = "diffowl-baseline";
+// OpenCode reviews use the marker contract, so that is the text each agent is registered with.
+const BASELINE_AGENT_PROMPT = renderReviewAgentPrompt("marker", BASELINE_AGENT_INSTRUCTIONS);
 const ConfigContentSchema = z
   .object({
     agents: z.record(z.string(), z.json()).optional(),
