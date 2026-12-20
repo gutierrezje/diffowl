@@ -236,6 +236,35 @@ export async function getStagedDiff(
   return parseDiff(raw.stdout, raw.diagnostics);
 }
 
+/** Older staged reviews let Git choose the path prefixes and stripped one final newline. */
+export async function getStagedDiffWithConfiguredPrefixes(
+  cwd: string | undefined,
+  deadline: number,
+): Promise<string | null> {
+  const timeout = Math.floor(deadline - performance.now());
+  if (timeout <= 0) return null;
+  const config = await execa("git", ["config", "--get-regexp", "^diff[.](srcprefix|dstprefix)$"], {
+    cwd: cwd ?? process.cwd(),
+    timeout,
+    reject: false,
+  });
+  if (config.exitCode === 1) return null;
+  if (config.failed) throw config;
+
+  const timeoutMs = Math.floor(deadline - performance.now());
+  if (timeoutMs <= 0) return null;
+  const { stdout, diagnostics } = await collectGitDiff(
+    ["diff", "--staged", "--stat", "--patch"],
+    cwd,
+    {
+      timeoutMs,
+      configuredPrefixes: true,
+    },
+  );
+  if (diagnostics.length) throw new Error(diagnostics.join(" "));
+  return stdout;
+}
+
 /**
  * Runs a `git diff` or `git show` command in the one output shape `parseDiff` reads. User settings
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
@@ -246,7 +275,11 @@ export async function getStagedDiff(
 async function collectGitDiff(
   [subcommand, ...options]: [string, ...string[]],
   cwd?: string,
-  { timeoutMs, env }: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+  {
+    timeoutMs,
+    env,
+    configuredPrefixes,
+  }: { timeoutMs?: number; env?: NodeJS.ProcessEnv; configuredPrefixes?: boolean } = {},
 ): Promise<{ stdout: string; diagnostics: string[] }> {
   const args = [
     "-c",
@@ -257,8 +290,7 @@ async function collectGitDiff(
     "--no-ext-diff",
     "--no-color",
     "--no-relative",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
+    ...(configuredPrefixes ? [] : ["--src-prefix=a/", "--dst-prefix=b/"]),
     "--submodule=short",
     "--ignore-submodules=none",
     ...options,

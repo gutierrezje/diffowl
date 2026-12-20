@@ -444,33 +444,42 @@ describe("getFindingSummary staged-review gate", () => {
     expect(log).toContain("exceeded");
   });
 
-  it("recognizes legacy and current staged hashes only while the same diff remains staged", async () => {
-    const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
-    await commit("A");
-    await stage("staged.ts", "export const handler = () => {};\n");
-    // Older versions used Execa's default of stripping the final newline.
-    const legacyDiff = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd: root });
-    const legacyHash = computeDiffHash(legacyDiff.stdout);
-    const currentHash = await stagedHash();
-    expect(legacyHash).not.toBe(currentHash);
+  it.each(["default", "custom"])(
+    "matches old and new staged reviews with %s prefixes only while the index is unchanged",
+    async (prefixes) => {
+      const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
+      await commit("A");
+      await stage("staged.ts", "export const handler = () => {};\n");
+      if (prefixes === "custom") {
+        await execa("git", ["config", "diff.srcPrefix", "i/"], { cwd: root });
+        await execa("git", ["config", "diff.dstPrefix", "w/"], { cwd: root });
+      }
+      // Older versions kept Git's configured prefixes and stripped the final newline.
+      const legacyDiff = await execa("git", ["diff", "--staged", "--stat", "--patch"], {
+        cwd: root,
+      });
+      const legacyHash = computeDiffHash(legacyDiff.stdout);
+      const currentHash = await stagedHash();
+      expect(legacyHash).not.toBe(currentHash);
 
-    await withFindingDatabase(diffOwlDir, (db) => {
-      const legacy = insertReview(db, stagedReviewFor(legacyHash, "session-legacy"));
-      reconcileReviewFindings(db, legacy.id, [candidateAt("staged.ts", { severity: "error" })]);
-      const current = insertReview(db, stagedReviewFor(currentHash, "session-current"));
-      reconcileReviewFindings(db, current.id, [
-        candidateAt("staged.ts", { evidence: "return payload;", severity: "warning" }),
-      ]);
-    });
+      await withFindingDatabase(diffOwlDir, (db) => {
+        const legacy = insertReview(db, stagedReviewFor(legacyHash, "session-legacy"));
+        reconcileReviewFindings(db, legacy.id, [candidateAt("staged.ts", { severity: "error" })]);
+        const current = insertReview(db, stagedReviewFor(currentHash, "session-current"));
+        reconcileReviewFindings(db, current.id, [
+          candidateAt("staged.ts", { evidence: "return payload;", severity: "warning" }),
+        ]);
+      });
 
-    const matching = await getFindingSummary(diffOwlDir, { cwd: root });
-    expect(matching.openCount).toBe(2);
-    expect(matching.topSeverity).toBe("error");
+      const matching = await getFindingSummary(diffOwlDir, { cwd: root });
+      expect(matching.openCount).toBe(2);
+      expect(matching.topSeverity).toBe("error");
 
-    await stage("staged.ts", "export const handler = (payload: unknown) => payload;\n");
-    const changed = await getFindingSummary(diffOwlDir, { cwd: root });
-    expect(changed.openCount).toBe(0);
-  });
+      await stage("staged.ts", "export const handler = (payload: unknown) => payload;\n");
+      const changed = await getFindingSummary(diffOwlDir, { cwd: root });
+      expect(changed.openCount).toBe(0);
+    },
+  );
 
   it("counts a staged finding while the staging area still hashes to what was reviewed", async () => {
     const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
