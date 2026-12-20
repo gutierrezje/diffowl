@@ -98,6 +98,22 @@ describe("Git patches in the default review context", () => {
     },
   );
 
+  it("rejects an index-only prefix of a nonempty addition or deletion", async () => {
+    const { root, git, put } = await createRepository();
+    await put("file", "content\n");
+    await git("add", "-A");
+    const added = await getStagedDiff(root);
+    await git("commit", "--quiet", "-m", "base");
+    await rm(join(root, "file"));
+    await git("add", "-A");
+    const deleted = await getStagedDiff(root);
+    for (const { raw } of [added, deleted]) {
+      const end = raw.indexOf("\n--- ");
+      expect(end).toBeGreaterThan(0);
+      expect(parseDiff(raw.slice(0, end + 1), ["Git diff output exceeded 2 MB"]).files).toEqual([]);
+    }
+  });
+
   it("keeps empty-file changes through the last complete index line", async () => {
     const { root, git } = await createRepository();
     await writeFile(join(root, "empty file.ts"), "");

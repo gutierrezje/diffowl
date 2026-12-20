@@ -1,3 +1,10 @@
+import { createHash } from "node:crypto";
+
+// Git can abbreviate object IDs in patch headers in both repository formats.
+const emptyBlobIds = ["sha1", "sha256"].map((format) =>
+  createHash(format).update("blob 0\0").digest("hex"),
+);
+
 export interface DiffResult {
   files: DiffFile[];
   raw: string;
@@ -127,14 +134,18 @@ function parsePatch(raw: string, truncated: boolean, previous?: DiffFile): DiffP
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
-      // An index after a mode header confirms the path and object change.
-      // For empty-file creations and deletions this is the entire patch.
-      if (
-        (line.startsWith("index ") && (destinationMode || status === "deleted")) ||
-        line.startsWith("Binary files ")
-      ) {
-        hasMetadataChange = true;
+      // A mode pair can precede a rename. An index confirms the path. For
+      // creations and deletions, only an empty blob needs no hunk or binary marker.
+      if (truncated && line.startsWith("index ")) {
+        if (status === "added" || status === "deleted") {
+          const ids = line.slice(6).split("..");
+          const blob = ids[status === "added" ? 1 : 0];
+          hasMetadataChange = !!blob && emptyBlobIds.some((id) => id.startsWith(blob));
+        } else {
+          hasMetadataChange = !!destinationMode;
+        }
       }
+      if (line.startsWith("Binary files ")) hasMetadataChange = true;
       const mode =
         line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/)?.[1] ??
         line.match(/^(?:new file mode|new mode) (\d{6})$/)?.[1];
