@@ -127,10 +127,10 @@ function parsePatch(raw: string, truncated: boolean, previous?: DiffFile): DiffP
 
     // Interpret headers only outside a hunk. A changed line can itself start with "+++" or "---".
     if (newLine === undefined) {
-      // A mode pair may precede a rename. The following index confirms that
-      // any move headers have already been read, even if the hunk is cut off.
+      // An index after a mode header confirms the path and object change.
+      // For empty-file creations and deletions this is the entire patch.
       if (
-        (status === "modified" && destinationMode && line.startsWith("index ")) ||
+        (line.startsWith("index ") && (destinationMode || status === "deleted")) ||
         line.startsWith("Binary files ")
       ) {
         hasMetadataChange = true;

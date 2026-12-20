@@ -98,10 +98,14 @@ describe("Git patches in the default review context", () => {
     },
   );
 
-  it("recognizes a deleted empty file even when Git emits no file markers", async () => {
+  it("keeps empty-file changes through the last complete index line", async () => {
     const { root, git } = await createRepository();
     await writeFile(join(root, "empty file.ts"), "");
     await git("add", "-A");
+    const added = await getStagedDiff(root);
+    expect(parseDiff(added.raw, ["Git diff output exceeded 2 MB"]).files).toEqual([
+      { path: "empty file.ts", status: "added", additions: 0, deletions: 0 },
+    ]);
     await git("commit", "--quiet", "-m", "base");
     await rm(join(root, "empty file.ts"));
     await git("add", "-A");
@@ -110,6 +114,9 @@ describe("Git patches in the default review context", () => {
     expect(snapshot.diff.files).toEqual([
       { path: "empty file.ts", status: "deleted", additions: 0, deletions: 0 },
     ]);
+    expect(parseDiff(snapshot.diff.raw + "di", ["Git diff output exceeded 2 MB"]).files).toEqual(
+      snapshot.diff.files,
+    );
   });
 
   it("preserves Markdown fence characters in the actual patch", async () => {
