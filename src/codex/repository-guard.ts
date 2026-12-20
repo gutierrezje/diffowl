@@ -155,13 +155,8 @@ export function compareRepositoryStates(
   );
   if (before.headSha !== after.headSha) changedPaths.push("<HEAD>");
   changedPaths.sort();
-  if (changedPaths.length > 0) return { kind: "changed", changedPaths };
-  const dirtyPaths = paths.filter(
-    (path) =>
-      (beforeEntries.get(path)?.status ?? "clean") !== "clean" ||
-      (afterEntries.get(path)?.status ?? "clean") !== "clean",
-  );
-  return { kind: "changed", changedPaths: dirtyPaths.length > 0 ? dirtyPaths : paths };
+  // A partially staged file can keep the same status and working copy as its index changes.
+  return { kind: "changed", changedPaths: changedPaths.length ? changedPaths : ["<Git diff>"] };
 }
 
 async function runGit(

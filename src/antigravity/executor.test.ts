@@ -41,8 +41,11 @@ it("refuses Windows before accessing the repository or starting the CLI", async 
 
 describe.skipIf(process.platform === "win32")("Antigravity review executor", () => {
   it("reports the configured executable version", async () => {
+    const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await getInstalledAntigravityVersion()).toBe(process.versions.node);
+    setTemporaryRoot(setup.directory);
+    expect(await getInstalledAntigravityVersion()).toBeNull();
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
@@ -326,6 +329,9 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
       await expect(run(setup, "descendant", { MOCK_AGY_EVIDENCE: evidence })).rejects.toThrow(
         "descendants",
       );
+      const pid = Number(await readFile(evidence, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).toThrow();
     } finally {
       const pid = Number(await readFile(evidence, "utf8").catch(() => "0"));
       if (pid > 0) {

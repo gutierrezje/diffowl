@@ -1,10 +1,8 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { createInterface } from "node:readline";
+import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { execa } from "execa";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
 import { PREFERENCES_FILENAME } from "../review-preference.js";
@@ -22,12 +20,17 @@ import {
 import { REVIEW_INPUT_LIMIT_CHARS, resolveReviewPrompts } from "../review/prompt.js";
 import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
 import { resolveAntigravityModel } from "./models.js";
-import { antigravityEnvironment, getAntigravityExecutable } from "./runtime.js";
+import {
+  type AntigravityCommand,
+  antigravityEnvironment,
+  createAntigravityWorkspace,
+  runCommand,
+} from "./runtime.js";
 
 export interface AntigravityReviewExecutorOptions {
   model: string;
   reasoningVariant?: string | undefined;
-  command?: { executable: string; prefixArgs?: readonly string[]; env?: NodeJS.ProcessEnv };
+  command?: AntigravityCommand;
 }
 
 const AGENT = "diffowl-review";
@@ -204,20 +207,10 @@ async function executeReview(
   const env = antigravityEnvironment(options.command?.env);
   await checkGlobalCustomizations(env);
   signal.throwIfAborted();
-  const temporaryRoot = await realpath(tmpdir());
-  const repository = await realpath(input.review.directory);
-  const relativeRoot = relative(repository, temporaryRoot);
-  if (
-    relativeRoot === "" ||
-    (!isAbsolute(relativeRoot) && relativeRoot !== ".." && !relativeRoot.startsWith(`..${sep}`))
-  ) {
-    throw new Error("Antigravity needs a temporary directory outside the reviewed repository.");
-  }
-  await checkAncestorCustomizations(temporaryRoot);
-  const directory = await mkdtemp(join(temporaryRoot, "diffowl-agy-"));
+  const directory = await createAntigravityWorkspace(input.review.directory);
   try {
     const cwd = await realpath(directory);
-    const login = await runCommand(options, ["login", "--status"], cwd, env, signal);
+    const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
     await checkWorkspace(cwd);
     if (login.failed) {
       if (login.code === "ENOENT")
@@ -231,7 +224,7 @@ async function executeReview(
       );
     }
     const catalog = await runCommand(
-      options,
+      options.command,
       ["--settings", JSON.stringify(SESSION_SETTINGS), "models"],
       cwd,
       env,
@@ -329,7 +322,7 @@ async function runAttempt(
     JSON.stringify(REVIEW_DOCUMENT_OUTPUT_SCHEMA),
   ];
   const exit = await runCommand(
-    options,
+    options.command,
     args,
     cwd,
     env,
@@ -453,143 +446,5 @@ async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> 
     throw new Error(
       `Antigravity cannot safely load global customization ${path}. Use an isolated Antigravity profile without hooks, MCP, plugins, or custom instructions.`,
     );
-  }
-}
-
-async function checkAncestorCustomizations(directory: string): Promise<void> {
-  // Discovery also walks parent directories of the temporary workspace.
-  for (let current = directory; ; current = dirname(current)) {
-    for (const name of [
-      ".git",
-      "AGENTS.md",
-      "GEMINI.md",
-      ".agents",
-      ".agent",
-      "_agents",
-      "_agent",
-      ".gemini/config.json",
-    ]) {
-      const entry = await lstat(join(current, name)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      // A commit review may be running in a different, disposable worktree.
-      if (entry && name === ".git")
-        throw new Error("Antigravity needs a temporary directory outside any Git worktree.");
-      if (entry)
-        throw new Error(
-          "Antigravity temporary workspace has inherited customizations. Set a clean temporary directory outside the repository.",
-        );
-    }
-    if (dirname(current) === current) return;
-  }
-}
-
-async function runCommand(
-  options: AntigravityReviewExecutorOptions,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  signal: AbortSignal,
-  input?: string,
-  onLine?: (line: string) => Promise<void>,
-) {
-  signal.throwIfAborted();
-  const childOptions = {
-    cwd,
-    env,
-    extendEnv: false,
-    cancelSignal: signal,
-    reject: false,
-    detached: true,
-    maxBuffer: 8_000_000,
-    forceKillAfterDelay: 1_000,
-  };
-  if (input !== undefined) Object.assign(childOptions, { input });
-  const child = execa(
-    options.command?.executable ?? getAntigravityExecutable(),
-    [...(options.command?.prefixArgs ?? []), ...args],
-    childOptions,
-  );
-  const completion = child.then((exit) => exit);
-  void completion.catch(() => undefined);
-  let stopping: Promise<void> | undefined;
-  const stopGroup = () => {
-    if (child.pid === undefined) return Promise.resolve();
-    stopping ??= stopProcessGroup(child.pid);
-    return stopping;
-  };
-  let rejectAbort: () => void = () => undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    rejectAbort = () => reject(signal.reason);
-  });
-  const stop = () => {
-    void stopGroup().catch(() => undefined);
-    rejectAbort();
-  };
-  void aborted.catch(() => undefined);
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  try {
-    if (onLine) {
-      for await (const line of createInterface({
-        input: child.stdout,
-        crlfDelay: Infinity,
-        signal,
-      })) {
-        if (line.trim()) await onLine(line);
-      }
-    }
-    const exit = await Promise.race([completion, aborted]);
-    if (child.pid !== undefined && processGroupAlive(child.pid)) {
-      throw new Error("Antigravity left running descendants in its process group after exit.");
-    }
-    signal.throwIfAborted();
-    return exit;
-  } catch (error) {
-    const failure = signal.aborted ? signal.reason : error;
-    const cleanupError = await stopGroup().catch((cause: Error) => cause);
-    await waitForCleanup(completion);
-    if (cleanupError) {
-      throw new AggregateError(
-        [failure, cleanupError],
-        `${failure instanceof Error ? failure.message : String(failure)} Process group cleanup failed: ${cleanupError.message}`,
-      );
-    }
-    throw failure;
-  } finally {
-    signal.removeEventListener("abort", stop);
-  }
-}
-
-async function waitForCleanup(completion: PromiseLike<unknown>): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      completion,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 5_000);
-      }),
-    ]).catch(() => undefined);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function processGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-async function stopProcessGroup(pid: number): Promise<void> {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
   }
 }

@@ -1046,7 +1046,7 @@ program
     for (const { backend: runtimeBackend, version } of runtimes) {
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${
-          version !== null ? `available (${version})` : "not installed"
+          version !== null ? `available (${version})` : "unavailable"
         }`,
       );
     }

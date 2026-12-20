@@ -165,6 +165,22 @@ describe("repository guard", () => {
     },
   );
 
+  it("does not blame unchanged ignored paths for an index-only change", async () => {
+    const directory = await repository();
+    await writeFile(join(directory, ".gitignore"), "private\n");
+    await writeFile(join(directory, "private"), "ignored");
+    const snapshot = async (staged: string) => {
+      await writeFile(join(directory, "tracked.txt"), staged);
+      await git(directory, ["add", "tracked.txt"]);
+      await writeFile(join(directory, "tracked.txt"), "working copy");
+      return captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    };
+    expect(compareRepositoryStates(await snapshot("first"), await snapshot("second"))).toEqual({
+      kind: "changed",
+      changedPaths: ["<Git diff>"],
+    });
+  });
+
   it("reports a commit-only mutation through the HEAD sentinel", async () => {
     const directory = await repository();
     const before = await captureRepositoryState(directory);
