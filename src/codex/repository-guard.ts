@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { join, posix, relative } from "node:path";
 import { execa } from "execa";
 import {
   type ChildEnvironment,
@@ -36,6 +36,7 @@ type GitOptions = ChildEnvironment & { cwd: string };
 
 export type RepositoryStateOptions = {
   ignoredPaths?: "metadata" | "content" | undefined;
+  sharedPreferencesPath?: string | undefined;
   /**
    * True when the directory is a review's disposable checkout. Git then finds it from its own
    * Git entry alone, never through a binding to the checkout this process was started in.
@@ -99,6 +100,11 @@ export async function captureRepositoryState(
   // Keep its read policy independent of the status shown in diagnostics.
   for (const path of ignoredOutput.split("\0")) {
     if (!path) continue;
+    metadataPaths.add(path);
+    if (!statuses.has(path)) statuses.set(path, "!!");
+  }
+  if (options.sharedPreferencesPath) {
+    const path = relative(directory, options.sharedPreferencesPath);
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }

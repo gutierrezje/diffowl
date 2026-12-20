@@ -62,6 +62,8 @@ export interface ReviewOptions {
    * that keeps state per directory must release it before `execute` settles.
    */
   disposableDirectory?: boolean;
+  /** Review state can live in another checkout when the project uses worktrees. */
+  sharedStateDirectory?: string;
   config: DiffOwlConfig;
   localContext?: string;
   /** Reviewed changed paths; path-scoped rules are sent only when one matches. */

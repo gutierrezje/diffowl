@@ -7,6 +7,7 @@ import { buffer } from "node:stream/consumers";
 import { execa } from "execa";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
+import { PREFERENCES_FILENAME } from "../review-preference.js";
 import {
   decideReviewAttempt,
   REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -119,6 +120,9 @@ async function execute(
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
       ignoredPaths: "metadata" as const,
+      sharedPreferencesPath: input.review.sharedStateDirectory
+        ? join(input.review.sharedStateDirectory, PREFERENCES_FILENAME)
+        : undefined,
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,
@@ -363,6 +367,9 @@ async function runAttempt(
               `Antigravity attempted disallowed activity: ${event.step_update.step_type}.`,
             );
           }
+          if (event.step_update.step_type === "agent_response") {
+            input.onTelemetry?.({ type: "activity", activity: "provider" });
+          }
           break;
         case "result":
           result = event.result;
@@ -378,6 +385,7 @@ async function runAttempt(
   }
   if (result.conversation_id !== init.conversation_id)
     throw new Error("Antigravity conversation identity changed.");
+  input.onTelemetry?.({ type: "activity", activity: "provider" });
   return result;
 }
 
@@ -447,6 +455,7 @@ async function checkAncestorCustomizations(directory: string): Promise<void> {
   // Discovery also walks parent directories of the temporary workspace.
   for (let current = directory; ; current = dirname(current)) {
     for (const name of [
+      ".git",
       "AGENTS.md",
       "GEMINI.md",
       ".agents",
@@ -459,6 +468,9 @@ async function checkAncestorCustomizations(directory: string): Promise<void> {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
+      // A commit review may be running in a different, disposable worktree.
+      if (entry && name === ".git")
+        throw new Error("Antigravity needs a temporary directory outside any Git worktree.");
       if (entry)
         throw new Error(
           "Antigravity temporary workspace has inherited customizations. Set a clean temporary directory outside the repository.",

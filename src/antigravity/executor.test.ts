@@ -127,6 +127,11 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     const setup = await repository();
     setTemporaryRoot(setup.directory);
     await expect(run(setup, "success")).rejects.toThrow("outside the reviewed repository");
+    const otherCheckout = join(setup.root, "original");
+    await mkdir(otherCheckout);
+    await writeFile(join(otherCheckout, ".git"), "gitdir: linked-checkout\n");
+    setTemporaryRoot(otherCheckout);
+    await expect(run(setup, "success")).rejects.toThrow("outside any Git worktree");
     setTemporaryRoot(setup.root);
     await writeFile(join(setup.root, "AGENTS.md"), "synthetic instructions\n");
     await expect(run(setup, "success")).rejects.toThrow("inherited customizations");

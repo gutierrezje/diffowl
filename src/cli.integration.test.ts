@@ -724,7 +724,7 @@ describe("diffowl CLI", () => {
       try {
         const rows = db.db
           .prepare(
-            "SELECT backend, requested_model, reasoning_effort, terminal_outcome FROM review_executions",
+            "SELECT backend, requested_model, reasoning_effort, terminal_outcome, json_extract(telemetry_json, '$.activity.status') AS activity FROM review_executions",
           )
           .all();
         expect(rows).toEqual(
@@ -732,6 +732,7 @@ describe("diffowl CLI", () => {
             backend: "antigravity",
             requested_model: "gemini-neon-high",
             reasoning_effort: "high",
+            activity: "active",
             terminal_outcome: "completed",
           }),
         );
