@@ -96,10 +96,14 @@ export async function captureRepositoryState(
   options.signal?.throwIfAborted();
   const statuses = parseStatus(statusOutput, prefix);
   for (const path of ignoredOutput.split("\0")) {
-    // Concurrent reviews write reports and hook state here. Tracked files
-    // still participate through Git status and the staged/unstaged diffs.
-    if (options.ignoredPaths === "metadata" && isReviewOutput(path)) continue;
     if (path !== "") statuses.set(path, "!!");
+  }
+  if (options.ignoredPaths === "metadata") {
+    // Runtime files may be ignored or untracked. Keep tracked edits even
+    // when their paths coincide with another review's output.
+    for (const [path, status] of statuses) {
+      if ((status === "!!" || status === "??") && isReviewOutput(path)) statuses.delete(path);
+    }
   }
   for (const path of DIFFOWL_RUNTIME_PATHS) statuses.delete(path);
   const paths = [...statuses.keys()].sort();

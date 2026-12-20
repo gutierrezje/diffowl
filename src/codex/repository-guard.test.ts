@@ -114,6 +114,22 @@ describe("repository guard", () => {
     });
   });
 
+  it("excludes untracked server output but guards tracked files with runtime names", async () => {
+    const directory = await repository();
+    const state = join(directory, ".diffowl");
+    await mkdir(state);
+    await writeFile(join(state, "server.pid"), "1");
+    await git(directory, ["add", ".diffowl/server.pid"]);
+    const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    await writeFile(join(state, "server.pid"), "2");
+    await writeFile(join(state, "server.lock"), "");
+    const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({
+      kind: "changed",
+      changedPaths: [".diffowl/server.pid"],
+    });
+  });
+
   it("reports a commit-only mutation through the HEAD sentinel", async () => {
     const directory = await repository();
     const before = await captureRepositoryState(directory);
