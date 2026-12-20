@@ -46,6 +46,10 @@ points to an older CLI, run `diffowl hook install` with the updated build.
   binding or the hook worker's lock from the environment.
 - An OpenCode server started by a review no longer inherits Git repository or
   index bindings from the process that started it.
+- `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`
+  when verified branch coverage already includes a commit whose own review finished
+  later with unverified input or under another policy, as a hook review can after a
+  rebase. That review's findings still block.
 
 ### Removed
 
