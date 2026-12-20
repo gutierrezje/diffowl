@@ -214,10 +214,10 @@ export function createReviewSettlementCoordinator(options: {
   };
 
   const invalidated = (read: Awaited<ReturnType<typeof readSnapshot>>) =>
-    read.result.kind === "text" &&
-    read.result.messageId === currentMessageId &&
     streamRevision !== undefined &&
-    read.revisionAtRequest !== streamRevision;
+    read.revisionAtRequest !== streamRevision &&
+    ((read.result.kind === "text" && read.result.messageId === currentMessageId) ||
+      (read.result.kind === "empty" && read.messageAtRequest === currentMessageId));
 
   const reconcile = async () => {
     if (settled || reconciliationRunning) return;
@@ -225,12 +225,14 @@ export function createReviewSettlementCoordinator(options: {
     let refresh = false;
     try {
       const startedBeforeDeadline = !timeoutRequested;
-      const poll = await readSnapshot();
-      // At a terminal boundary allow one fresh read, even if the stream keeps changing.
-      const needsFinalRead =
-        (startedBeforeDeadline && timeoutRequested) ||
-        ((idleAfterFinish || timeoutRequested) && invalidated(poll));
-      const latest = needsFinalRead && !settled ? await readSnapshot() : poll;
+      let poll = await readSnapshot();
+      // Idle and the deadline can overlap. Each gets at most one refresh,
+      // including when the deadline fires during the idle read.
+      if (!settled && !timeoutRequested && idleAfterFinish && invalidated(poll)) {
+        poll = await readSnapshot();
+      }
+      const needsDeadlineRead = timeoutRequested && (startedBeforeDeadline || invalidated(poll));
+      const latest = needsDeadlineRead && !settled ? await readSnapshot() : poll;
       if (settled) return;
       // A failed refresh cannot invalidate a completed poll. Keep its original cursor.
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;

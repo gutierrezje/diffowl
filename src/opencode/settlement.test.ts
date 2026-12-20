@@ -189,20 +189,39 @@ describe("createReviewSettlementCoordinator", () => {
     },
   );
 
-  it.each(["idle", "timeout"])(
-    "recovers the current reply when text changes during the %s read",
-    async (boundary) => {
+  it.each([
+    { boundary: "idle", first: "stale" },
+    { boundary: "timeout", first: "stale" },
+    { boundary: "idle", first: "empty" },
+    { boundary: "timeout", first: "empty" },
+    { boundary: "idle then timeout", first: "stale" },
+  ])(
+    "recovers the current reply across $boundary when a changing stream races $first history",
+    async ({ boundary, first }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
       const pending = deferred<ReconciliationResult>();
+      const idle = deferred<ReconciliationResult>();
       let history = pending.promise;
       const coordinator = createCoordinator(outcome, { reconcile: () => history });
       coordinator.acceptText("FINAL", { messageId: "A", completed: true });
-      if (boundary === "idle") coordinator.setSessionIdle(true);
-      else coordinator.timeout();
+      if (boundary === "timeout") coordinator.timeout();
+      else coordinator.setSessionIdle(true);
       coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
-      history = Promise.resolve({ kind: "text", messageId: "A", completed: true, text: final });
-      pending.resolve({ kind: "text", messageId: "A", completed: true, text: stale });
+      const saved: ReconciliationResult = {
+        kind: "text",
+        messageId: "A",
+        completed: true,
+        text: final,
+      };
+      history = boundary === "idle then timeout" ? idle.promise : Promise.resolve(saved);
+      pending.resolve(first === "empty" ? { kind: "empty" } : { ...saved, text: stale });
+      if (boundary === "idle then timeout") {
+        await vi.advanceTimersByTimeAsync(0);
+        history = Promise.resolve(saved);
+        coordinator.timeout();
+        idle.resolve({ kind: "empty" });
+      }
       await expect(outcome.promise).resolves.toBe(final);
     },
   );
