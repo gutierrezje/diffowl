@@ -547,9 +547,9 @@ async function runCommand(
     signal.throwIfAborted();
     return exit;
   } catch (error) {
-    const cleanupError = await stopGroup().catch((failure: Error) => failure);
-    await waitForCleanup(completion);
     const failure = signal.aborted ? signal.reason : error;
+    const cleanupError = await stopGroup().catch((cause: Error) => cause);
+    await waitForCleanup(completion);
     if (cleanupError) {
       throw new AggregateError(
         [failure, cleanupError],
