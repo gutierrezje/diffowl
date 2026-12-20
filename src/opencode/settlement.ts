@@ -48,7 +48,7 @@ type SettlementOutcome =
   | { kind: "resolve"; text: string; source?: ReviewTextSource }
   | { kind: "reject"; error: Error };
 
-// Beyond this bound, only completed history can resolve ambiguous replacements.
+// Beyond this bound, only completed history can change a known part.
 const MAX_WITHDRAWN_DRAFTS = 8;
 
 export function createReviewSettlementCoordinator(options: {
@@ -313,7 +313,14 @@ export function createReviewSettlementCoordinator(options: {
     // A recovered marker can shift every offset in the combined text.
     // Compare a withdrawn part by ID when both snapshots identify it.
     if (!state) return result;
-    const safe = state.drafts?.every(({ text, part }) => {
+    // After releasing drafts, history may fill gaps if every known part is unchanged.
+    if (state.drafts === null) {
+      const parts = result.parts;
+      return known && parts && [...known].every(([id, text]) => parts.get(id) === text)
+        ? result
+        : fallback;
+    }
+    const safe = state.drafts.every(({ text, part }) => {
       const before = part && known?.get(part.id);
       const after = part && result.parts?.get(part.id);
       return part && before !== undefined && after !== undefined

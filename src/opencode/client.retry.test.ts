@@ -293,6 +293,35 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
+  it("recovers a distinct missing part after late metadata restores a reply", async () => {
+    const marker = "FINAL_REVIEW_JSON\n";
+    const result = await review(
+      [
+        (send, id) => {
+          stream(send, reply(id, "B", valid("OLD"), { finish: "" }));
+          stream(send, reply(id, "B", marker, { finish: "" }));
+          stream(send, reply(id, "A", "old", { finish: "", time: { created: 1 } }));
+          const restored = reply(id, "B", marker, { time: { created: 2 } });
+          send({ type: "message.updated", properties: { info: restored.info } });
+          send(idle);
+        },
+        finish,
+      ],
+      {
+        onMessages: (res, id) => {
+          const saved = reply(id, "B", marker, { finish: "", time: { created: 2 } });
+          saved.parts.push({
+            ...saved.parts[0]!,
+            id: "body",
+            text: valid("CURRENT").slice(marker.length),
+          });
+          json(res, [saved]);
+        },
+      },
+    );
+    expect(result.review.report.summary).toBe("CURRENT");
+  });
+
   it("keeps a streamed replacement when an unfinished poll repeats the old draft", async () => {
     let sentDraft = false;
     const result = await review(
