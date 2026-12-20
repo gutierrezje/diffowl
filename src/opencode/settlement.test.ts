@@ -529,9 +529,23 @@ describe("createReviewSettlementCoordinator", () => {
       latest: "FINAL",
       history: stale,
     },
+    {
+      first: "before",
+      initial: "FINAL_REVIEW_JSON",
+      interim: "different draft",
+      latest: "FINAL_REVIEW_JSON",
+      history: stale,
+    },
+    {
+      first: "before",
+      initial: "FINAL_REVIEW_JSON old",
+      interim: "FINAL_REVIEW_JSON",
+      latest: "FINAL",
+      history: stale,
+    },
   ])(
     "a poll cannot undo changes to $initial first seen $first the request",
-    async ({ first, initial, latest, history = initial }) => {
+    async ({ first, initial, interim, latest, history = initial }) => {
       vi.useFakeTimers();
       const outcome = deferred<string>();
       const pending = deferred<ReconciliationResult>();
@@ -541,6 +555,7 @@ describe("createReviewSettlementCoordinator", () => {
       if (first === "before") update(initial);
       await vi.advanceTimersToNextTimerAsync();
       if (first === "during") update(initial);
+      if (interim) update(interim);
       update(latest);
       pending.resolve({ kind: "text", messageId: "A", completed: true, text: history });
       await vi.advanceTimersByTimeAsync(0);
@@ -587,8 +602,8 @@ describe("createReviewSettlementCoordinator", () => {
       const coordinator = createCoordinator(outcome, {
         reconcile: async () => ({ kind: "text", messageId: "A", completed: false, text: history }),
       });
-      coordinator.acceptText(stale, { messageId: "A", completed: false });
-      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
+      coordinator.acceptText("FINAL_REVIEW_JSON old", { messageId: "A", completed: false });
+      coordinator.acceptText("FINAL_REVIEW_JSON", { messageId: "A", completed: false });
       coordinator.acceptText(replacement.slice(0, -1), { messageId: "A", completed: false });
       coordinator.acceptText(replacement, { messageId: "A", completed: false });
       coordinator.acceptAssistantMessage({

@@ -162,12 +162,7 @@ export function createReviewSettlementCoordinator(options: {
       const previous = streamedText;
       if (previous !== undefined && text !== previous) {
         streamRevision = Symbol();
-        // Consecutive truncations are covered by the longest withdrawn draft.
-        if (
-          withdrawn &&
-          !text.startsWith(previous) &&
-          !withdrawn.some((draft) => draft.startsWith(previous))
-        ) {
+        if (withdrawn && !text.startsWith(previous) && !withdrawn.includes(previous)) {
           if (withdrawn.length < MAX_WITHDRAWN_DRAFTS) withdrawn.push(previous);
           else withdrawn = undefined;
         }
@@ -239,22 +234,22 @@ export function createReviewSettlementCoordinator(options: {
         result.messageId === currentMessageId &&
         streamedText !== undefined
       ) {
-        const candidate = result.text;
-        // A compatible suffix can fill a missed update. A withdrawn suffix cannot.
-        const current = streamedText;
-        const extendsStream =
-          candidate.startsWith(current) &&
-          withdrawn?.every(
-            (draft) =>
-              draft.length <= current.length ||
-              (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
-          );
-        if (candidate !== current && !extendsStream) {
-          if (streamRevision && snapshot.revisionAtRequest !== streamRevision) {
-            refresh = !!idleAfterFinish || timeoutRequested;
-            return;
-          }
-          if (!result.completed && completion === "streamed") result = { kind: "empty" };
+        // A newer stream revision invalidates a read even if the text has
+        // returned to the same prefix. The idle/deadline logic owns refreshes.
+        if (streamRevision && snapshot.revisionAtRequest !== streamRevision) {
+          result = { kind: "empty" };
+        } else if (!result.completed && completion === "streamed" && result.text !== streamedText) {
+          // Only fill an unambiguous missing suffix from unfinished history.
+          const current = streamedText;
+          const candidate = result.text;
+          const extendsStream =
+            candidate.startsWith(current) &&
+            withdrawn?.every(
+              (draft) =>
+                draft.length <= current.length ||
+                (!draft.startsWith(candidate) && !candidate.startsWith(draft)),
+            );
+          if (!extendsStream) result = { kind: "empty" };
         }
       }
       // A persisted snapshot may predate a newer message received over the stream.
