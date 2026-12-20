@@ -507,11 +507,15 @@ export async function runReview(
           case "text-part": {
             const parts = attempt.textParts.get(normalized.messageId);
             const previous = parts?.get(normalized.partId);
-            if (parts && previous && !normalized.text.startsWith(previous)) {
-              attempt.settlement.withdraw(normalized.messageId, {
-                text: [...parts.values()].join(""),
-                part: { id: normalized.partId, text: previous },
-              });
+            if (parts && previous !== normalized.text) {
+              const withdrawn =
+                previous && !normalized.text.startsWith(previous)
+                  ? {
+                      text: [...parts.values()].join(""),
+                      part: { id: normalized.partId, text: previous },
+                    }
+                  : undefined;
+              attempt.settlement.noteChange(normalized.messageId, withdrawn);
             }
             const text = updateTextPart(attempt.textParts, normalized);
             const source = attempt.assistants.get(normalized.messageId);

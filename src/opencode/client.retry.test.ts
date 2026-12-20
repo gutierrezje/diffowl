@@ -238,6 +238,52 @@ describe("OpenCode v1 retry transport", () => {
     },
   );
 
+  it.each(["before", "during"])(
+    "keeps the newer buffered answer when it changes %s the history read",
+    async (timing) => {
+      let finishNew: (() => void) | undefined;
+      let replace: (() => void) | undefined;
+      const result = await review(
+        [
+          (send, id) => {
+            const old = reply(id, "A", "incomplete A", { time: { created: 1 } });
+            const newer = reply(id, "B", valid("CURRENT"), { time: { created: 2 } });
+            const buffer = (text: string) =>
+              send({
+                type: "message.part.updated",
+                properties: { part: reply(id, "B", text).parts[0] },
+              });
+            stream(send, old);
+            buffer(valid("SUPERSEDED"));
+            replace = () => buffer(valid("CURRENT"));
+            if (timing === "before") replace();
+            finishNew = () => send({ type: "message.updated", properties: { info: newer.info } });
+            send(idle);
+          },
+          finish,
+        ],
+        {
+          onMessages: (res, id) => {
+            if (!finishNew) return json(res, []);
+            const finishReply = finishNew;
+            finishNew = undefined;
+            if (timing === "during") replace?.();
+            const complete = timing === "during";
+            const stale = reply(id, "B", valid("SUPERSEDED"), {
+              finish: complete ? "stop" : "",
+              time: { created: 2 },
+            });
+            setTimeout(() => {
+              json(res, [stale]);
+              setTimeout(finishReply, 25);
+            }, 25);
+          },
+        },
+      );
+      expect(result.review.report.summary).toBe("CURRENT");
+    },
+  );
+
   it("keeps a streamed replacement when an unfinished poll repeats the old draft", async () => {
     let sentDraft = false;
     const result = await review(

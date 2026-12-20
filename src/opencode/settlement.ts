@@ -11,7 +11,7 @@ export interface ReviewSettlementCoordinator {
     },
   ): boolean;
   acceptText(text: string, source?: ReviewTextSource): boolean;
-  withdraw(messageId: string, draft: WithdrawnDraft): void;
+  noteChange(messageId: string, draft?: WithdrawnDraft): void;
   finish(): void;
   setSessionIdle(idle: boolean): void;
   isSettled(): boolean;
@@ -65,9 +65,12 @@ export function createReviewSettlementCoordinator(options: {
   let settled = false;
   let fullResponse = "";
   let streamedText: string | undefined;
-  let streamRevision: symbol | undefined;
+  let revision = 0;
   // Part events can precede the metadata that establishes prompt ownership.
-  const withdrawals = new Map<string | undefined, WithdrawnDraft[] | null>();
+  const changes = new Map<
+    string | undefined,
+    { revision: number; drafts: WithdrawnDraft[] | null }
+  >();
   let currentMessageId: string | undefined;
   let currentModel: string | undefined;
   let currentCreatedAt: number | undefined;
@@ -129,11 +132,17 @@ export function createReviewSettlementCoordinator(options: {
     return true;
   };
 
-  const withdraw = (messageId: string | undefined, draft: WithdrawnDraft) => {
-    const drafts = withdrawals.get(messageId);
+  const noteChange = (messageId: string | undefined, draft?: WithdrawnDraft) => {
+    if (settled || (messageId && (superseded.has(messageId) || intermediateIds.has(messageId))))
+      return;
+    const state = changes.get(messageId) ?? { revision: 0, drafts: [] };
+    state.revision = ++revision;
+    changes.set(messageId, state);
+    if (!draft) return;
+    const drafts = state.drafts;
     if (
       drafts === null ||
-      drafts?.some(
+      drafts.some(
         (prior) =>
           prior.text === draft.text &&
           (!draft.part ||
@@ -141,15 +150,19 @@ export function createReviewSettlementCoordinator(options: {
       )
     )
       return;
-    if (!drafts) withdrawals.set(messageId, [draft]);
-    else if (drafts.length < MAX_WITHDRAWN_DRAFTS) drafts.push(draft);
-    else withdrawals.set(messageId, null);
+    if (drafts.length < MAX_WITHDRAWN_DRAFTS) drafts.push(draft);
+    else state.drafts = null;
+  };
+
+  const markIntermediate = (id: string) => {
+    intermediateIds.add(id);
+    changes.delete(id);
   };
 
   const acceptText = (text: string | undefined, source?: ReviewTextSource | HistoryText) => {
     const incomingId = source?.messageId;
     if (settled) return false;
-    if (incomingId && source?.intermediate) intermediateIds.add(incomingId);
+    if (incomingId && source?.intermediate) markIntermediate(incomingId);
     const order = messageOrder(source);
     if (order === "stale") return false;
 
@@ -159,7 +172,10 @@ export function createReviewSettlementCoordinator(options: {
     if ((toolStep || text === "") && order === "unknown") return false;
     const isNewMessage = incomingId !== undefined && incomingId !== currentMessageId;
     if (isNewMessage || toolStep) {
-      if (isNewMessage && currentMessageId !== undefined) superseded.add(currentMessageId);
+      if (isNewMessage && currentMessageId !== undefined) {
+        superseded.add(currentMessageId);
+        changes.delete(currentMessageId);
+      }
       if (isNewMessage || source?.createdAt !== undefined) currentCreatedAt = source?.createdAt;
       currentMessageId = incomingId;
       currentModel = undefined;
@@ -167,7 +183,6 @@ export function createReviewSettlementCoordinator(options: {
       idleAfterFinish = undefined;
       fullResponse = "";
       streamedText = undefined;
-      streamRevision = undefined;
       lastCheckedLength = 0;
       if (toolStep) return false;
     }
@@ -186,8 +201,7 @@ export function createReviewSettlementCoordinator(options: {
       // The latest draft can include parts recovered from a poll.
       const previous = fullResponse;
       if (text !== previous && (previous || streamedText !== undefined)) {
-        streamRevision = Symbol();
-        if (!text.startsWith(previous)) withdraw(currentMessageId, { text: previous });
+        noteChange(currentMessageId, text.startsWith(previous) ? undefined : { text: previous });
       }
       streamedText = text;
     }
@@ -230,16 +244,17 @@ export function createReviewSettlementCoordinator(options: {
   const readSnapshot = async () => {
     const read = {
       messageAtRequest: currentMessageId,
-      revisionAtRequest: streamRevision,
+      revisionAtRequest: revision,
       hadText: streamedText !== undefined,
       completionAtRequest: completion,
       idleAtRequest: idleAfterFinish,
       result: await options.reconcile(),
     };
     // A superseded step still identifies a tool, even if a refresh replaces this read.
-    if (read.result.kind === "intermediate") intermediateIds.add(read.result.messageId);
+    if (read.result.kind === "intermediate") markIntermediate(read.result.messageId);
     // A newer unfinished reply supersedes the old finish even if a refresh fails.
     const observed = usableResult(read);
+    if (observed.kind === "intermediate") acceptText("", { ...observed, intermediate: true });
     if (
       !settled &&
       observed.kind === "text" &&
@@ -265,9 +280,9 @@ export function createReviewSettlementCoordinator(options: {
     if (result.kind !== "text") return result;
     // A first part can race a complete history entry. Replacements invalidate
     // earlier reads even if the stream returns to the same prefix.
-    if (order === "current" && streamRevision && read.revisionAtRequest !== streamRevision)
-      return { kind: "empty" };
-    if (result.completed) return result;
+    const state = changes.get(result.messageId);
+    const revised = state && state.revision > read.revisionAtRequest;
+    if (result.completed && !revised) return result;
     // A missing part can precede the text we received. Without part IDs,
     // only an extension of the combined stream is unambiguous.
     const known = result.messageId ? options.getTextParts?.(result.messageId) : undefined;
@@ -277,30 +292,35 @@ export function createReviewSettlementCoordinator(options: {
       : order === "current"
         ? streamedText
         : undefined;
+    // A stale body cannot invalidate a newer, verified parent and message ID.
+    const fallback: ReconciliationResult =
+      known && order !== "current" && current !== undefined
+        ? { ...result, text: current, parts: new Map(known), completed: false }
+        : { kind: "empty" };
+    if (revised) return fallback;
     if (current === undefined) return result;
     const candidate = result.text;
     const compatible =
       known && result.parts ? preservesParts(known, result.parts) : candidate.startsWith(current);
-    if (!compatible) return { kind: "empty" };
+    if (!compatible) return fallback;
     if (candidate === current) return result;
     // A recovered marker can shift every offset in the combined text.
     // Compare a withdrawn part by ID when both snapshots identify it.
-    const withdrawn = withdrawals.get(result.messageId);
-    if (!withdrawn) return withdrawn === null ? { kind: "empty" } : result;
-    const safe = withdrawn.every(({ text, part }) => {
+    if (!state) return result;
+    const safe = state.drafts?.every(({ text, part }) => {
       const before = part && known?.get(part.id);
       const after = part && result.parts?.get(part.id);
       return part && before !== undefined && after !== undefined
         ? avoidsDraft(part.text, before, after)
         : avoidsDraft(text, current, candidate);
     });
-    return safe ? result : { kind: "empty" };
+    return safe ? result : fallback;
   };
 
   const needsRefresh = (read: HistoryRead) => {
     const advanced =
       read.messageAtRequest !== currentMessageId ||
-      read.revisionAtRequest !== streamRevision ||
+      (changes.get(currentMessageId)?.revision ?? 0) > read.revisionAtRequest ||
       read.completionAtRequest !== completion ||
       (!read.hadText && streamedText !== undefined);
     if (!advanced) return false;
@@ -335,7 +355,6 @@ export function createReviewSettlementCoordinator(options: {
       const cause = latest.result.kind === "transport-error" ? latest.result.error : undefined;
       const snapshot = cause ? poll : latest;
       const result = usableResult(snapshot);
-      if (result.kind === "intermediate") acceptText("", { ...result, intermediate: true });
       if (result.kind === "review-error") {
         settle({ kind: "reject", error: result.error });
         return;
@@ -344,11 +363,7 @@ export function createReviewSettlementCoordinator(options: {
       // A poll already in flight at idle can miss a suffix saved just
       // before idle. Give history one read after that boundary before
       // using the finished stream reply, even if history is still partial.
-      if (
-        idleAfterFinish &&
-        completion === "streamed" &&
-        (fullResponse || streamedText !== undefined)
-      ) {
+      if (idleAfterFinish && completion === "streamed") {
         if (latest.idleAtRequest === idleAfterFinish) resolveCurrent();
         else refresh = true;
         return;
@@ -400,7 +415,7 @@ export function createReviewSettlementCoordinator(options: {
       return acceptText(text, source);
     },
     acceptText,
-    withdraw,
+    noteChange,
     setSessionIdle: (idle) => {
       if (settled) return;
       sessionIdle = idle;

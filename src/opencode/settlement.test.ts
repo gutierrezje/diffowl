@@ -278,34 +278,40 @@ describe("createReviewSettlementCoordinator", () => {
   it.each([
     { last: empty, text: "" },
     { last: saved, text: "partial B" },
-  ])(
-    "never falls back to A after the idle read observed B ($last.kind)",
-    async ({ last, text }) => {
-      vi.useFakeTimers();
-      const outcome = deferred<string>();
-      const pending = deferred<ReconciliationResult>();
-      const idle = deferred<ReconciliationResult>();
-      let history = pending.promise;
-      const coordinator = createCoordinator(outcome, { reconcile: () => history });
-      const assertion = expect(outcome.promise).rejects.toThrow("Review timed out");
-      coordinator.acceptAssistantMessage(finished);
-      coordinator.setSessionIdle(true);
-      coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
-      history = idle.promise;
-      pending.resolve(empty);
-      await vi.advanceTimersByTimeAsync(0);
-      coordinator.timeout();
-      history = Promise.resolve(last);
-      idle.resolve({
-        kind: "text",
-        messageId: "B",
-        createdAt: 3,
-        text,
-        completed: false,
-      });
-      await assertion;
-    },
-  );
+    { last: saved, text: undefined },
+  ])("never falls back to A after the idle read observed B (case $#)", async ({ last, text }) => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const pending = deferred<ReconciliationResult>();
+    const idle = deferred<ReconciliationResult>();
+    let history = pending.promise;
+    const coordinator = createCoordinator(outcome, { reconcile: () => history });
+    const assertion = expect(outcome.promise).rejects.toThrow("Review timed out");
+    coordinator.acceptAssistantMessage(finished);
+    coordinator.setSessionIdle(true);
+    coordinator.acceptText("FINAL_REVIEW", { messageId: "A", completed: false });
+    history = idle.promise;
+    pending.resolve(empty);
+    await vi.advanceTimersByTimeAsync(0);
+    coordinator.timeout();
+    history = Promise.resolve(last);
+    const newer = { messageId: "B", createdAt: 3 };
+    idle.resolve(
+      text === undefined
+        ? { ...newer, kind: "intermediate" }
+        : { ...newer, kind: "text", text, completed: false },
+    );
+    await assertion;
+  });
+
+  it("passes a finished stream with no text to validation after the idle read", async () => {
+    vi.useFakeTimers();
+    const outcome = deferred<string>();
+    const coordinator = createCoordinator(outcome, { reconcile: async () => empty });
+    coordinator.acceptAssistantMessage(metadata);
+    coordinator.setSessionIdle(true);
+    await Promise.all([expect(outcome.promise).resolves.toBe(""), vi.runAllTimersAsync()]);
+  });
 
   it.each(["idle", "close"])(
     "passes a completed invalid reply to validation at %s",
