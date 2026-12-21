@@ -74,11 +74,12 @@ export async function analyzeSource(
   const added = new Set(addedLines);
   const starts = lineStarts(content);
   const degradations: ReviewContextDegradation[] = [];
-  const overlaps = (first: number, last: number) => {
+  const edits = { added, removed };
+  const overlaps = (first: number, last: number, changes = edits) => {
     if (last < first) return false;
-    if (added.has(first)) return true;
+    if (changes.added.has(first)) return true;
     for (let line = first + 1; line <= last; line++) {
-      if (added.has(line) || removed.has(line)) return true;
+      if (changes.added.has(line) || changes.removed.has(line)) return true;
     }
     return false;
   };
@@ -96,7 +97,7 @@ export async function analyzeSource(
   let changedExports: string[] | undefined;
   const targets = parsed.exportTargets;
   // A grammar needs parent text only to recover declarations missed by the result spans.
-  let originals = parents ?? [{ added, removed }];
+  let originals = parents ?? [edits];
   if (parents && !targets) {
     const declarations = new Set(parsed.declarations.map(({ from }) => lineNumber(starts, from)));
     const needsOwner = parsed.declarations.some(({ from, to }) => {
@@ -143,21 +144,26 @@ export async function analyzeSource(
     }
   }
 
+  const editedPrefixes = new Map<number, boolean>();
   for (const { name, kind, from, to, sharedPrefix } of parsed.declarations) {
     if (!added.size && !removed.size) break;
     const { startLine, endLine, text } = span(from, to);
     const first = sharedPrefix ? lineNumber(starts, sharedPrefix.from) : startLine;
     let edited = overlaps(startLine, endLine);
     if (!edited && sharedPrefix) {
-      const bindingLine = lineNumber(starts, sharedPrefix.to);
+      let prefixEdited = editedPrefixes.get(sharedPrefix.from);
+      if (prefixEdited === undefined) {
+        const bindingLine = lineNumber(starts, sharedPrefix.to);
+        const inline = !!content.slice(starts[bindingLine - 1], sharedPrefix.to).trim();
+        const changes = originals.length ? originals : [edits];
+        prefixEdited = changes.every(
+          (parent) =>
+            overlaps(first, bindingLine - 1, parent) || (inline && parent.added.has(bindingLine)),
+        );
+        editedPrefixes.set(sharedPrefix.from, prefixEdited);
+      }
       // A single deletion anchor can contain several unrelated statements.
-      const prefix = content.slice(sharedPrefix.from, sharedPrefix.to);
-      const prefixEdited =
-        overlaps(first, bindingLine - 1) ||
-        (added.has(bindingLine) &&
-          originals.every((parent) => parent.added.has(bindingLine)) &&
-          !!content.slice(starts[bindingLine - 1], sharedPrefix.to).trim());
-      edited = prefixEdited && !priorPrefixes.get(`${startLine}:${name}`)?.has(prefix);
+      edited = prefixEdited && !priorPrefixes.get(`${startLine}:${name}`)?.has(sharedPrefix.text);
     }
     if (!edited && !owners.get(first)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
@@ -236,7 +242,7 @@ async function compareOriginal(
       if (line !== undefined) {
         const key = `${line}:${name}`;
         const prefixes = priorPrefixes.get(key) ?? new Set<string>();
-        prefixes.add(original.slice(sharedPrefix.from, sharedPrefix.to));
+        prefixes.add(sharedPrefix.text);
         priorPrefixes.set(key, prefixes);
       }
     }

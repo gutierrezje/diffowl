@@ -69,10 +69,12 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
     if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) {
       const { flags, declarations } = node.declarationList;
       const kind = flags & ts.NodeFlags.Const ? "const" : flags & ts.NodeFlags.Let ? "let" : "var";
-      const sharedPrefix =
-        declarations.length > 1
-          ? { from: node.getStart(file), to: declarations[0]!.getStart(file) }
-          : undefined;
+      let sharedPrefix: Declaration["sharedPrefix"];
+      if (declarations.length > 1) {
+        const from = node.getStart(file);
+        const to = declarations[0]!.getStart(file);
+        sharedPrefix = { from, to, text: content.slice(from, to) };
+      }
       for (const declaration of declarations) {
         // A shared statement has no separate statement span for each declarator.
         const span = declarations.length === 1 ? node : declaration;

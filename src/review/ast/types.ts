@@ -5,7 +5,7 @@ export interface Declaration {
   from: number;
   to: number;
   /** Modifiers shared by declarations with separate excerpt spans. */
-  sharedPrefix?: { from: number; to: number };
+  sharedPrefix?: { from: number; to: number; text: string };
 }
 
 export interface ParsedSource {

@@ -279,25 +279,29 @@ describe("buildReviewContext", () => {
     },
   );
 
-  it("keeps a shared prefix inherited from one parent in an insertion-only hunk", async () => {
-    const root = await createGitRepository();
-    await writeFile(join(root, "api.ts"), "const value = 3,\n  untouched = 0;\n// merged\n");
-    const raw = [
-      "diff --cc api.ts",
-      "--- a/api.ts",
-      "+++ b/api.ts",
-      "@@@ -1,2 -1,1 +1,3 @@@",
-      " +const value = 3,",
-      "    untouched = 0;",
-      "++// merged",
-    ].join("\n");
-    const context = await buildReviewContextFromDiff(
-      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
-      config,
-      "shallow",
-    );
-    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["value"]);
-  });
+  it.each(["const value = 3,", "export\nconst value = 3,"])(
+    "keeps a shared prefix inherited from one parent in an insertion-only hunk (%s)",
+    async (statement) => {
+      const root = await createGitRepository();
+      await writeFile(join(root, "api.ts"), `${statement}\n  untouched = 0;\n// merged\n`);
+      const inherited = statement.split("\n").map((line) => " +" + line);
+      const raw = [
+        "diff --cc api.ts",
+        "--- a/api.ts",
+        "+++ b/api.ts",
+        `@@@ -1,${inherited.length + 1} -1,1 +1,${inherited.length + 2} @@@`,
+        ...inherited,
+        "    untouched = 0;",
+        "++// merged",
+      ].join("\n");
+      const context = await buildReviewContextFromDiff(
+        { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+        config,
+        "shallow",
+      );
+      expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["value"]);
+    },
+  );
 
   it("prioritizes only new re-exports when a merge rewrites both parents' lists", async () => {
     const root = await createGitRepository();
