@@ -1,4 +1,4 @@
-import { getCodexExecutable } from "./runtime.js";
+import { CODEX_REVIEW_CLOSE_TIMEOUT_MS, getCodexExecutable } from "./runtime.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import {
@@ -77,7 +77,7 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
         model: options.model,
         timeoutMs: reviewTimeoutMs,
         interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
-        closeTimeoutMs: options.closeTimeoutMs ?? 30_000,
+        closeTimeoutMs: options.closeTimeoutMs ?? CODEX_REVIEW_CLOSE_TIMEOUT_MS,
         includeIgnoredRepositoryPaths: options.includeIgnoredRepositoryPaths ?? false,
       };
       if (options.reasoningVariant !== undefined) {

@@ -1,5 +1,9 @@
 import { execa } from "execa";
 
+// Codex's cleanup watchdog can take 45s after stdin closes. Leave 2s for
+// each termination signal after the 46s clean-exit grace period.
+export const CODEX_REVIEW_CLOSE_TIMEOUT_MS = 50_000;
+
 type VersionCommand = (
   command: string,
   args: string[],

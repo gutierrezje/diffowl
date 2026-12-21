@@ -1800,6 +1800,49 @@ describe("diffowl CLI", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "reports a nonzero Codex shutdown and withholds readiness after a valid response",
+    async () => {
+      const repo = await createRepo("diffowl-cli-codex-shutdown-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+      await commitAll(repo, "base");
+      await stageCodeChange(repo);
+      await commitAll(repo, "change");
+      const target = ["--base", "HEAD^", "--format", "json"];
+      const review = await execa(
+        process.execPath,
+        [cliPath, "review", ...target, "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          reject: false,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_CLI_MODE: "fail-on-close",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      expect(review.exitCode).toBe(1);
+      const failure = CliErrorDocumentSchema.parse(JSON.parse(review.stderr));
+      expect(failure.execution?.terminal_outcome).toBe("failed");
+      expect(failure.error.message).toMatch(/did not close cleanly.*\d+\s*ms/);
+      expect(failure.error.message).toContain("code=7");
+      expect(failure.error.message).toContain("Retry the same review");
+
+      const proof = await execa(process.execPath, [cliPath, "readiness", ...target], {
+        cwd: repo,
+        reject: false,
+      });
+      expect(proof.exitCode).toBe(1);
+      expect(JSON.parse(proof.stdout)).toMatchObject({
+        reason: "review-failed",
+        coverage: { checkpoint_review_id: null },
+      });
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "explains a Codex usage limit failure in review output",
     async () => {
       const repo = await createRepo("diffowl-cli-codex-usage-limit-");

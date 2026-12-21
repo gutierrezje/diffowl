@@ -966,6 +966,15 @@ input.on("line", (line) => {
 });
 
 input.on("close", () => {
+  if (process.env.MOCK_CLI_MODE === "fail-on-close") {
+    process.stderr.write("private-fixture-stderr\n");
+    setImmediate(() => process.exit(7));
+    return;
+  }
+  if (process.env.MOCK_CLI_MODE === "hang-on-close") {
+    setInterval(() => {}, 1_000);
+    return;
+  }
   if (process.env.MOCK_CLI_MODE === "slow-shutdown") {
     setTimeout(() => process.exit(0), 2_000);
     return;

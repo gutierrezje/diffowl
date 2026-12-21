@@ -14,7 +14,8 @@ export function getReviewBackendFailureGuidance<Failure>(
   backend: ReviewBackend,
   error: Failure,
 ): string[] {
-  if (ReviewErrorKindSchema.safeParse(error).data?.kind === "input-too-large") {
+  const kind = ReviewErrorKindSchema.safeParse(error).data?.kind;
+  if (kind === "input-too-large") {
     return [
       "The changed diff is too large to review in one request, even after omitting supplemental context.",
       "Review a smaller change: split it into smaller commits or a narrower range. `--depth shallow` truncates the diff and does not establish readiness coverage.",
@@ -79,6 +80,11 @@ export function getReviewBackendFailureGuidance<Failure>(
     }
     return [
       "Cursor SDK review failed. Check `diffowl cursor status` and the error above, then retry.",
+    ];
+  }
+  if (kind === "teardown-failed") {
+    return [
+      "Retry the same review. DiffOwl did not record coverage because Codex failed to shut down cleanly.",
     ];
   }
   const errorKind = CodexErrorKindSchema.safeParse(error).data?.codexErrorInfo;

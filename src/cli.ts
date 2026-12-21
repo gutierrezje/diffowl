@@ -6,6 +6,7 @@ import ora from "ora";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
+import { CODEX_REVIEW_CLOSE_TIMEOUT_MS } from "./codex/runtime.js";
 import {
   authorFamily,
   canRouteReviewer,
@@ -448,6 +449,10 @@ program
           discardStdin: false,
         }).start();
     const cancelController = new AbortController();
+    // Keep the interrupt and repository checks outside the Codex shutdown budget.
+    const forceExitAfterMs =
+      REVIEW_INTERRUPT_FORCE_EXIT_MS +
+      (selection.backend === "codex" ? CODEX_REVIEW_CLOSE_TIMEOUT_MS : 0);
     let interruptExitCode: number | undefined;
     let interruptForceExit: ReturnType<typeof setTimeout> | undefined;
     let interruptMessage: string | undefined;
@@ -460,6 +465,7 @@ program
       interruptMessage = "Review cancelled by user (Ctrl+C).";
       interruptForceExit = handleReviewInterrupt({
         cancelController,
+        forceExitAfterMs,
         spinner,
         jsonMode,
         message: interruptMessage,
@@ -471,6 +477,7 @@ program
       interruptMessage = "Review cancelled by user (Ctrl+Z).";
       interruptForceExit = handleReviewInterrupt({
         cancelController,
+        forceExitAfterMs,
         spinner,
         jsonMode,
         message: interruptMessage,
@@ -2032,6 +2039,7 @@ function printReviewExecutionDetails(
 
 function handleReviewInterrupt(input: {
   cancelController: AbortController;
+  forceExitAfterMs: number;
   spinner: ReturnType<typeof ora> | null;
   jsonMode: boolean;
   message: string;
@@ -2044,7 +2052,7 @@ function handleReviewInterrupt(input: {
   if (!input.jsonMode) {
     console.log(chalk.yellow(`\n${input.message}`));
   }
-  return setTimeout(() => process.exit(input.forceExitCode), REVIEW_INTERRUPT_FORCE_EXIT_MS);
+  return setTimeout(() => process.exit(input.forceExitCode), input.forceExitAfterMs);
 }
 
 function appendReviewWarnings(message: string, warnings: readonly string[]): string {

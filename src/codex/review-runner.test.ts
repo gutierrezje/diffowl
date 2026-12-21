@@ -836,6 +836,67 @@ describe("executeCodexReview", () => {
     await expect(promise).rejects.toMatchObject({ kind: "teardown-failed" });
   });
 
+  it("rejects a valid review when the server exits nonzero and reports safe shutdown evidence", async () => {
+    const input = makeInput("output-schema");
+    const error = await executeCodexReview({
+      ...input,
+      env: { ...input.env, MOCK_CLI_MODE: "fail-on-close" },
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(CodexTeardownError);
+    expect(error).toMatchObject({
+      kind: "teardown-failed",
+      close: { kind: "eof", code: 7, signal: null },
+      message: expect.stringMatching(
+        /^Codex App Server did not close cleanly after \d+ ms \(kind=eof, code=7, signal=none\)\.$/,
+      ),
+    });
+    expect(String(error)).not.toContain("private-fixture-stderr");
+    expect(getCodexReviewFailureEvidence(error)).toMatchObject({
+      close: { kind: "eof", code: 7, signal: null },
+      validationAttempts: [{ outcome: "accepted" }],
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a valid review when shutdown requires SIGTERM",
+    async () => {
+      const input = makeInput("output-schema");
+      const error = await executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_CLI_MODE: "hang-on-close" },
+        closeTimeoutMs: 300,
+      }).catch((cause: unknown) => cause);
+
+      expect(error).toBeInstanceOf(CodexTeardownError);
+      expect(error).toMatchObject({
+        kind: "teardown-failed",
+        close: { kind: "sigterm", code: null, signal: "SIGTERM" },
+        message: expect.stringMatching(
+          /^Codex App Server did not close cleanly after \d+ ms \(kind=sigterm, code=none, signal=SIGTERM\)\.$/,
+        ),
+      });
+      if (error instanceof CodexTeardownError) expect(error.elapsedMs).toBeGreaterThanOrEqual(50);
+    },
+  );
+
+  it("preserves the turn failure when shutdown also fails", async () => {
+    const input = makeInput("turn-failed");
+    const error = await executeCodexReview({
+      ...input,
+      env: { ...input.env, MOCK_CLI_MODE: "fail-on-close" },
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toMatchObject({
+      kind: "turn-failed",
+      cause: { kind: "teardown-failed", close: { kind: "eof", code: 7, signal: null } },
+    });
+    expect(getCodexReviewFailureEvidence(error)).toMatchObject({
+      close: { kind: "eof", code: 7, signal: null },
+    });
+    expect(String(error)).not.toContain("private-fixture-stderr");
+  });
+
   it.skipIf(process.platform === "win32")(
     "preserves a rejected close as the primary cancellation failure",
     async () => {
@@ -860,6 +921,9 @@ describe("executeCodexReview", () => {
           kind: "teardown-failed",
           close: null,
           cause: { kind: "process" },
+          message: expect.stringMatching(
+            /^Codex App Server did not close cleanly after \d+ ms \(kind=unconfirmed, code=unknown, signal=unknown\)\.$/,
+          ),
         });
       } finally {
         const rawPid = await readFile(pidFile, "utf8").catch(() => undefined);

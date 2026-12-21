@@ -157,11 +157,20 @@ export { CodexReviewError, CodexTimeoutError, type CodexReviewErrorKind } from "
 
 export class CodexTeardownError extends CodexReviewError {
   readonly close: AppServerCloseResult | null;
+  readonly elapsedMs: number;
 
-  constructor(close: AppServerCloseResult | null) {
-    super("teardown-failed", "Codex App Server did not close cleanly.");
+  constructor(close: AppServerCloseResult | null, elapsedMs: number, processAlive = false) {
+    const kind = close?.kind ?? "unconfirmed";
+    const code = close === null ? "unknown" : (close.code ?? "none");
+    const signal = close === null ? "unknown" : (close.signal ?? "none");
+    const alive = processAlive ? ", process still alive" : "";
+    super(
+      "teardown-failed",
+      `Codex App Server did not close cleanly after ${Math.round(elapsedMs)} ms (kind=${kind}, code=${code}, signal=${signal}${alive}).`,
+    );
     this.name = "CodexTeardownError";
     this.close = close;
+    this.elapsedMs = elapsedMs;
   }
 }
 
@@ -722,31 +731,25 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     }
   }
 
+  const closeStarted = performance.now();
+  let closeError: unknown;
   try {
     events.push("sent:close");
-    close = await timed("close", () => peer.close());
+    close = await peer.close();
     events.push(`received:close:${close.kind}`);
-  } catch (closeError) {
-    const teardown = new CodexTeardownError(null);
-    attachErrorCause(teardown, { diagnostic: closeError });
-    if (failure === undefined && cancelled === undefined) failure = teardown;
-    else if (cancelled !== undefined && failure === undefined) {
-      attachErrorCause(closeError, { diagnostic: cancelled });
-      failure = teardown;
-    } else attachErrorCause(failure ?? cancelled, { diagnostic: teardown });
+  } catch (cause) {
+    closeError = cause;
   }
-  const closeFailure =
-    close === undefined
-      ? undefined
-      : invalidClose(close)
-        ? new CodexTeardownError(close)
-        : undefined;
-  if (closeFailure !== undefined) {
-    if (failure === undefined && cancelled === undefined) failure = closeFailure;
-    else if (cancelled !== undefined && failure === undefined) {
-      failure = closeFailure;
-      attachErrorCause(failure, { diagnostic: cancelled });
-    } else attachErrorCause(failure ?? cancelled, { diagnostic: closeFailure });
+  const closeElapsedMs = finiteMs(performance.now() - closeStarted);
+  timings.push({ phase: "close", ms: closeElapsedMs });
+  if (close === undefined || invalidClose(close)) {
+    const teardown = new CodexTeardownError(close ?? null, closeElapsedMs);
+    if (cancelled !== undefined)
+      attachErrorCause(closeError ?? teardown, { diagnostic: cancelled });
+    if (closeError !== undefined) attachErrorCause(teardown, { diagnostic: closeError });
+    // A failed shutdown overrides cancellation, but preserves an earlier review error.
+    if (failure !== undefined) attachErrorCause(failure, { diagnostic: teardown });
+    else failure = teardown;
   }
   if (repositoryBefore !== undefined) {
     try {
@@ -832,7 +835,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   if (cancelled !== undefined) {
     if (close === undefined || pid === undefined)
       throw new ReviewCancelledError("Review cancelled by user.");
-    if (isPidAlive(pid)) throw new CodexTeardownError(close);
+    if (isPidAlive(pid)) throw new CodexTeardownError(close, closeElapsedMs, true);
     const error = new CodexReviewCancelledError(
       cancelled.threadId,
       cancelled.turnId,
@@ -858,7 +861,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     throw error;
   }
   if (isPidAlive(pid)) {
-    const error = new CodexTeardownError(close);
+    const error = new CodexTeardownError(close, closeElapsedMs, true);
     attachFailure(error);
     throw error;
   }
