@@ -32,6 +32,8 @@ const FindingRowSchema = z.object({
   status: z.enum(["open", "regressed", "deferred", "fixed", "dismissed"]),
   severity: z.enum(["error", "warning", "info"]),
   observationId: z.number().int(),
+  reviewId: z.string(),
+  eventId: z.number().int().nullable(),
   headCommit: z.string().nullable(),
   targetKind: z.string(),
 });
@@ -58,9 +60,13 @@ export function readReadinessEvidence(db: SqliteDatabase) {
         };
       }),
     findings: db
-      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId,
-      o.head_commit AS headCommit, o.target_kind AS targetKind
+      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId, obs.review_id AS reviewId,
+      lifecycle.eventId, o.head_commit AS headCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
+      LEFT JOIN (
+        SELECT finding_id, MAX(id) AS eventId FROM finding_events
+        WHERE event_type <> 'observed' GROUP BY finding_id
+      ) lifecycle ON lifecycle.finding_id = f.id
       JOIN reviews r ON r.id = obs.review_id JOIN review_operations o ON o.id = r.operation_id
       ORDER BY obs.id DESC`)
       .all()

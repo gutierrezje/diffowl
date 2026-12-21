@@ -85,13 +85,13 @@ In those cases, use the `fnd_` ID printed beside the finding.
 
 ### States
 
-| State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness |
-| ----------- | --------------------------------------------- | --------------------------- | ---------------- |
-| `open`      | Reported and not yet handled                  | Yes                         | Yes              |
-| `regressed` | Marked fixed, then reported again             | Yes                         | Yes              |
-| `deferred`  | Postponed with a reason                       | No                          | Yes              |
-| `dismissed` | Rejected with a reason                        | No                          | No               |
-| `fixed`     | Fixed, with at least one verification command | No                          | No               |
+| State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness                                    |
+| ----------- | --------------------------------------------- | --------------------------- | --------------------------------------------------- |
+| `open`      | Reported and not yet handled                  | Yes                         | Yes, unless verified pre-existing for this snapshot |
+| `regressed` | Marked fixed, then reported again             | Yes                         | Yes                                                 |
+| `deferred`  | Postponed with a reason                       | No                          | Yes, unless verified pre-existing for this snapshot |
+| `dismissed` | Rejected with a reason                        | No                          | No                                                  |
+| `fixed`     | Fixed, with at least one verification command | No                          | No                                                  |
 
 When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the report. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
 
@@ -114,9 +114,53 @@ Check each one. If the change left the file wrong, fix it in the same branch.
 | `diffowl findings defer <id> --reason <text>`                     | `open`, `regressed` | `deferred`  |
 | `diffowl findings reopen <id> --reason <text>`                    | `fixed`, `deferred` | `open`      |
 
-A deferred finding blocks readiness until you reopen it and then fix or dismiss it.
+A deferred finding blocks readiness unless it has a matching pre-existing
+verification. To fix or dismiss it, reopen it first.
 
 `--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
+
+### Verify a pre-existing finding
+
+`diffowl findings verify-pre-existing <id> --base <ref> --evidence <path>` records
+an operator's attestation for an open or deferred actionable finding. Use the
+full finding ID. The checkout must be clean. The command accepts
+`--depth default|shallow`, `--actor user|agent`, and `--format json|text`.
+
+The operator reproduces the same failure on the merge base and `HEAD`, checks
+the expected result, and tracks the issue separately. DiffOwl reads the evidence
+file without running commands or fetching the issue. Store the file outside the
+checkout to keep it clean. For example, replace the IDs, URL, and observations
+in this attestation with actual values.
+
+```json
+{
+  "finding_id": "fnd_00000000-0000-0000-0000-000000000001",
+  "review_id": "rev_00000000-0000-0000-0000-000000000002",
+  "issue": "https://github.com/example/project/issues/123",
+  "verified_by": "Run the minimal reproduction in both checkouts",
+  "expected": "The operation succeeds",
+  "baseline": {
+    "commit": "1111111111111111111111111111111111111111",
+    "observed": "The operation fails with the same error"
+  },
+  "head": {
+    "commit": "2222222222222222222222222222222222222222",
+    "observed": "The operation fails with the same error"
+  }
+}
+```
+
+Use the full `merge_base_commit` and `head_commit` from readiness. Set `review_id`
+to the `review_id` in the matching `blocking_findings` entry. The observation
+shown by `findings show` can belong to another branch. All strings must be
+nonempty. The issue must be an absolute HTTP or HTTPS URL. The two observations
+must match and differ from the expected result.
+
+The record applies only to the resolved base, merge base, `HEAD`, review policy,
+and matching review observation and lifecycle state. A change to that scope
+requires fresh verification. The finding retains its status and history.
+After saving, DiffOwl checks that readiness still recognizes the same record.
+If the finding or checkout changed during verification, query readiness again.
 
 ## Readiness
 
@@ -132,7 +176,7 @@ Dirty files and unhandled actionable findings block readiness. A later review do
 
 If the branch's `.diffowl.yml` produces a different review policy than it did at the merge base (where the branch split from its base), an otherwise ready branch reports `policy-changed-on-branch` until a person runs `diffowl policy accept` in a terminal. The command shows what changed and asks for confirmation; it refuses when stdin or stdout is not a terminal. Any further policy edit needs a new acknowledgement. The readiness diagnostic prints the exact command, including `--base` and, when used, `--depth`.
 
-The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. Use `blocking_findings` for the IDs and statuses of this branch’s blockers, including deferred findings. Untracked blockers have no ID. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
+The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. Use `blocking_findings` for the IDs and statuses of this branch’s blockers, including deferred findings. Untracked blockers have no ID. The optional `pre_existing_findings` array lists verified findings and their evidence for this snapshot. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
 
 ## Project configuration
 
