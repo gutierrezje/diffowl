@@ -69,6 +69,10 @@ export async function prepareExploration(
       );
   }
   const shouldReviewFile = reviewFileFilter(review.config);
+  const eligible = (path: string) =>
+    isCodePath(path) &&
+    !/(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(path) &&
+    shouldReviewFile(path);
   let rounds = 0;
   return async (
     document: JsonValue,
@@ -100,31 +104,23 @@ export async function prepareExploration(
     let search = false;
     for (const request of requests) {
       onTelemetry?.({ type: "activity", activity: "tool" });
-      if (request.kind === "read") wanted.add(request.value);
-      else search = true;
+      if (request.kind === "search") search = true;
+      else if (eligible(request.value)) wanted.add(request.value);
     }
+    if (!search && !wanted.size) return results;
 
     // Reserve the first part of the byte budget for exact reads, including
     // paths that appear after the search window in Git's listing.
     const entries = new Map<string, string>();
     const candidates = new Map<string, string>();
     for await (const { mode, path, oid } of gitFileEntries(root, commit, { signal, env })) {
-      if (mode !== "100644" && mode !== "100755") continue;
-      if (
-        !isCodePath(path) ||
-        /(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(
-          path,
-        ) ||
-        !shouldReviewFile(path)
-      )
-        continue;
-      if (wanted.has(path)) entries.set(path, oid);
-      else if (search && candidates.size < MAX_SEARCH_FILES) candidates.set(path, oid);
-      if (
-        entries.size === wanted.size &&
-        (!search || candidates.size + entries.size >= MAX_SEARCH_FILES)
-      )
-        break;
+      const requested = wanted.delete(path);
+      if (mode === "100644" || mode === "100755") {
+        if (requested) entries.set(path, oid);
+        else if (search && candidates.size < MAX_SEARCH_FILES && eligible(path))
+          candidates.set(path, oid);
+      }
+      if (!wanted.size && (!search || candidates.size + entries.size >= MAX_SEARCH_FILES)) break;
     }
     for (const [path, oid] of candidates) {
       if (entries.size >= MAX_SEARCH_FILES) break;
