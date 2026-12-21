@@ -211,16 +211,22 @@ describe("buildReviewContext", () => {
   it("renders synthetic diff --combined sections", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
     tempDirs.push(root);
-    await writeFile(join(root, "example.ts"), 'export const value = "resolved";\n', "utf-8");
+    const reexport = 'export { price } from "./fees.js";';
+    await writeFile(
+      join(root, "example.ts"),
+      `export const value = "resolved";\n${reexport}\n`,
+      "utf-8",
+    );
     const raw = [
       "diff --combined example.ts",
       "index 1111111,2222222..3333333",
       "--- a/example.ts",
       "+++ b/example.ts",
-      "@@@ -1,1 -1,1 +1,1 @@@",
+      "@@@ -1,1 -1,1 +1,2 @@@",
       '- export const value = "main";',
       ' -export const value = "side";',
       '++export const value = "resolved";',
+      `++${reexport}`,
     ].join("\n");
 
     const context = await buildReviewContextFromDiff(
@@ -229,8 +235,8 @@ describe("buildReviewContext", () => {
         target: { kind: "commit", ref: "HEAD" },
         diff: {
           raw,
-          summary: "~ example.ts (+1/-2)",
-          files: [{ path: "example.ts", status: "modified", additions: 1, deletions: 2 }],
+          summary: "~ example.ts (+2/-2)",
+          files: [{ path: "example.ts", status: "modified", additions: 2, deletions: 2 }],
         },
       },
       config,
@@ -238,7 +244,8 @@ describe("buildReviewContext", () => {
     );
     const rendered = renderReviewContext(context);
 
-    expect(context.changedFiles[0]!.changedLines).toEqual([1]);
+    expect(context.changedFiles[0]!.changedLines).toEqual([1, 2]);
+    expect(context.changedFiles[0]!.changedExports).toContain("price");
     expect(rendered).toContain("diff --combined example.ts");
     expect(rendered).toContain('++export const value = "resolved";');
   });

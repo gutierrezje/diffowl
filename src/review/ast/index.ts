@@ -178,7 +178,9 @@ async function compareOriginal(
       surviving.set(before.length, anchor);
     }
   }
-  if (!deletedBytes && removed.size) return;
+  // Combined hunks supply deletion positions only. Added exports are still
+  // comparable against the surviving lines even when no removed text is known.
+  if (!deletedBytes && !added.size) return;
   const original = before.join("\n");
   if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return "too-large" as const;
   const parsed = await parse(original).catch(() => undefined);
