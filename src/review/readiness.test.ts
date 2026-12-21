@@ -397,10 +397,13 @@ describe("review readiness", () => {
           return read(dir, scope);
         });
       try {
-        expect(await getReadiness(options)).toMatchObject({
+        const invalid = await getReadiness(options);
+        expect(invalid).toMatchObject({
           reason: "operational-error",
           diagnostic: expect.stringContaining("Review state changed"),
+          blocking_findings: [],
         });
+        expect(invalid.pre_existing_findings).toBeUndefined();
       } finally {
         intercept.mockRestore();
       }

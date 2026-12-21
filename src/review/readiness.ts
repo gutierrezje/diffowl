@@ -177,6 +177,9 @@ async function inspectReadiness(options: ReadinessOptions) {
         }),
       };
     }
+    // Publish finding details only after the database and receipt reads agree.
+    const blocking: ReadinessResult["blocking_findings"] = [];
+    const verifiedFindings: PreExistingFinding[] = [];
     const evidence = await readStateSnapshot(
       stateDir,
       readReadinessEvidence,
@@ -210,12 +213,11 @@ async function inspectReadiness(options: ReadinessOptions) {
             candidates.set(finding.id, scope);
             const verified = await readPreExistingFinding(stateDir, scope);
             if (verified) {
-              (result.pre_existing_findings ??= []).push(verified);
+              verifiedFindings.push(verified);
               continue;
             }
           }
-          result.blockers[finding.status]++;
-          result.blocking_findings.push({
+          blocking.push({
             id: finding.id,
             status: finding.status,
             review_id: finding.reviewId,
@@ -223,6 +225,9 @@ async function inspectReadiness(options: ReadinessOptions) {
         }
       },
     );
+    result.blocking_findings = blocking;
+    for (const finding of blocking) result.blockers[finding.status]++;
+    if (verifiedFindings.length > 0) result.pre_existing_findings = verifiedFindings;
     const reviews = evidence?.reviews ?? [];
     const merges = await classifyMerges(options.projectRoot, ancestry, parents, base);
     const forwardBases =
