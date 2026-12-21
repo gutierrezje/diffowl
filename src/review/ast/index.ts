@@ -148,7 +148,11 @@ export async function analyzeSource(
         overlaps(first, bindingLine - 1) ||
         (added.has(bindingLine) &&
           !!prefix.trim() &&
-          !removed.get(bindingLine)?.[0]?.startsWith(prefix));
+          !originals.some(
+            (parent) =>
+              !parent.added.has(bindingLine) ||
+              parent.removed.get(bindingLine)?.[0]?.startsWith(prefix),
+          ));
     }
     if (!edited && !owners.get(first)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {

@@ -250,6 +250,28 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain('++export const value = "resolved";');
   });
 
+  it("keeps untouched sibling bindings out of combined initializer edits", async () => {
+    const root = await createGitRepository();
+    await writeFile(join(root, "api.ts"), "export const value = 3,\n  untouched = 0;\n");
+    const raw = [
+      "diff --cc api.ts",
+      "index 5eb16d5,ae139e9..a75ee88",
+      "--- a/api.ts",
+      "+++ b/api.ts",
+      "@@@ -1,2 -1,2 +1,2 @@@",
+      "- export const value = 1,",
+      " -export const value = 2,",
+      "++export const value = 3,",
+      "    untouched = 0;",
+    ].join("\n");
+    const context = await buildReviewContextFromDiff(
+      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+      config,
+      "shallow",
+    );
+    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["value"]);
+  });
+
   it("prioritizes only new re-exports when a merge rewrites both parents' lists", async () => {
     const root = await createGitRepository();
     const git = (...args: string[]) => execa("git", args, { cwd: root });
