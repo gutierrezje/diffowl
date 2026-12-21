@@ -2,7 +2,7 @@ import { execa } from "execa";
 import { z } from "zod";
 import { MAX_CONTEXT_FILE_BYTES, reviewFileFilter } from "../review/context.js";
 import { isCodePath } from "../review/ast/index.js";
-import { gitFileEntries, readGitEntries, readGitModules } from "../review/context-source.js";
+import { gitFileEntries, indexDigest, readGitModules } from "../review/context-source.js";
 import {
   type ClosedReview,
   type JsonValue,
@@ -48,7 +48,7 @@ You have up to ${MAX_ROUNDS} batches. When ready, submit your full review with r
 
 // Only Git supplies object IDs. Model text is never a Git argument or a filesystem path.
 export async function prepareExploration(
-  { review, snapshot }: ReviewExecutorOptions,
+  { review, snapshot, onTelemetry }: ReviewExecutorOptions,
   signal: AbortSignal,
 ) {
   if (!snapshot || snapshot.source.kind === "worktree")
@@ -58,33 +58,17 @@ export async function prepareExploration(
   if (staged !== (review.target.kind === "staged"))
     throw new Error("Antigravity snapshot does not match the review target.");
   await checkLocalGit(root, signal);
-  const listing = await readGitEntries(root, staged ? null : source.sha, {
-    signal,
-    env: LOCAL_GIT,
-  });
+  const commit = staged ? null : source.sha;
+  const env = staged ? { ...LOCAL_GIT, GIT_INDEX_FILE: source.indexFile } : LOCAL_GIT;
   if (staged) {
     if (!source.indexFile) throw new Error("Antigravity requires a pinned Git index.");
-    const pinned = await readGitEntries(root, null, {
-      signal,
-      env: { ...LOCAL_GIT, GIT_INDEX_FILE: source.indexFile },
-    });
-    if (listing !== pinned)
+    const pinned = await indexDigest(root, { signal, env });
+    if (pinned !== (await indexDigest(root, { signal, env: LOCAL_GIT })))
       throw new Error(
         "The Git index changed while preparing the Antigravity review. Retry the review.",
       );
   }
-  const files = new Map<string, string>();
   const shouldReviewFile = reviewFileFilter(review.config);
-  for (const { mode, path, oid } of gitFileEntries(listing)) {
-    if (mode !== "100644" && mode !== "100755") continue;
-    if (
-      !isCodePath(path) ||
-      /(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(path)
-    )
-      continue;
-    if (shouldReviewFile(path)) files.set(path, oid);
-  }
-
   let rounds = 0;
   return async (
     document: JsonValue,
@@ -111,27 +95,47 @@ export async function prepareExploration(
 
   async function lookup(requests: z.output<typeof Requests>) {
     const results = requests.map((request) => ({ request, matches: new Array<string>() }));
-    const entries = new Map<string, string>();
-    for (const { kind, value } of requests) {
-      const oid = files.get(value);
-      if (kind === "read" && oid) entries.set(value, oid);
+    onTelemetry?.({ type: "phase", phase: "tool-activity" });
+    const wanted = new Set<string>();
+    let search = false;
+    for (const request of requests) {
+      onTelemetry?.({ type: "activity", activity: "tool" });
+      if (request.kind === "read") wanted.add(request.value);
+      else search = true;
     }
-    if (requests.some(({ kind }) => kind === "search")) {
-      // Exact reads get the first part of the budget, even on large projects.
-      for (const [path, oid] of files) {
-        if (entries.size >= MAX_SEARCH_FILES) break;
-        entries.set(path, oid);
-      }
+
+    // Reserve the first part of the byte budget for exact reads, including
+    // paths that appear after the search window in Git's listing.
+    const entries = new Map<string, string>();
+    const candidates = new Map<string, string>();
+    for await (const { mode, path, oid } of gitFileEntries(root, commit, { signal, env })) {
+      if (mode !== "100644" && mode !== "100755") continue;
+      if (
+        !isCodePath(path) ||
+        /(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(
+          path,
+        ) ||
+        !shouldReviewFile(path)
+      )
+        continue;
+      if (wanted.has(path)) entries.set(path, oid);
+      else if (search && candidates.size < MAX_SEARCH_FILES) candidates.set(path, oid);
+      if (
+        entries.size === wanted.size &&
+        (!search || candidates.size + entries.size >= MAX_SEARCH_FILES)
+      )
+        break;
+    }
+    for (const [path, oid] of candidates) {
+      if (entries.size >= MAX_SEARCH_FILES) break;
+      entries.set(path, oid);
     }
     const selected = await limitBlobs(root, entries, signal);
-    for await (const file of readGitModules(
-      root,
-      selected,
-      MAX_CONTEXT_FILE_BYTES,
-      signal,
-      LOCAL_GIT,
-    )) {
-      if (file.status !== "loaded" || file.content.includes("\0")) continue;
+    for await (const file of readGitModules(root, selected, MAX_CONTEXT_FILE_BYTES, signal, {
+      env: LOCAL_GIT,
+      textOnly: true,
+    })) {
+      if (file.status !== "loaded") continue;
       const lines = file.content.split(/\r?\n/);
       for (const { request, matches } of results) {
         if (request.kind === "read") {

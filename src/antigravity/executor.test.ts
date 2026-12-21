@@ -126,6 +126,10 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await put("secrets.ts", forbidden);
     await put("oversized.ts", forbidden.padEnd(600_000, "x"));
     await put("binary.ts", forbidden + "\0");
+    await writeFile(
+      join(directory, "invalid.ts"),
+      Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
+    );
     await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
     await git("add", ".");
     await git(

@@ -262,6 +262,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
       signal.throwIfAborted();
       input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt });
       const terminal = await runAttempt(options, model, user, cwd, env, signal, input);
+      input.onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
       await checkWorkspace(cwd, instructions);
       const document = terminal.structured_output ?? null;
       const closed = explore
@@ -273,7 +274,6 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
         continue;
       }
       const decision = decideReviewAttempt({ closed, attempt, mode: "native-json" });
-      input.onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
       input.onTelemetry?.({
         type: "validation",
         outcome:

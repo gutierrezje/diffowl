@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -133,7 +134,7 @@ export function createGitContextSource(
         return readGitModules(root, entries, maxBytes, signal);
       },
       async listModules(signal) {
-        return parseModuleList(await readGitEntries(root, null, { signal, env }), signal);
+        return parseModuleList(gitFileEntries(root, null, { signal, env }));
       },
     };
   }
@@ -147,7 +148,7 @@ export function createGitContextSource(
       return readGitModules(root, entries, maxBytes, signal);
     },
     async listModules(signal) {
-      return parseModuleList(await readGitEntries(root, target.sha, { signal }), signal);
+      return parseModuleList(gitFileEntries(root, target.sha, { signal }));
     },
   };
 }
@@ -239,36 +240,73 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
   return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
 }
 
+type GitReadOptions = { signal?: AbortSignal | undefined; env?: NodeJS.ProcessEnv };
+
+function openGitReader(root: string, args: string[], options: GitReadOptions, input?: string) {
+  const subprocess = execa("git", args, {
+    ...gitListOptions(root, options.signal),
+    ...(options.env && { env: options.env }),
+    ...(input && { input }),
+    buffer: false,
+  });
+  // A bounded search can stop consuming output before Git finishes writing it.
+  void subprocess.catch(() => {});
+  const stdout = subprocess.stdout;
+  if (!stdout) throw new Error("Git object reader did not expose stdout.");
+  return {
+    reader: new GitBatchReader(stdout),
+    subprocess,
+    async close() {
+      stdout.destroy();
+      if (subprocess.exitCode === null && subprocess.signalCode === null) subprocess.kill();
+      await subprocess.catch(() => undefined);
+    },
+  };
+}
+
+async function* gitRecords(root: string, commit: string | null, options: GitReadOptions) {
+  const args =
+    commit === null
+      ? ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"]
+      : ["ls-tree", "-r", "-z", "--full-tree", commit, "--"];
+  const git = openGitReader(root, args, options);
+  try {
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const record = await git.reader.readUntil(0);
+      if (record === undefined) break;
+      yield record;
+    }
+    await git.subprocess;
+  } finally {
+    await git.close();
+  }
+}
+
+export async function indexDigest(root: string, options: GitReadOptions) {
+  const hash = createHash("sha256");
+  for await (const record of gitRecords(root, null, options)) hash.update(record).update("\0");
+  return hash.digest("hex");
+}
+
 /** NUL-delimited ls-tree or stage-zero ls-files entries. Ignore unmerged index stages. */
-export function* gitFileEntries(listing: string) {
-  for (const entry of listing.split("\0")) {
+export async function* gitFileEntries(
+  root: string,
+  commit: string | null,
+  options: GitReadOptions,
+) {
+  for await (const record of gitRecords(root, commit, options)) {
+    if (!isUtf8(record)) continue;
     const match = /^(\d{6}) (?:(?:blob|commit) )?([0-9a-f]{40}|[0-9a-f]{64})(?: 0)?\t(.+)$/s.exec(
-      entry,
+      record.toString("utf8"),
     );
     if (match) yield { mode: match[1]!, oid: match[2]!, path: match[3]! };
   }
 }
 
-export async function readGitEntries(
-  root: string,
-  commit: string | null,
-  options: { signal?: AbortSignal | undefined; env?: NodeJS.ProcessEnv } = {},
-) {
-  const args =
-    commit === null
-      ? ["--no-literal-pathspecs", "ls-files", "-s", "-z", "--cached", "--full-name", "--", ":/"]
-      : ["ls-tree", "-r", "-z", "--full-tree", commit, "--"];
-  const { stdout } = await execa("git", args, {
-    ...gitListOptions(root, options.signal),
-    ...(options.env && { env: options.env }),
-  });
-  return stdout;
-}
-
-function parseModuleList(listing: string, signal?: AbortSignal) {
+async function parseModuleList(listing: ReturnType<typeof gitFileEntries>) {
   const modules = new Map<string, string>();
-  for (const entry of gitFileEntries(listing)) {
-    signal?.throwIfAborted();
+  for await (const entry of listing) {
     const path = toPosixGitPath(entry.path);
     if (entry.mode !== "160000" && isTsModulePath(path)) modules.set(path, entry.oid);
   }
@@ -280,28 +318,22 @@ export async function* readGitModules(
   entries: ReadonlyMap<string, string>,
   maxBytes: number,
   signal: AbortSignal,
-  env?: NodeJS.ProcessEnv,
+  options: { env?: NodeJS.ProcessEnv; textOnly?: boolean } = {},
 ): AsyncIterable<ContextSourceModuleRead> {
   if (entries.size === 0) return;
   signal.throwIfAborted();
 
-  const subprocess = execa("git", ["cat-file", "--batch"], {
-    cwd: root,
-    ...(env && { env }),
-    buffer: false,
-    stripFinalNewline: false,
-    cancelSignal: signal,
-    input: [...entries.values()].map((oid) => `${oid}\n`).join(""),
-  });
-  void subprocess.catch(() => {});
-  const stdout = subprocess.stdout;
-  if (!stdout) throw new Error("Git bulk object reader did not expose stdout.");
-  const reader = new GitBatchReader(stdout);
-
+  const git = openGitReader(
+    root,
+    ["cat-file", "--batch"],
+    { signal, ...options },
+    [...entries.values()].join("\n") + "\n",
+  );
+  const reader = git.reader;
   try {
     for (const [path] of entries) {
       signal.throwIfAborted();
-      const header = await reader.readLine();
+      const header = (await reader.readUntil(10))?.toString("utf8");
       if (header === undefined) throw new Error("Git bulk object reader ended unexpectedly.");
       const fields = header.split(" ");
       const expectedOid = entries.get(path);
@@ -335,13 +367,15 @@ export async function* readGitModules(
       const content = await reader.readBytes(size);
       if ((await reader.readBytes(1))[0] !== 10)
         throw new Error("Git bulk object reader missing blob delimiter.");
+      if (options.textOnly && (!isUtf8(content) || content.includes(0))) {
+        yield { path, status: "skipped", reason: "Not UTF-8 source text" };
+        continue;
+      }
       yield { path, status: "loaded", content: content.toString("utf8") };
     }
-    await subprocess;
+    await git.subprocess;
   } finally {
-    stdout.destroy();
-    if (subprocess.exitCode === null && subprocess.signalCode === null) subprocess.kill();
-    await subprocess.catch(() => undefined);
+    await git.close();
   }
 }
 
@@ -353,15 +387,21 @@ class GitBatchReader {
     this.iterator = stream[Symbol.asyncIterator]();
   }
 
-  async readLine(): Promise<string | undefined> {
+  async readUntil(delimiter: number): Promise<Buffer | undefined> {
     while (true) {
-      const end = this.buffered.indexOf(10);
+      const end = this.buffered.indexOf(delimiter);
+      // Bound even a single path in a tree that cannot be checked out.
+      if ((end < 0 ? this.buffered.length : end) > 64 * 1024)
+        throw new Error("Git record exceeds 64 KiB.");
       if (end !== -1) {
-        const line = this.buffered.subarray(0, end).toString("utf8");
+        const line = this.buffered.subarray(0, end);
         this.buffered = this.buffered.subarray(end + 1);
         return line;
       }
-      if (!(await this.fill())) return undefined;
+      if (!(await this.fill())) {
+        if (this.buffered.length) throw new Error("Git output ended mid-record.");
+        return undefined;
+      }
     }
   }
 
