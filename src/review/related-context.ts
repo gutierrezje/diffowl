@@ -161,16 +161,13 @@ function findMatches(path: string, content: string, scope: Directory) {
   for (const [index, line] of content.split(/\r?\n/).entries()) {
     let hit = false;
     for (const [token, double, single, backtick, angle] of line.matchAll(PATH_TOKENS)) {
-      const pathToken = double ?? single ?? backtick ?? angle ?? token;
-      let target = pathToken;
-      if (bazel && pathToken.includes(":")) {
-        const colon = pathToken.indexOf(":");
-        const pkg = pathToken.slice(0, colon);
-        // A qualified Bazel label names a package, so a basename alone is ambiguous.
-        if (pkg && !pkg.startsWith("//")) continue;
-        target = pathToken.slice(colon + 1);
-        const dir = pkg ? pkg.slice(2) : posix.dirname(path);
-        if (!scope.buildPaths.has(posix.join(dir, target))) continue;
+      let target = double ?? single ?? backtick ?? angle ?? token;
+      if (bazel) {
+        const label = double ?? single;
+        if (!label) continue;
+        const input = bazelInputPath(path, label);
+        if (!input || !scope.buildPaths.has(input)) continue;
+        target = input;
       }
       const base = target.slice(Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\")) + 1);
       if (filenames.has(base)) {
@@ -193,4 +190,15 @@ function findMatches(path: string, content: string, scope: Directory) {
     if (hit) anchors.push(index + 1);
   }
   return { names, terms, anchors };
+}
+
+function bazelInputPath(path: string, label: string) {
+  // //lib/widget is shorthand for //lib/widget:widget. A named repository is external.
+  const qualified = /^@{0,2}\/\/([^:]*)(?::(.+))?$/.exec(label);
+  if (qualified) {
+    const [, pkg = "", target] = qualified;
+    return posix.join(pkg, target ?? posix.basename(pkg));
+  }
+  if (label.startsWith("@") || label.startsWith("/")) return;
+  return posix.join(posix.dirname(path), label.replace(/^:/, ""));
 }

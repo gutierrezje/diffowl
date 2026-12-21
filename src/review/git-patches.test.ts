@@ -63,6 +63,31 @@ describe("Git patches in the default review context", () => {
     expect(context.relatedFiles.map((file) => file.path)).toEqual(["BUILD"]);
   });
 
+  it("resolves shorthand and explicit main-repository Bazel labels within their packages", async () => {
+    const { root, git, put } = await createRepository();
+    await put(
+      "BUILD",
+      'cc_library(srcs = ["@//lib:price.cc", "@@//lib:rules.cc"], deps = ["//src/widget"])\n',
+    );
+    await put(
+      "BUILD.bazel",
+      'cc_library(srcs = ["price.cc", "other/rules.cc"], deps = ["//vendor/widget", "@other//src/widget"])\n',
+    );
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    for (const source of ["lib/price.cc", "lib/rules.cc", "src/widget/widget.cc"]) {
+      await put(source, "int version = 1;\n");
+    }
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+      ["BUILD", "Mentions price.cc, rules.cc, widget"],
+    ]);
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {
