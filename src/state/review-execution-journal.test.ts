@@ -399,6 +399,44 @@ describe("review execution journal", () => {
     }
   });
 
+  it("shows completion during cleanup and recovers the original failure with a version 1 reader", async () => {
+    const dir = await createTempDir();
+    const operation = capturedOperation("op_shutting_down");
+    const journal = await startReviewExecutionJournal(dir, {
+      operation,
+      assignment: assignment(),
+      telemetry: createReviewExecutionTelemetry(),
+    });
+    const state = await openStateDatabase(dir);
+    try {
+      journal.record({ type: "phase", phase: "provider-work", attempt: 1 });
+      journal.record({ type: "cleanup", afterFailure: true });
+      const [running] = listReviewExecutionsByOperationId(state.db, operation.id);
+      expect(running?.telemetry?.activePhase).toBe("completion");
+      expect(journal.snapshot().activePhase).toBe("completion");
+      const row = state.db
+        .prepare(
+          "SELECT json_extract(telemetry_json, '$.activePhase') AS recovery, json_type(telemetry_json, '$.pendingFailurePhase') AS extra FROM review_executions WHERE id = ?",
+        )
+        .get(journal.executionId);
+      expect(row).toMatchObject({ recovery: "provider-work", extra: null });
+    } finally {
+      journal.close();
+      closeStateDatabase(state);
+    }
+    await withFindingDatabase(dir, () => undefined);
+    const reopened = await openStateDatabase(dir);
+    try {
+      const [recovered] = listReviewExecutionsByOperationId(reopened.db, operation.id);
+      expect(recovered?.telemetry?.terminal).toMatchObject({
+        outcome: "interrupted",
+        phase: "provider-work",
+      });
+    } finally {
+      closeStateDatabase(reopened);
+    }
+  });
+
   it("reconciles a dead process's running execution as interrupted on the next write open", async () => {
     const dir = await createTempDir();
     const operation = capturedOperation("op_stale");

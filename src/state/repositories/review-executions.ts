@@ -184,7 +184,7 @@ export function updateReviewExecutionTelemetry(
       SET updated_at = ?, telemetry_json = ?
       WHERE id = ?
     `)
-    .run(telemetry.updatedAt, JSON.stringify(telemetry), executionId);
+    .run(telemetry.updatedAt, serializeTelemetry(telemetry), executionId);
   if (result.changes !== 1) {
     throw new StateDatabaseError(`Review execution ${executionId} was not found.`);
   }
@@ -222,7 +222,7 @@ export function finalizeReviewExecution(
       provenance.sessionId,
       provenance.terminalOutcome,
       terminalTelemetry.updatedAt,
-      JSON.stringify(terminalTelemetry),
+      serializeTelemetry(terminalTelemetry),
       executionId,
     );
   if (result.changes !== 1) {
@@ -481,10 +481,27 @@ function mapReviewExecutionRow(
   };
 }
 
+// Strict v1 readers recover the failure from activePhase and reject extra keys.
+// The last transition already records the phase currently being timed.
+function serializeTelemetry(telemetry: ReviewExecutionTelemetry): string {
+  const { pendingFailurePhase, ...row } = telemetry;
+  if (pendingFailurePhase !== undefined) row.activePhase = pendingFailurePhase;
+  return JSON.stringify(row);
+}
+
 function parseTelemetry(raw: string | null, executionId: string): ReviewExecutionTelemetry | null {
   if (raw === null) return null;
   try {
-    return ReviewExecutionTelemetrySchema.parse(JSON.parse(raw));
+    const telemetry = ReviewExecutionTelemetrySchema.parse(JSON.parse(raw));
+    if (
+      telemetry.terminal === null &&
+      telemetry.transitions.at(-1)?.phase === "completion" &&
+      telemetry.activePhase !== "completion"
+    ) {
+      telemetry.pendingFailurePhase = telemetry.activePhase;
+      telemetry.activePhase = "completion";
+    }
+    return telemetry;
   } catch {
     throw new StateDatabaseError(
       `Review execution ${executionId} contains invalid telemetry JSON.`,
@@ -536,7 +553,7 @@ function insertReviewExecutionRow(db: SqliteDatabase, record: ReviewExecutionRec
     updatedAt: record.updatedAt,
     ownerProcessId: record.ownerProcessId,
     ownerLeaseJson: record.ownerLease === null ? null : JSON.stringify(record.ownerLease),
-    telemetryJson: record.telemetry === null ? null : JSON.stringify(record.telemetry),
+    telemetryJson: record.telemetry === null ? null : serializeTelemetry(record.telemetry),
   });
 }
 
