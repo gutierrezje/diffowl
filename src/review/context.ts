@@ -15,7 +15,7 @@ import {
   type DiffPatch,
   type DiffResult,
 } from "../git/diff.js";
-import { analyzeSource } from "./ast/index.js";
+import { analyzeSource, type ParentEdits } from "./ast/index.js";
 import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
 import {
   createFilesystemContextSource,
@@ -292,7 +292,13 @@ async function buildChangedFileContext(
   }
 
   const anchors = lines?.anchors ?? [];
-  const analysis = await analyzeSource(file.path, loaded.content, changedLines, lines?.removed);
+  const analysis = await analyzeSource(
+    file.path,
+    loaded.content,
+    changedLines,
+    lines?.removed,
+    lines?.parents,
+  );
   const content = changedFileContent(
     file,
     loaded.content,
@@ -438,6 +444,7 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
 interface ChangedLines {
   added: number[];
   removed: Map<number, string[]>;
+  parents?: ParentEdits[];
   edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
@@ -473,6 +480,14 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
       if (combinedHunk) {
         newLine = Number(combinedHunk[2]) + (combinedHunk[3] === "0" ? 1 : 0);
         combinedParentCount = combinedHunk[1]!.length - 1;
+        // Keep anchors on octopus merges without parsing an unbounded number of parents.
+        lines.parents ??=
+          combinedParentCount === 2
+            ? Array.from({ length: 2 }, () => ({
+                added: new Set<number>(),
+                removed: new Map<number, string[]>(),
+              }))
+            : [];
         continue;
       }
       if (newLine === undefined) continue;
@@ -487,11 +502,15 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
         const text = line.slice(width);
         lines.edits.push(text);
         if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
-        if (!prefix.includes("+")) {
-          const removed = lines.removed.get(newLine) ?? [];
-          // A combined diff has no single pre-image to reconstruct.
-          if (!combinedParentCount) removed.push(text);
-          lines.removed.set(newLine, removed);
+        if (combinedParentCount) {
+          // A minus row belongs only to the parents marked with a minus.
+          for (const [index, parent] of (lines.parents ?? []).entries()) {
+            if (prefix[index] === "+") parent.added.add(newLine);
+            if (prefix[index] === "-") addRemoval(parent.removed, newLine, text);
+          }
+          if (prefix.includes("-")) lines.removed.set(newLine, []);
+        } else if (prefix === "-") {
+          addRemoval(lines.removed, newLine, text);
         }
       }
       if (prefix.includes("+") || !prefix.includes("-")) newLine++;
@@ -499,6 +518,12 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
     changed.set(patch.file.path, lines);
   }
   return changed;
+}
+
+function addRemoval(removed: Map<number, string[]>, anchor: number, text: string) {
+  const deleted = removed.get(anchor) ?? [];
+  deleted.push(text);
+  removed.set(anchor, deleted);
 }
 
 function addUniqueDiagnostics(target: string[], diagnostics: string[]): void {

@@ -80,6 +80,30 @@ it("accounts for original source beyond the size bound", async () => {
   expect(analysis.degradations).toEqual([{ code: "changed-file-truncated", count: 1 }]);
 });
 
+it("keeps coverage when an edited Python declaration already accounts for both parents' deletions", async () => {
+  const grammar = grammars.get("python")!;
+  const loader = vi
+    .spyOn(grammar, "load")
+    .mockResolvedValueOnce(await grammar.load())
+    .mockRejectedValue(new Error("no original to parse"));
+  try {
+    const analysis = await analyzeSource(
+      "api.py",
+      "def before(): pass\n\ndef calculate():\n    return 2\n\ndef after(): pass\n",
+      [4],
+      new Map([[4, []]]),
+      [0, 1].map((value) => ({
+        added: new Set([4]),
+        removed: new Map([[4, [`    return ${value}`]]]),
+      })),
+    );
+    expect(analysis.astSymbols.map((symbol) => symbol.name)).toEqual(["calculate"]);
+    expect(analysis.degradations).toEqual([]);
+  } finally {
+    loader.mockRestore();
+  }
+});
+
 it("reports a failed original parse while keeping the current outline", async () => {
   const grammar = grammars.get("python")!;
   const loader = vi

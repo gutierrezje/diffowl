@@ -250,22 +250,65 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain('++export const value = "resolved";');
   });
 
+  it("prioritizes only new re-exports when a merge rewrites both parents' lists", async () => {
+    const root = await createGitRepository();
+    const git = (...args: string[]) => execa("git", args, { cwd: root });
+    const writeExports = (names: string) =>
+      writeFile(
+        join(root, "api.ts"),
+        `export { alpha, beta, delta, epsilon, ${names} } from "./lib";\n`,
+      );
+    await writeExports("base");
+    await writeFile(
+      join(root, "early.ts"),
+      'import { alpha, beta, delta, epsilon } from "./api.js";\n',
+    );
+    for (let i = 0; i < 8; i++) {
+      await writeFile(join(root, `barrel${i}.ts`), 'export * from "./api.js";\n');
+    }
+    await writeFile(
+      join(root, "z-caller.ts"),
+      'import { price } from "./api.js";\ncharge(price);\n',
+    );
+    await commitAll(root, "base");
+    const { stdout: baseBranch } = await git("branch", "--show-current");
+    await git("switch", "-c", "side");
+    await writeExports("side");
+    await commitAll(root, "side");
+    await git("switch", baseBranch);
+    await writeExports("main");
+    await commitAll(root, "main");
+    await expect(git("merge", "side")).rejects.toThrow();
+    await writeExports("main, side, price");
+    await commitAll(root, "resolve");
+
+    const { stdout: raw } = await git("show", "--format=", "--cc", "--no-ext-diff", "HEAD");
+    expect(raw).toContain("diff --cc api.ts");
+    const context = await buildReviewContextFromDiff(
+      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+      config,
+    );
+    expect(context.changedFiles[0]?.changedExports).toEqual(["price"]);
+    expect(renderReviewContext(context)).toContain("charge(price);");
+  });
+
   it("anchors deletion-only combined hunks to the enclosing declaration", async () => {
     const root = await createGitRepository();
     const git = (...args: string[]) => execa("git", args, { cwd: root });
     const path = join(root, "guard.py");
-    const source = "def calculate(value):\n    audit(value)\n    return value\n";
+    const source =
+      "def calculate(value):\n    audit(value)\n    return value\n\ndef finish(value):\n    save(value)\n\n    # record completion\n    audit(value)\n";
     await writeFile(path, source);
     await commitAll(root, "base");
     const { stdout: baseBranch } = await git("branch", "--show-current");
     await git("switch", "-c", "side");
-    await writeFile(path, source.replace("audit(value)", "verify_side(value)"));
+    await writeFile(path, source.replaceAll("audit(value)", "verify_side(value)"));
     await commitAll(root, "side");
     await git("switch", baseBranch);
-    await writeFile(path, source.replace("audit(value)", "verify_main(value)"));
+    await writeFile(path, source.replaceAll("audit(value)", "verify_main(value)"));
     await commitAll(root, "main");
     await expect(git("merge", "side")).rejects.toThrow();
-    await writeFile(path, source.replace("    audit(value)\n", ""));
+    await writeFile(path, source.replaceAll("    audit(value)\n", ""));
     await commitAll(root, "resolve");
 
     const { stdout: raw } = await git("show", "--format=", "--cc", "--no-ext-diff", "HEAD");
@@ -279,7 +322,10 @@ describe("buildReviewContext", () => {
     );
 
     expect(context.changedFiles[0]?.changedLines).toEqual([]);
-    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["calculate"]);
+    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual([
+      "calculate",
+      "finish",
+    ]);
   });
 
   it("reads staged changed-file content from the index", async () => {

@@ -14,7 +14,7 @@ describe("reviewPolicySha256", () => {
     const expected = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 12,
+          version: 13,
           depth: "default",
           include: config.include,
           exclude: config.exclude,

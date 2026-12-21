@@ -17,11 +17,17 @@ interface SourceAnalysis extends Pick<
   degradations: ReviewContextDegradation[];
 }
 
+export interface ParentEdits {
+  added: Set<number>;
+  removed: Map<number, string[]>;
+}
+
 export async function analyzeSource(
   path: string,
   content: string,
   addedLines: number[],
   removed: ReadonlyMap<number, string[]> = new Map(),
+  parents?: ParentEdits[],
 ): Promise<SourceAnalysis> {
   const language = codeLanguageForPath(path);
   const empty: SourceAnalysis = { imports: [], symbols: [], astSymbols: [], degradations: [] };
@@ -68,25 +74,6 @@ export async function analyzeSource(
   const added = new Set(addedLines);
   const starts = lineStarts(content);
   const degradations: ReviewContextDegradation[] = [];
-  const owners = new Map<number, Set<string>>();
-  const changedExports: string[] = [];
-  if (removed.size || (added.size && parsed.exportTargets?.size)) {
-    const original = await compareOriginal(content, added, removed, parse, owners);
-    if (original === "too-large") {
-      degradations.push({ code: "changed-file-truncated", count: 1 });
-    } else if (original === "parse-failed") {
-      degradations.push(parserFailure);
-    } else if (original && parsed.exportTargets) {
-      const names = new Set([
-        ...parsed.exportTargets.keys(),
-        ...(original.exportTargets?.keys() ?? []),
-      ]);
-      for (const name of names) {
-        if (original.exportTargets?.get(name) !== parsed.exportTargets.get(name))
-          changedExports.push(name);
-      }
-    }
-  }
   const overlaps = (first: number, last: number) => {
     if (last < first) return false;
     if (added.has(first)) return true;
@@ -95,13 +82,62 @@ export async function analyzeSource(
     }
     return false;
   };
+  const span = (from: number, to: number) => {
+    // Indentation-based grammars may include a final newline in the declaration.
+    const text = content.slice(from, to).trimEnd();
+    return {
+      text,
+      startLine: lineNumber(starts, from),
+      endLine: lineNumber(starts, from + text.length - 1),
+    };
+  };
+  const owners = new Map<number, Set<string>>();
+  let changedExports: string[] | undefined;
+  const targets = parsed.exportTargets;
+  // A grammar needs parent text only to recover declarations missed by the result spans.
+  let originals = parents ?? [{ added, removed }];
+  if (parents && !targets) {
+    const declarations = new Set(parsed.declarations.map(({ from }) => lineNumber(starts, from)));
+    const needsOwner = parsed.declarations.some(({ from, to }) => {
+      const { startLine, endLine } = span(from, to);
+      if (overlaps(startLine, endLine)) return false;
+      if (removed.has(startLine)) return true;
+      // Comments and whitespace can separate the last surviving statement from a deletion.
+      for (let line = endLine + 1; line <= starts.length + 1; line++) {
+        if (removed.has(line)) return true;
+        if (declarations.has(line)) break;
+      }
+      return false;
+    });
+    if (!needsOwner) originals = [];
+  }
+  for (const parent of originals) {
+    // A position without deleted text can locate an edit, but cannot recover an owner.
+    const hasDeletions = Array.from(parent.removed.values()).some((lines) => lines.length);
+    if (!hasDeletions && !(parent.added.size && targets?.size)) {
+      changedExports = [];
+      continue;
+    }
+    const original = await compareOriginal(content, parent.added, parent.removed, parse, owners);
+    if (original === "too-large" || original === "parse-failed") {
+      changedExports = [];
+      degradations.push(
+        original === "too-large" ? { code: "changed-file-truncated", count: 1 } : parserFailure,
+      );
+    } else if (targets) {
+      // A combined diff can carry forward bindings from either parent.
+      changedExports ??= [
+        ...new Set([...targets.keys(), ...(original.exportTargets?.keys() ?? [])]),
+      ];
+      changedExports = changedExports.filter(
+        (name) => original.exportTargets?.get(name) !== targets.get(name),
+      );
+    }
+  }
 
   for (const { name, kind, from, to, sharedPrefix } of parsed.declarations) {
     if (!added.size && !removed.size) break;
-    const startLine = lineNumber(starts, from);
-    // Indentation-based grammars may include a final newline in the declaration.
-    const text = content.slice(from, to).trimEnd();
-    const endLine = lineNumber(starts, from + text.length - 1);
+    const { startLine, endLine, text } = span(from, to);
     const first = sharedPrefix ? lineNumber(starts, sharedPrefix.from) : startLine;
     let edited = overlaps(startLine, endLine);
     if (!edited && sharedPrefix) {
@@ -148,7 +184,7 @@ export async function analyzeSource(
     symbols,
     astSymbols,
     degradations,
-    ...(changedExports.length && { changedExports }),
+    ...(changedExports?.length && { changedExports }),
   };
 }
 
@@ -178,9 +214,6 @@ async function compareOriginal(
       surviving.set(before.length, anchor);
     }
   }
-  // Combined hunks supply deletion positions only. Added exports are still
-  // comparable against the surviving lines even when no removed text is known.
-  if (!deletedBytes && !added.size) return;
   const original = before.join("\n");
   if (Buffer.byteLength(original) > MAX_CONTEXT_FILE_BYTES) return "too-large" as const;
   const parsed = await parse(original).catch(() => undefined);
