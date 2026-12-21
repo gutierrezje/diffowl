@@ -96,10 +96,16 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
         throw error;
       }
       const reviewTiming = createTiming("review-run", "Codex review run", reviewStart);
+      const shutdownMs = Math.round(outcome.closeElapsedMs);
+      reviewTiming.ms = Math.max(0, reviewTiming.ms - shutdownMs);
 
       return {
         review: outcome.reviewResult,
-        timings: [protocolTiming, reviewTiming],
+        timings: [
+          protocolTiming,
+          reviewTiming,
+          { phase: "shutdown", label: "Codex App Server shutdown", ms: shutdownMs },
+        ],
         effectiveModel: outcome.evidence.effectiveModel,
       };
     },

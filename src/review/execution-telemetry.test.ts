@@ -151,6 +151,54 @@ describe("review execution telemetry", () => {
     });
   });
 
+  it("does not count slow completion as a provider stall, including during journal recovery", () => {
+    const time = createClock();
+    const telemetry = createReviewExecutionTelemetry({ clock: time.clock, stallIntervalMs: 1_000 });
+    telemetry.record({ type: "phase", phase: "turn-start", attempt: 1 });
+    telemetry.record({ type: "activity", activity: "provider" });
+    time.advance(100);
+    telemetry.record({ type: "phase", phase: "validation-repair", attempt: 1 });
+    telemetry.record({ type: "cleanup", afterFailure: false });
+    const closing = telemetry.snapshot();
+    time.advance(1_500);
+    const afterWait = telemetry.snapshot();
+    const recovered = finishPersistedReviewExecutionTelemetry(
+      closing,
+      "interrupted",
+      afterWait.updatedAt,
+    );
+    telemetry.record({ type: "phase", phase: "persistence" });
+    for (const snapshot of [afterWait, recovered, telemetry.snapshot()]) {
+      expect(snapshot.activity).toMatchObject({ status: "active", ageMs: 1_600 });
+      expect(snapshot.provider.executionMs).toBe(100);
+      expect(getSlowestReviewExecutionPhase(snapshot)).toEqual({
+        phase: "completion",
+        durationMs: 1_500,
+      });
+    }
+  });
+
+  it.each([
+    { elapsedMs: 100, status: "active" },
+    { elapsedMs: 1_200, status: "stalled" },
+  ])("keeps the $status timeout diagnosis while the child exits", ({ elapsedMs, status }) => {
+    const time = createClock();
+    const telemetry = createReviewExecutionTelemetry({ clock: time.clock, stallIntervalMs: 1_000 });
+    telemetry.record({ type: "phase", phase: "turn-start", attempt: 1 });
+    telemetry.record({ type: "phase", phase: "provider-work", attempt: 1 });
+    telemetry.record({ type: "activity", activity: "provider" });
+    time.advance(elapsedMs);
+    telemetry.record({ type: "cleanup", afterFailure: true });
+    time.advance(2_000);
+    telemetry.record({ type: "terminal", outcome: "timed-out" });
+    expect(telemetry.snapshot()).toMatchObject({
+      activePhase: "completion",
+      terminal: { phase: "provider-work", outcome: "timed-out" },
+      activity: { status, ageMs: elapsedMs + 2_000 },
+      provider: { executionMs: elapsedMs, window: { kind: "closed" } },
+    });
+  });
+
   it("counts a later attempt's pre-activity crash as queue wait", () => {
     const time = createClock();
     const telemetry = createReviewExecutionTelemetry({ clock: time.clock });

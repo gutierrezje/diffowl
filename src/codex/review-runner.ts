@@ -151,6 +151,7 @@ export type CodexReviewFailureEvidence = {
 export type CodexReviewOutcome = {
   reviewResult: ReviewResult;
   evidence: CodexReviewEvidence;
+  closeElapsedMs: number;
 };
 
 export { CodexReviewError, CodexTimeoutError, type CodexReviewErrorKind } from "./errors.js";
@@ -697,7 +698,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
             throw new Error(`unexpected review decision: ${String(_exhaustive)}`);
           }
         }
-        input.onProgress?.({ type: "idle", message: "Codex turn completed." });
       } finally {
         timings.push({
           phase: `turn-${turnNumber}`,
@@ -729,6 +729,18 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       }
       failure = primary;
     }
+  }
+
+  // A journal or progress callback must never prevent shutdown or mask an earlier failure.
+  try {
+    input.onTelemetry?.({
+      type: "cleanup",
+      afterFailure: failure !== undefined || cancelled !== undefined,
+    });
+    input.onProgress?.({ type: "idle", message: "Waiting for Codex App Server to shut down..." });
+  } catch (error) {
+    if (failure === undefined && cancelled === undefined) failure = ensureThrownValue(error);
+    else attachErrorCause(failure ?? cancelled, { diagnostic: error });
   }
 
   const closeStarted = performance.now();
@@ -885,6 +897,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   if (usage !== undefined) reviewResult.usage = usage;
   return {
     reviewResult,
+    closeElapsedMs,
     evidence: {
       authKind,
       requiresOpenaiAuth,

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewCancelledError } from "../review/errors.js";
+import { createReviewExecutionTelemetry } from "../review/execution-telemetry.js";
 import type { DiffOwlConfig } from "../config.js";
 import { createCodexReviewExecutor } from "./executor.js";
 
@@ -27,6 +28,8 @@ const config: DiffOwlConfig = {
 describe("createCodexReviewExecutor", () => {
   it("checks compatibility and waits for clean shutdown after a native-schema review", async () => {
     const statuses: string[] = [];
+    const progress: string[] = [];
+    const telemetry = createReviewExecutionTelemetry();
     const executor = createCodexReviewExecutor({
       command: {
         executable: process.execPath,
@@ -53,8 +56,10 @@ describe("createCodexReviewExecutor", () => {
         config,
         depth: "default",
         userPrompt: "review this change",
+        onProgress: (event) => progress.push(event.message),
       },
       onStatus: (status) => statuses.push(status),
+      onTelemetry: (event) => telemetry.record(event),
     });
 
     expect(execution.review).toMatchObject({
@@ -65,13 +70,22 @@ describe("createCodexReviewExecutor", () => {
       "Checking Codex compatibility...",
       "Reviewing changes with Codex...",
     ]);
+    expect(progress.at(-1)).toBe("Waiting for Codex App Server to shut down...");
+    expect(
+      telemetry
+        .snapshot()
+        .transitions.slice(-2)
+        .map((item) => item.phase),
+    ).toEqual(["validation-repair", "completion"]);
     expect(execution.timings).toEqual([
       expect.objectContaining({
         phase: "protocol-check",
         label: "Codex protocol compatibility",
       }),
       expect.objectContaining({ phase: "review-run", label: "Codex review run" }),
+      expect.objectContaining({ phase: "shutdown", label: "Codex App Server shutdown" }),
     ]);
+    expect(execution.timings.at(-1)?.ms).toBeGreaterThanOrEqual(1_900);
   });
 
   it("stops before App Server startup when compatibility fails", async () => {

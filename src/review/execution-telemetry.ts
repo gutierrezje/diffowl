@@ -95,6 +95,7 @@ export type ReviewExecutionTelemetry = z.output<typeof ReviewExecutionTelemetryS
 
 export type ReviewExecutionTelemetryEvent =
   | { type: "phase"; phase: ReviewExecutionPhase; attempt?: number }
+  | { type: "cleanup"; afterFailure: boolean }
   | { type: "activity"; activity: "provider" | "tool" }
   | { type: "validation"; outcome: "accepted" | "retry" | "failed" }
   | { type: "terminal"; outcome: ReviewExecutionTerminalOutcome };
@@ -173,15 +174,26 @@ export function finishPersistedReviewExecutionTelemetry(
     activity: {
       ...telemetry.activity,
       status:
-        telemetry.activity.lastAt === null
-          ? "silent"
-          : activityAgeMs >= telemetry.stallIntervalMs
-            ? "stalled"
-            : "active",
+        telemetry.activePhase === "completion" || telemetry.activePhase === "persistence"
+          ? telemetry.activity.status
+          : providerActivityStatus(
+              telemetry.activity.lastAt !== null,
+              activityAgeMs,
+              telemetry.stallIntervalMs,
+            ),
       ageMs: activityAgeMs,
     },
     provider,
   });
+}
+
+function providerActivityStatus(
+  hasActivity: boolean,
+  ageMs: number,
+  stallIntervalMs: number,
+): ReviewExecutionTelemetry["activity"]["status"] {
+  if (!hasActivity) return "silent";
+  return ageMs >= stallIntervalMs ? "stalled" : "active";
 }
 
 interface MutableTransition {
@@ -214,6 +226,8 @@ export function createReviewExecutionTelemetry(
   const started = normalizeReading(clock.read(), 0);
   let latest = started;
   let activePhase: ReviewExecutionPhase | null = null;
+  let failurePhase: ReviewExecutionPhase | null | undefined;
+  let cleanupStatus: ReviewExecutionTelemetry["activity"]["status"] | undefined;
   let terminal: ReviewExecutionTelemetry["terminal"] = null;
   const transitions: MutableTransition[] = [];
   let activityCount = 0;
@@ -307,6 +321,16 @@ export function createReviewExecutionTelemetry(
         case "phase":
           recordPhase(event.phase, event.attempt, reading);
           return;
+        case "cleanup":
+          // Keep the provider diagnosis at shutdown, even when the process takes time to exit.
+          if (event.afterFailure) failurePhase = activePhase;
+          cleanupStatus = providerActivityStatus(
+            lastActivity !== null,
+            reading.elapsedMs - (lastActivity?.elapsedMs ?? 0),
+            stallIntervalMs,
+          );
+          recordPhase("completion", undefined, reading);
+          return;
         case "activity":
           recordActivity(event.activity, reading);
           return;
@@ -322,7 +346,7 @@ export function createReviewExecutionTelemetry(
           }
           terminal = {
             outcome: event.outcome,
-            phase: activePhase,
+            phase: failurePhase === undefined ? activePhase : failurePhase,
             at: reading.wallTime,
           };
           return;
@@ -346,8 +370,6 @@ export function createReviewExecutionTelemetry(
         lastActivity?.elapsedMs ??
         (providerWindow.kind === "queued" ? providerWindow.started.elapsedMs : started.elapsedMs);
       const activityAgeMs = Math.max(0, reading.elapsedMs - activityReference);
-      const activityStatus =
-        lastActivity === null ? "silent" : activityAgeMs >= stallIntervalMs ? "stalled" : "active";
       const pendingQueueWaitMs =
         providerWindow.kind === "queued" ? reading.elapsedMs - providerWindow.started.elapsedMs : 0;
       const pendingExecutionMs =
@@ -370,7 +392,9 @@ export function createReviewExecutionTelemetry(
         terminal,
         transitions: snapshotTransitions,
         activity: {
-          status: activityStatus,
+          status:
+            cleanupStatus ??
+            providerActivityStatus(lastActivity !== null, activityAgeMs, stallIntervalMs),
           count: activityCount,
           toolCount: toolActivityCount,
           firstAt: firstActivity?.wallTime ?? null,

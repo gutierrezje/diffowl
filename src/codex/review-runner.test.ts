@@ -519,13 +519,20 @@ describe("executeCodexReview", () => {
   });
 
   it("preserves validated failed-turn details", async () => {
-    await expect(executeCodexReview(makeInput("turn-failed"))).rejects.toMatchObject({
+    const telemetry: ReviewExecutionTelemetryEvent[] = [];
+    await expect(
+      executeCodexReview({
+        ...makeInput("turn-failed"),
+        onTelemetry: (event) => telemetry.push(event),
+      }),
+    ).rejects.toMatchObject({
       kind: "turn-failed",
       turnId: "turn-1",
       errorMessage: "provider failed",
       codexErrorInfo: null,
       additionalDetails: "provider detail",
     });
+    expect(telemetry.at(-1)).toEqual({ type: "cleanup", afterFailure: true });
   });
 
   it("accepts an empty TurnError message and string error info", async () => {

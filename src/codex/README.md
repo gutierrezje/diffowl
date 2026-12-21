@@ -32,6 +32,11 @@ and the 45-second shutdown watchdog in Codex CLI 0.177.3. If the child is still
 running, DiffOwl sends SIGTERM, waits two seconds, then sends SIGKILL and waits
 up to two more seconds to confirm exit.
 
+The execution journal enters `completion` while Codex shuts down. The CLI
+reports shutdown time separately from review time. Provider activity status
+and any earlier failure phase are preserved at shutdown, so a slow exit
+cannot turn an active provider into a stalled one.
+
 Shutdown errors include elapsed time and the observed exit code or signal when
 available. A forced, nonzero or unconfirmed exit fails the review and grants no
 readiness coverage, even if the report passed validation.
