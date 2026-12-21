@@ -7,6 +7,14 @@ import {
   withScratchObjectStore,
 } from "../git/diff.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
+import {
+  readPreExistingFinding,
+  recordPreExistingFinding,
+  type PreExistingFinding,
+  type PreExistingComparison,
+  type VerificationScope,
+} from "../state/pre-existing.js";
+import type { FindingActor } from "../state/types.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
@@ -68,11 +76,38 @@ export interface ReadinessResult {
     uncovered_commits: string[];
   };
   blockers: Record<BlockingStatus | "untracked", number>;
-  blocking_findings: { id: string; status: BlockingStatus }[];
+  blocking_findings: { id: string; status: BlockingStatus; review_id: string }[];
+  pre_existing_findings?: PreExistingFinding[];
   diagnostic: string | null;
 }
 
 export async function getReadiness(options: ReadinessOptions): Promise<ReadinessResult> {
+  return (await inspectReadiness(options)).result;
+}
+
+export async function verifyPreExistingFinding(
+  options: ReadinessOptions,
+  id: string,
+  evidence: PreExistingComparison,
+  actor: FindingActor,
+): Promise<PreExistingFinding> {
+  const { result, candidates } = await inspectReadiness(options);
+  if (result.result === "error") throw new Error(result.diagnostic ?? "Readiness query failed.");
+  if (!result.worktree_clean)
+    throw new Error("Commit or restore local changes before verifying a finding.");
+  const scope = candidates.get(id);
+  if (!scope)
+    throw new Error("Use the full ID of an open or deferred actionable finding on this branch.");
+  return recordPreExistingFinding(
+    await resolveSharedDiffOwlDir(options.projectRoot),
+    scope,
+    evidence,
+    actor,
+  );
+}
+
+async function inspectReadiness(options: ReadinessOptions) {
+  const candidates = new Map<string, VerificationScope>();
   const result: ReadinessResult = {
     schema_version: 1,
     result: "not-ready",
@@ -169,8 +204,29 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
           finding.status === "regressed" ||
           finding.status === "deferred")
       ) {
+        if (finding.status !== "regressed") {
+          const scope: VerificationScope = {
+            id: finding.id,
+            status: finding.status,
+            review_id: finding.reviewId,
+            observation_id: finding.observationId,
+            event_id: finding.eventId,
+            ...result.target,
+            policy_sha256: policy,
+          };
+          candidates.set(finding.id, scope);
+          const verified = await readPreExistingFinding(stateDir, scope);
+          if (verified) {
+            (result.pre_existing_findings ??= []).push(verified);
+            continue;
+          }
+        }
         result.blockers[finding.status]++;
-        result.blocking_findings.push({ id: finding.id, status: finding.status });
+        result.blocking_findings.push({
+          id: finding.id,
+          status: finding.status,
+          review_id: finding.reviewId,
+        });
       }
     }
     result.blockers.untracked = reviews
@@ -274,10 +330,10 @@ export async function getReadiness(options: ReadinessOptions): Promise<Readiness
         policyAcceptCommand(base, options.depth),
       );
     }
-    return withReason(result, reason);
+    return { result: withReason(result, reason), candidates };
   } catch (error) {
     result.diagnostic = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
-    return withReason(result, "operational-error");
+    return { result: withReason(result, "operational-error"), candidates };
   }
 }
 

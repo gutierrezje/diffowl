@@ -17,6 +17,9 @@ export function renderReadiness(result: ReadinessResult): string {
       `Coverage: ${result.coverage.checkpoint_review_id}; ${result.coverage.repair_review_ids.length} repair review(s).`,
     );
   }
+  for (const finding of result.pre_existing_findings ?? []) {
+    lines.push(`Verified pre-existing (${finding.status}): ${finding.id} ${finding.issue}`);
+  }
   const count = result.blocking_findings.length + result.blockers.untracked;
   if (count > 0) lines.push(`Blocking findings: ${count}`);
   for (const finding of result.blocking_findings) {
@@ -37,7 +40,7 @@ export function renderReadiness(result: ReadinessResult): string {
     "disposition-findings":
       result.blockers.untracked > 0
         ? "Inspect any listed IDs and report the untracked blockers."
-        : "Inspect each finding and record a fix or dismissal. Reopen deferred findings first.",
+        : "Inspect each finding. Reopen deferred findings before a fix or dismissal. For a tracked failure reproduced on both revisions, use diffowl findings verify-pre-existing.",
     "acknowledge-policy-change":
       "Ask the user to review the policy change and run the exact diffowl policy accept command above in a terminal. Do not change or accept the policy yourself.",
     "repair-dependency": "Correct the reported read failure, then query readiness again.",

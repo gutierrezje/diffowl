@@ -32,6 +32,8 @@ const FindingRowSchema = z.object({
   status: z.enum(["open", "regressed", "deferred", "fixed", "dismissed"]),
   severity: z.enum(["error", "warning", "info"]),
   observationId: z.number().int(),
+  reviewId: z.string(),
+  eventId: z.number().int().nullable(),
   headCommit: z.string().nullable(),
   targetKind: z.string(),
 });
@@ -58,7 +60,9 @@ export function readReadinessEvidence(db: SqliteDatabase) {
         };
       }),
     findings: db
-      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId,
+      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId, obs.review_id AS reviewId,
+      (SELECT MAX(e.id) FROM finding_events e
+        WHERE e.finding_id = f.id AND e.event_type <> 'observed') AS eventId,
       o.head_commit AS headCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
       JOIN reviews r ON r.id = obs.review_id JOIN review_operations o ON o.id = r.operation_id
