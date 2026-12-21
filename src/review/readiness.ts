@@ -135,7 +135,8 @@ async function inspectReadiness(options: ReadinessOptions) {
     const { stdout: mergeBase } = await execa("git", ["merge-base", base, head], {
       cwd: options.projectRoot,
     });
-    result.target = { base_commit: base, merge_base_commit: mergeBase, head_commit: head };
+    const target = { base_commit: base, merge_base_commit: mergeBase, head_commit: head };
+    result.target = target;
     const config = await loadConfigFromRoot(options.projectRoot);
     const policy = reviewPolicySha256(config, options.depth ?? config.context.depth);
     result.policy_sha256 = policy;
@@ -176,7 +177,52 @@ async function inspectReadiness(options: ReadinessOptions) {
         }),
       };
     }
-    const evidence = await readStateSnapshot(stateDir, readReadinessEvidence);
+    const evidence = await readStateSnapshot(
+      stateDir,
+      readReadinessEvidence,
+      async ({ findings }) => {
+        const seen = new Set<string>();
+        for (const finding of findings) {
+          if (
+            finding.targetKind === "staged" ||
+            finding.headCommit === null ||
+            (!ancestry.has(finding.headCommit) && finding.headCommit !== head) ||
+            seen.has(finding.id)
+          )
+            continue;
+          seen.add(finding.id);
+          if (
+            finding.severity === "info" ||
+            finding.status === "fixed" ||
+            finding.status === "dismissed"
+          )
+            continue;
+          if (finding.status !== "regressed") {
+            const scope: VerificationScope = {
+              id: finding.id,
+              status: finding.status,
+              review_id: finding.reviewId,
+              observation_id: finding.observationId,
+              event_id: finding.eventId,
+              ...target,
+              policy_sha256: policy,
+            };
+            candidates.set(finding.id, scope);
+            const verified = await readPreExistingFinding(stateDir, scope);
+            if (verified) {
+              (result.pre_existing_findings ??= []).push(verified);
+              continue;
+            }
+          }
+          result.blockers[finding.status]++;
+          result.blocking_findings.push({
+            id: finding.id,
+            status: finding.status,
+            review_id: finding.reviewId,
+          });
+        }
+      },
+    );
     const reviews = evidence?.reviews ?? [];
     const merges = await classifyMerges(options.projectRoot, ancestry, parents, base);
     const forwardBases =
@@ -188,47 +234,6 @@ async function inspectReadiness(options: ReadinessOptions) {
     let reason: ReadinessReason = selected.reason;
     let coverageDiagnostic: string | null = null;
     const valid = selected.valid;
-    const seen = new Set<string>();
-    for (const finding of evidence?.findings ?? []) {
-      if (
-        finding.targetKind === "staged" ||
-        finding.headCommit === null ||
-        (!ancestry.has(finding.headCommit) && finding.headCommit !== head) ||
-        seen.has(finding.id)
-      )
-        continue;
-      seen.add(finding.id);
-      if (
-        finding.severity !== "info" &&
-        (finding.status === "open" ||
-          finding.status === "regressed" ||
-          finding.status === "deferred")
-      ) {
-        if (finding.status !== "regressed") {
-          const scope: VerificationScope = {
-            id: finding.id,
-            status: finding.status,
-            review_id: finding.reviewId,
-            observation_id: finding.observationId,
-            event_id: finding.eventId,
-            ...result.target,
-            policy_sha256: policy,
-          };
-          candidates.set(finding.id, scope);
-          const verified = await readPreExistingFinding(stateDir, scope);
-          if (verified) {
-            (result.pre_existing_findings ??= []).push(verified);
-            continue;
-          }
-        }
-        result.blockers[finding.status]++;
-        result.blocking_findings.push({
-          id: finding.id,
-          status: finding.status,
-          review_id: finding.reviewId,
-        });
-      }
-    }
     result.blockers.untracked = reviews
       .filter(
         (review) =>

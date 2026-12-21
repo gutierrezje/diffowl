@@ -3,9 +3,10 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
 import { ReviewCancelledError } from "./errors.js";
+import * as preExisting from "../state/pre-existing.js";
 import { PreExistingComparisonSchema } from "../state/pre-existing.js";
 import { getReadiness, verifyPreExistingFinding } from "./readiness.js";
 import { acceptPolicyChange, type PolicyConfirmationIo } from "./policy-change.js";
@@ -361,6 +362,51 @@ describe("review readiness", () => {
       expect(await getReadiness(options)).toMatchObject({
         result: "ready",
         pre_existing_findings: [{ id: evidence.finding_id, review_id: evidence.review_id }],
+      });
+    }, 30000);
+
+    it("rejects a mixed snapshot when a finding reopens during the receipt read", async () => {
+      const evidence = await comparison();
+      const options = { projectRoot: root, base: "main" };
+      await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");
+      const receipt = join(root, ".diffowl", "pre-existing");
+      const path = join(receipt, (await readdir(receipt))[0]!);
+      const pending = await readFile(path);
+      await rm(path);
+      const another = await reviewBranch([
+        { ...warning, title: "Wrong tax", evidence: "wrong tax" },
+      ]);
+      const state = await openStateDatabase(join(root, ".diffowl"));
+      const otherId = listObservationsForReview(state.db, another)[0]!.findingId;
+      fixFinding(state.db, otherId, {
+        actor: "user",
+        note: "Checked tax",
+        verifiedBy: ["check-tax"],
+        commitRef: head,
+      });
+      closeStateDatabase(state);
+      const read = preExisting.readPreExistingFinding;
+      const intercept = vi
+        .spyOn(preExisting, "readPreExistingFinding")
+        .mockImplementationOnce(async (dir, scope) => {
+          // A blocks until B has reopened. There is no instant when both are clear.
+          const writer = await openStateDatabase(dir);
+          reopenFinding(writer.db, otherId, { actor: "user", reason: "Still reproducible" });
+          closeStateDatabase(writer);
+          await writeFile(path, pending);
+          return read(dir, scope);
+        });
+      try {
+        expect(await getReadiness(options)).toMatchObject({
+          reason: "operational-error",
+          diagnostic: expect.stringContaining("Review state changed"),
+        });
+      } finally {
+        intercept.mockRestore();
+      }
+      expect(await getReadiness(options)).toMatchObject({
+        reason: "finding-blocked",
+        blocking_findings: [{ id: otherId }],
       });
     }, 30000);
 
