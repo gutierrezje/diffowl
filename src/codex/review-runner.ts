@@ -744,12 +744,16 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   timings.push({ phase: "close", ms: closeElapsedMs });
   if (close === undefined || invalidClose(close)) {
     const teardown = new CodexTeardownError(close ?? null, closeElapsedMs);
-    if (cancelled !== undefined)
-      attachErrorCause(closeError ?? teardown, { diagnostic: cancelled });
     if (closeError !== undefined) attachErrorCause(teardown, { diagnostic: closeError });
-    // A failed shutdown overrides cancellation, but preserves an earlier review error.
-    if (failure !== undefined) attachErrorCause(failure, { diagnostic: teardown });
-    else failure = teardown;
+    if (failure !== undefined && !(failure instanceof ReviewCancelledError)) {
+      attachErrorCause(failure, { diagnostic: teardown });
+    } else {
+      // Before a turn starts, cancellation arrives as an error instead of an interrupt.
+      const cancellation = failure ?? cancelled;
+      if (cancellation !== undefined)
+        attachErrorCause(closeError ?? teardown, { diagnostic: cancellation });
+      failure = teardown;
+    }
   }
   if (repositoryBefore !== undefined) {
     try {

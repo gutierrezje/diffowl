@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -559,16 +559,47 @@ describe("executeCodexReview", () => {
     });
   });
 
-  it("forwards cancellation to an in-flight App Server request", async () => {
-    const controller = new AbortController();
-    const promise = executeCodexReview({
-      ...makeInput("hung"),
-      signal: controller.signal,
-    });
-    setTimeout(() => controller.abort(), 50);
-
-    await expect(promise).rejects.toBeInstanceOf(ReviewCancelledError);
-  });
+  it.each([
+    { mode: "timeout-thread", method: "thread/start" },
+    { mode: "hung", method: "initialize" },
+  ])(
+    "forwards cancellation to an in-flight $method request",
+    { timeout: 10_000 },
+    async ({ mode, method }) => {
+      const controller = new AbortController();
+      const root = await mkdtemp(join(tmpdir(), "codex-cancel-"));
+      const log = join(root, "requests.jsonl");
+      const input = makeInput(mode);
+      const review = executeCodexReview({
+        ...input,
+        signal: controller.signal,
+        env: { ...input.env, MOCK_APP_SERVER_REQUEST_LOG: log },
+        timeoutMs: 8_000,
+      });
+      try {
+        const started = vi.waitFor(
+          async () => {
+            expect(await readCodexRequestLog(log)).toContainEqual(
+              expect.objectContaining({ method }),
+            );
+          },
+          { timeout: 5_000 },
+        );
+        await Promise.all([
+          started.then(() => controller.abort()),
+          mode === "hung"
+            ? expect(review).rejects.toMatchObject({
+                kind: "teardown-failed",
+                cause: expect.any(ReviewCancelledError),
+              })
+            : expect(review).rejects.toBeInstanceOf(ReviewCancelledError),
+        ]);
+      } finally {
+        controller.abort();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("closes directly when cancelled before an active turn", async () => {
     const controller = new AbortController();
@@ -580,6 +611,25 @@ describe("executeCodexReview", () => {
       },
     });
     await expect(promise).rejects.toBeInstanceOf(ReviewCancelledError);
+  });
+
+  it("reports failed shutdown when cancellation precedes turn start", async () => {
+    const controller = new AbortController();
+    const input = makeInput("cancel-before");
+    await expect(
+      executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_CLI_MODE: "fail-on-close" },
+        signal: controller.signal,
+        onProgress: (event) => {
+          if (event.type === "session") controller.abort();
+        },
+      }),
+    ).rejects.toMatchObject({
+      kind: "teardown-failed",
+      close: { kind: "eof", code: 7 },
+      cause: expect.any(ReviewCancelledError),
+    });
   });
 
   it("interrupts an active turn before closing on cancellation", async () => {
