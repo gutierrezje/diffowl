@@ -92,6 +92,7 @@ export async function analyzeSource(
     };
   };
   const owners = new Map<number, Set<string>>();
+  const priorPrefixes = new Map<string, Set<string>>();
   let changedExports: string[] | undefined;
   const targets = parsed.exportTargets;
   // A grammar needs parent text only to recover declarations missed by the result spans.
@@ -118,7 +119,14 @@ export async function analyzeSource(
       changedExports = [];
       continue;
     }
-    const original = await compareOriginal(content, parent.added, parent.removed, parse, owners);
+    const original = await compareOriginal(
+      content,
+      parent.added,
+      parent.removed,
+      parse,
+      owners,
+      priorPrefixes,
+    );
     if (original === "too-large" || original === "parse-failed") {
       changedExports = [];
       degradations.push(
@@ -142,17 +150,14 @@ export async function analyzeSource(
     let edited = overlaps(startLine, endLine);
     if (!edited && sharedPrefix) {
       const bindingLine = lineNumber(starts, sharedPrefix.to);
-      // The first initializer can change on the same line as an unchanged shared prefix.
-      const prefix = content.slice(starts[bindingLine - 1], sharedPrefix.to);
-      edited =
+      // A single deletion anchor can contain several unrelated statements.
+      const prefix = content.slice(sharedPrefix.from, sharedPrefix.to);
+      const prefixEdited =
         overlaps(first, bindingLine - 1) ||
         (added.has(bindingLine) &&
-          !!prefix.trim() &&
-          !originals.some(
-            (parent) =>
-              !parent.added.has(bindingLine) ||
-              parent.removed.get(bindingLine)?.[0]?.startsWith(prefix),
-          ));
+          originals.every((parent) => parent.added.has(bindingLine)) &&
+          !!content.slice(starts[bindingLine - 1], sharedPrefix.to).trim());
+      edited = prefixEdited && !priorPrefixes.get(`${startLine}:${name}`)?.has(prefix);
     }
     if (!edited && !owners.get(first)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
@@ -198,6 +203,7 @@ async function compareOriginal(
   removed: ReadonlyMap<number, string[]>,
   parse: (text: string) => Promise<ParsedSource | undefined>,
   owners: Map<number, Set<string>>,
+  priorPrefixes: Map<string, Set<string>>,
 ) {
   const before: string[] = [];
   // Indexed by original line number. A removed line has no surviving position.
@@ -225,6 +231,15 @@ async function compareOriginal(
   if (!deletedBytes) return parsed;
   const starts = lineStarts(original);
   for (const { name, from, to, sharedPrefix } of parsed.declarations) {
+    if (sharedPrefix) {
+      const line = surviving.get(lineNumber(starts, from));
+      if (line !== undefined) {
+        const key = `${line}:${name}`;
+        const prefixes = priorPrefixes.get(key) ?? new Set<string>();
+        prefixes.add(original.slice(sharedPrefix.from, sharedPrefix.to));
+        priorPrefixes.set(key, prefixes);
+      }
+    }
     let first = lineNumber(starts, sharedPrefix?.from ?? from);
     const last = lineNumber(starts, from + original.slice(from, to).trimEnd().length - 1);
     if (surviving.has(first) && surviving.has(last)) continue;

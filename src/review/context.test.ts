@@ -250,19 +250,46 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain('++export const value = "resolved";');
   });
 
-  it("keeps untouched sibling bindings out of combined initializer edits", async () => {
+  it.each([
+    { previous: "const", expected: ["value"] },
+    { previous: "let", expected: ["value", "untouched"] },
+  ])(
+    "attributes a shared $previous prefix to the right declaration in a merge",
+    async ({ previous, expected }) => {
+      const root = await createGitRepository();
+      await writeFile(join(root, "api.ts"), "export const value = 3,\n  untouched = 0;\n");
+      const raw = [
+        "diff --cc api.ts",
+        "index 5eb16d5,ae139e9..a75ee88",
+        "--- a/api.ts",
+        "+++ b/api.ts",
+        "@@@ -1,3 -1,2 +1,2 @@@",
+        "- export const obsolete = 0;",
+        `- export ${previous} value = 1,`,
+        ` -export ${previous} value = 2,`,
+        "++export const value = 3,",
+        "    untouched = 0;",
+      ].join("\n");
+      const context = await buildReviewContextFromDiff(
+        { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+        config,
+        "shallow",
+      );
+      expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(expected);
+    },
+  );
+
+  it("keeps a shared prefix inherited from one parent in an insertion-only hunk", async () => {
     const root = await createGitRepository();
-    await writeFile(join(root, "api.ts"), "export const value = 3,\n  untouched = 0;\n");
+    await writeFile(join(root, "api.ts"), "const value = 3,\n  untouched = 0;\n// merged\n");
     const raw = [
       "diff --cc api.ts",
-      "index 5eb16d5,ae139e9..a75ee88",
       "--- a/api.ts",
       "+++ b/api.ts",
-      "@@@ -1,2 -1,2 +1,2 @@@",
-      "- export const value = 1,",
-      " -export const value = 2,",
-      "++export const value = 3,",
+      "@@@ -1,2 -1,1 +1,3 @@@",
+      " +const value = 3,",
       "    untouched = 0;",
+      "++// merged",
     ].join("\n");
     const context = await buildReviewContextFromDiff(
       { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
