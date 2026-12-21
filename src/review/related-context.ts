@@ -13,7 +13,8 @@ const MAX_IDENTIFIERS = 64;
 const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
 // Quoted paths and angle-bracket includes can contain spaces and punctuation.
 const PATH_TOKENS = /"([^"]*)"|'([^']*)'|`([^`]*)`|<([^<>]*)>|[\p{ID_Continue}.-]+/gu;
-const BUILD_FILES = new Set(["BUILD", "BUILD.bazel", "CMakeLists.txt", "Makefile", "meson.build"]);
+const BAZEL_FILES = new Set(["BUILD", "BUILD.bazel"]);
+const BUILD_FILES = new Set([...BAZEL_FILES, "CMakeLists.txt", "Makefile", "meson.build"]);
 
 interface Directory {
   filenames: Set<string>;
@@ -22,6 +23,7 @@ interface Directory {
   extensions: Set<string>;
   identifiers: Set<string>;
   buildInputs: Set<string>;
+  buildPaths: Set<string>;
 }
 
 /** Treat textual matches as leads. Only the import index resolves references. */
@@ -96,10 +98,12 @@ function addSourcePath(directories: Map<string, Directory>, path: string) {
         extensions: new Set(),
         identifiers: new Set(),
         buildInputs: new Set(),
+        buildPaths: new Set(),
       };
       directories.set(parent, scope);
     }
     scope.buildInputs.add(base).add(name);
+    scope.buildPaths.add(path).add(posix.join(dir, name));
     if (parent === dir) {
       scope.filenames.add(base);
       scope.stems.add(name);
@@ -147,7 +151,9 @@ function matchExcerpt(path: string, content: string, scope: Directory) {
 }
 
 function findMatches(path: string, content: string, scope: Directory) {
-  const build = BUILD_FILES.has(posix.basename(path));
+  const filename = posix.basename(path);
+  const build = BUILD_FILES.has(filename);
+  const bazel = BAZEL_FILES.has(filename);
   const filenames = build ? scope.buildInputs : scope.filenames;
   const names = new Set<string>();
   const terms = new Set<string>();
@@ -156,9 +162,17 @@ function findMatches(path: string, content: string, scope: Directory) {
     let hit = false;
     for (const [token, double, single, backtick, angle] of line.matchAll(PATH_TOKENS)) {
       const pathToken = double ?? single ?? backtick ?? angle ?? token;
-      const base = pathToken.slice(
-        Math.max(pathToken.lastIndexOf("/"), pathToken.lastIndexOf("\\")) + 1,
-      );
+      let target = pathToken;
+      if (bazel && pathToken.includes(":")) {
+        const colon = pathToken.indexOf(":");
+        const pkg = pathToken.slice(0, colon);
+        // A qualified Bazel label names a package, so a basename alone is ambiguous.
+        if (pkg && !pkg.startsWith("//")) continue;
+        target = pathToken.slice(colon + 1);
+        const dir = pkg ? pkg.slice(2) : posix.dirname(path);
+        if (!scope.buildPaths.has(posix.join(dir, target))) continue;
+      }
+      const base = target.slice(Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\")) + 1);
       if (filenames.has(base)) {
         names.add(base);
         hit = true;

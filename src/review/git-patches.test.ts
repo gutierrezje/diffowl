@@ -24,6 +24,10 @@ describe("Git patches in the default review context", () => {
     );
     await put("CMakeLists.txt", 'add_library(app "src/Price Rules.h" "src/会計.h")\n');
     await put("Makefile", "app: src/会計.h\n");
+    await put(
+      "BUILD.bazel",
+      'cc_library(hdrs = ["//src:会計.h", "//src:Old Price Rules.h", ":Price Rules.h", "//other:Price Rules.h"])\n',
+    );
     await git("add", ".");
     await git("commit", "-qm", "base");
     await put("src/Price Rules.h", "int amount();\n");
@@ -37,7 +41,26 @@ describe("Git patches in the default review context", () => {
       "src/include.cpp": "Mentions Price Rules.h, 会計.h",
       "CMakeLists.txt": "Mentions Price Rules.h, 会計.h",
       Makefile: "Mentions 会計.h",
+      "BUILD.bazel": "Mentions 会計.h",
     });
+  });
+
+  it("matches a package-local Bazel label without accepting a longer target", async () => {
+    const { root, git, put } = await createRepository();
+    await put("BUILD", 'cc_library(srcs = [":widget.cc"])\n');
+    await put(
+      "BUILD.bazel",
+      'cc_library(srcs = [":old-widget.cc", "//other:widget.cc", "@vendor//:widget.cc"])\n',
+    );
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("widget.cc", "int version = 1;\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["BUILD"]);
   });
 
   it.each([true, false])(
