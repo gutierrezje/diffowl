@@ -5,7 +5,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
-import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
+import {
+  emptyBlobIds,
+  parseDiff,
+  parseDiffPatches,
+  unescapePath,
+  type DiffResult,
+} from "./patch.js";
 
 export {
   parseDiff,
@@ -190,34 +196,31 @@ async function readCommittedDiff(
   const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
   if (!includePath) return diff;
 
-  // A rename out of scope still removes an included file. Read just those
-  // deletions from the same pinned trees, without sending the destination edits.
-  const removed = diff.files.flatMap((file) =>
-    file.status === "renamed" && !includePath(file.path) && includePath(file.oldPath)
-      ? [file.oldPath]
-      : [],
-  );
-  if (removed.length === 0) return diff;
+  // A rename out of scope still removes an included file. Select the deletions
+  // locally so large moves cannot exhaust the OS command-line limit.
+  const removed = new Set<string>();
+  for (const file of diff.files) {
+    if (file.status === "renamed" && !includePath(file.path) && includePath(file.oldPath)) {
+      removed.add(file.oldPath);
+    }
+  }
+  if (removed.size === 0) return diff;
   const deletions = await collectGitDiff(
-    [
-      ...command,
-      "--no-renames",
-      "--diff-filter=D",
-      "--",
-      ...removed.map((path) => `:(top,literal)${path}`),
-    ],
+    [...command, "--no-renames", "--diff-filter=D"],
     cwd,
     options,
   );
-  const extra = parseDiff(deletions.stdout, deletions.diagnostics, deletions.confirmedEmptyId);
-  const paths = new Set(extra.files.map((file) => file.path));
-  if (!extra.diagnostics?.length && removed.some((path) => !paths.has(path))) {
+  const extra = parseDiffPatches(deletions.stdout, {
+    truncated: deletions.diagnostics.length > 0,
+    confirmedEmptyId: deletions.confirmedEmptyId,
+  }).filter((patch) => removed.has(patch.file.path));
+  if (deletions.diagnostics.length === 0 && extra.length !== removed.size) {
     throw new Error("Git did not return every deletion for files renamed out of review scope.");
   }
   return {
     ...diff,
-    files: [...diff.files, ...extra.files],
-    patches: [...(diff.patches ?? []), ...(extra.patches ?? [])],
+    files: [...diff.files, ...extra.map((patch) => patch.file)],
+    patches: [...(diff.patches ?? []), ...extra],
     diagnostics: [...raw.diagnostics, ...deletions.diagnostics],
   };
 }

@@ -45,21 +45,27 @@ describe("Git patches in the default review context", () => {
     );
     await put("src/old [1].ts", original);
     await put("src/consumer.ts", "import { value19 } from './old [1].js';\n");
+    await put("src/ordinary.ts", "export const ordinary = true;\n");
     await git("add", "-A");
     await git("commit", "-qm", "base");
     await git("mv", "src/old [1].ts", "src/new.test.ts");
+    await git("rm", "src/ordinary.ts");
     await put("src/new.test.ts", original + "export const excluded = true;\n");
     await git("commit", "-qam", "rename with edits");
     const target = { kind: "commit", ref: "HEAD" } as const;
     const originalDiff = await loadReviewSnapshot(root, target);
-    expect(originalDiff.diff.files).toMatchObject([{ status: "renamed" }]);
+    expect(originalDiff.diff.files).toContainEqual(expect.objectContaining({ status: "renamed" }));
     const config = DiffOwlConfigSchema.parse({});
     const snapshot = await loadReviewSnapshot(root, target, config);
     expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
     const context = await buildReviewContextFromDiff(snapshot, config);
-    expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["src/old [1].ts"]);
+    expect(context.changedFiles.map(({ file }) => file.path).sort()).toEqual([
+      "src/old [1].ts",
+      "src/ordinary.ts",
+    ]);
     const rendered = renderReviewContext(context);
     expect(rendered).toContain("-export const value19 = 19;");
+    expect(rendered.match(/-export const ordinary = true;/g)).toHaveLength(1);
     expect(rendered).toContain("src/consumer.ts");
     expect(rendered).not.toContain("export const excluded");
   });
