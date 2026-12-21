@@ -103,10 +103,9 @@ If the selected checkpoint, a repair review in its chain, or a clean merge of th
 base that the chain accepts already covers its commit, including a side commit
 that a covered merge brought in, it does not block handoff, even when it
 finished later, as a hook review of a rebased commit can. Its findings still
-count as blockers. A publication with no recorded coverage, from before schema
-8, cannot account for its untracked findings, so coverage never sets it aside;
-only a newer compatible review can replace it, by the timestamp rule above.
-Failed and running attempts also keep the timestamp rule.
+count as blockers. This rule never sets aside a publication with no recorded
+coverage, from before schema 8, because nothing accounts for its untracked
+findings. Failed and running attempts are outside this rule.
 
 ## Branch policy changes
 
