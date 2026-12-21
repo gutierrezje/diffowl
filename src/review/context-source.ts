@@ -96,7 +96,8 @@ export function createGitContextSource(
   root: string,
   target: { kind: "staged"; indexFile?: string | undefined } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
-  const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
+  // Consume the stage selector explicitly so a path like 0:example.ts stays literal.
+  const treeish = target.kind === "staged" ? ":0:" : `${target.sha}:`;
   const env =
     target.kind === "staged" && target.indexFile ? { GIT_INDEX_FILE: target.indexFile } : {};
   const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths, env);

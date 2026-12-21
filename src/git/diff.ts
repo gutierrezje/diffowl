@@ -1,9 +1,9 @@
 import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, extname, join } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
@@ -220,16 +220,22 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
 export async function openStagedIndex(root: string) {
-  const [{ stdout: index }, { stdout: gitDir }] = await Promise.all([
-    execa("git", ["rev-parse", "--path-format=absolute", "--git-path", "index"], { cwd: root }),
-    execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root }),
+  const [{ stdout: index }, { stdout: worktree }, temp] = await Promise.all([
+    execa("git", ["rev-parse", "--git-path", "index"], { cwd: root }),
+    execa("git", ["rev-parse", "--show-toplevel"], { cwd: root }),
+    realpath(tmpdir()),
   ]);
-  // TMPDIR can point into the worktree, where a concurrent git add could stage the copy.
-  const scratch = await mkdtemp(join(gitDir, "diffowl-index-"));
+  // A worktree-local TMPDIR lets a concurrent git add stage the private copy.
+  const path = relative(await realpath(worktree), temp);
+  const outside = isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`);
+  const parent = outside
+    ? temp
+    : (await execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root })).stdout;
+  const scratch = await mkdtemp(join(parent, "diffowl-index-"));
   const dispose = () => rm(scratch, { recursive: true, force: true });
   try {
     const copy = join(scratch, "index");
-    await copyFile(index, copy).catch((error: NodeJS.ErrnoException) => {
+    await copyFile(resolve(root, index), copy).catch((error: NodeJS.ErrnoException) => {
       // A new repository may not have an index yet. Git treats a missing index as empty.
       if (error.code !== "ENOENT") throw error;
     });
