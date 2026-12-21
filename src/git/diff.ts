@@ -1,9 +1,9 @@
 import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
-import { copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
@@ -220,18 +220,11 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
 export async function openStagedIndex(root: string) {
-  const [{ stdout: index }, { stdout: worktree }, temp] = await Promise.all([
+  const [{ stdout: index }, { stdout: gitDir }] = await Promise.all([
     execa("git", ["rev-parse", "--git-path", "index"], { cwd: root }),
-    execa("git", ["rev-parse", "--show-toplevel"], { cwd: root }),
-    realpath(tmpdir()),
+    execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root }),
   ]);
-  // A worktree-local TMPDIR lets a concurrent git add stage the private copy.
-  const path = relative(await realpath(worktree), temp);
-  const outside = isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`);
-  const parent = outside
-    ? temp
-    : (await execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root })).stdout;
-  const scratch = await mkdtemp(join(parent, "diffowl-index-"));
+  const scratch = await createIndexDirectory(gitDir);
   const dispose = () => rm(scratch, { recursive: true, force: true });
   try {
     const copy = join(scratch, "index");
@@ -244,6 +237,26 @@ export async function openStagedIndex(root: string) {
     await dispose();
     throw error;
   }
+}
+
+async function createIndexDirectory(gitDir: string) {
+  try {
+    return await mkdtemp(join(gitDir, "diffowl-index-"));
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
+    if (error.code !== "EACCES" && error.code !== "EROFS" && error.code !== "EPERM") throw error;
+  }
+  // A read-only checkout needs external scratch space. Never put the copy
+  // where git add could pick it up, including in another linked worktree.
+  const temp = await realpath(tmpdir());
+  for (let dir = temp; ; dir = dirname(dir)) {
+    const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (marker) throw new Error("Set TMPDIR to a directory outside any Git worktree.");
+    if (dir === dirname(dir)) break;
+  }
+  return mkdtemp(join(temp, "diffowl-index-"));
 }
 
 export interface StagedDiffOptions {
