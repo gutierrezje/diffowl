@@ -788,6 +788,28 @@ describe("buildReviewContext", () => {
     }
   });
 
+  it("keeps a private index out of a linked worktree nested under .git", async () => {
+    const main = await createGitRepository();
+    await execa("git", ["commit", "--allow-empty", "-m", "base"], { cwd: main });
+    const linked = join(main, ".git", "checkouts", "topic");
+    await execa("git", ["worktree", "add", "--detach", linked], { cwd: main });
+    const root = await createGitRepository("--separate-git-dir", join(linked, "metadata"));
+    await writeFile(join(root, "value.ts"), "export const value = 1;\n");
+    await execa("git", ["add", "value.ts"], { cwd: root });
+
+    const stageAll = async () => {
+      await execa("git", ["add", "-A"], { cwd: linked });
+      return (await execa("git", ["ls-files", "-z"], { cwd: linked })).stdout;
+    };
+    const before = await stageAll();
+    const index = await openStagedIndex(root);
+    try {
+      expect(await stageAll()).toBe(before);
+    } finally {
+      await index.dispose();
+    }
+  });
+
   it("keeps stale importers connected across a rename", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src"));
