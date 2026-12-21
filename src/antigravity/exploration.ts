@@ -57,14 +57,22 @@ export async function prepareExploration(
   const staged = source.kind === "git-index";
   if (staged !== (review.target.kind === "staged"))
     throw new Error("Antigravity snapshot does not match the review target.");
+  await checkLocalGit(root, signal);
   const listing = await readGitEntries(root, staged ? null : source.sha, {
     signal,
     env: LOCAL_GIT,
   });
-  if (staged && listing !== source.index)
-    throw new Error(
-      "The Git index changed while preparing the Antigravity review. Retry the review.",
-    );
+  if (staged) {
+    if (!source.indexFile) throw new Error("Antigravity requires a pinned Git index.");
+    const pinned = await readGitEntries(root, null, {
+      signal,
+      env: { ...LOCAL_GIT, GIT_INDEX_FILE: source.indexFile },
+    });
+    if (listing !== pinned)
+      throw new Error(
+        "The Git index changed while preparing the Antigravity review. Retry the review.",
+      );
+  }
   const files = new Map<string, string>();
   const shouldReviewFile = reviewFileFilter(review.config);
   for (const { mode, path, oid } of gitFileEntries(listing)) {
@@ -162,12 +170,34 @@ function invalidRequests(message: string): ClosedReview {
   return { kind: "invalid", issues: [{ locator: "requests", message }] };
 }
 
+// Older Git ignores GIT_NO_LAZY_FETCH. It can still explore a full clone safely.
+async function checkLocalGit(root: string, signal: AbortSignal) {
+  const options = { cwd: root, cancelSignal: signal, reject: false } as const;
+  const probe = await execa("git", ["--no-lazy-fetch", "--version"], options);
+  if (probe.exitCode === 0) return;
+  const config = await execa(
+    "git",
+    [
+      "config",
+      "--name-only",
+      "--get-regexp",
+      "^(extensions[.]partialclone|remote[.].*[.](promisor|partialclonefilter))$",
+    ],
+    options,
+  );
+  if (config.exitCode !== 1)
+    throw new Error(
+      "Antigravity exploration in a partial clone requires Git with --no-lazy-fetch. Upgrade Git or use --depth shallow.",
+    );
+}
+
 // The bulk reader drains skipped blobs. Check sizes first so a single oversized
 // object cannot force a multi-gigabyte read.
 async function limitBlobs(root: string, entries: Map<string, string>, signal: AbortSignal) {
   if (!entries.size) return entries;
-  const { stdout } = await execa("git", ["--no-lazy-fetch", "cat-file", "--batch-check"], {
+  const { stdout } = await execa("git", ["cat-file", "--batch-check"], {
     cwd: root,
+    env: LOCAL_GIT,
     cancelSignal: signal,
     input: [...entries.values()].join("\n") + "\n",
   });

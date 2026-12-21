@@ -34,7 +34,7 @@ interface ContextSourceBase {
 
 export interface GitIndexContextSource extends ContextSourceBase {
   kind: "git-index";
-  index?: string | undefined;
+  indexFile?: string | undefined;
 }
 
 export interface GitCommitContextSource extends ContextSourceBase {
@@ -94,35 +94,25 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
 
 export function createGitContextSource(
   root: string,
-  target: { kind: "staged"; index?: string | undefined } | { kind: "commit"; sha: string },
+  target: { kind: "staged"; indexFile?: string | undefined } | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   const treeish = target.kind === "staged" ? ":" : `${target.sha}:`;
-  const pinned =
-    target.kind === "staged" && target.index !== undefined
-      ? new Map(Array.from(gitFileEntries(target.index), (entry) => [entry.path, entry]))
-      : undefined;
-  const fileModes = async (paths: readonly string[]) => {
-    if (!pinned) return readGitFileModes(root, target, paths);
-    const modes = new Map<string, string>();
-    for (const path of paths) {
-      const entry = pinned.get(path);
-      if (entry) modes.set(path, entry.mode);
-    }
-    return modes;
-  };
+  const env =
+    target.kind === "staged" && target.indexFile ? { GIT_INDEX_FILE: target.indexFile } : {};
+  const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths, env);
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
-    const object = pinned ? pinned.get(path)?.oid : `${treeish}${path}`;
-    if (!object)
-      return { status: "skipped", reason: "Git object unavailable in the staged snapshot" };
+    const object = `${treeish}${path}`;
     try {
       const { stdout: sizeOutput } = await execa("git", ["cat-file", "-s", object], {
         cwd: root,
+        env,
       });
       const size = Number(sizeOutput.trim());
       if (Number.isFinite(size) && size > maxBytes) return tooLarge(size, maxBytes);
 
       const { stdout } = await execa("git", ["cat-file", "blob", object], {
         cwd: root,
+        env,
         maxBuffer: maxBytes,
         stripFinalNewline: false,
       });
@@ -135,17 +125,14 @@ export function createGitContextSource(
   if (target.kind === "staged") {
     return {
       kind: "git-index",
-      index: target.index,
+      indexFile: target.indexFile,
       read,
       fileModes,
       readModules(entries, maxBytes, signal) {
         return readGitModules(root, entries, maxBytes, signal);
       },
       async listModules(signal) {
-        return parseModuleList(
-          target.index ?? (await readGitEntries(root, null, { signal })),
-          signal,
-        );
+        return parseModuleList(await readGitEntries(root, null, { signal, env }), signal);
       },
     };
   }
@@ -168,6 +155,7 @@ async function readGitFileModes(
   root: string,
   target: { kind: "staged" } | { kind: "commit"; sha: string },
   paths: readonly string[],
+  env: NodeJS.ProcessEnv,
 ): Promise<ReadonlyMap<string, string>> {
   const modes = new Map<string, string>();
   const readBatch = async (batch: string[]) => {
@@ -180,7 +168,7 @@ async function readGitFileModes(
       const { stdout } = await execa(
         "git",
         ["--no-literal-pathspecs", ...args, "--", ...batch.map((path) => `:(top,literal)${path}`)],
-        { cwd: root, stripFinalNewline: false, maxBuffer: 2 * 1024 * 1024, timeout: 10_000 },
+        { cwd: root, env, stripFinalNewline: false, maxBuffer: 2 * 1024 * 1024, timeout: 10_000 },
       );
       const requested = new Set(batch);
       const pattern =

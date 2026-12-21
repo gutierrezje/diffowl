@@ -5,7 +5,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedDiff,
-  withStagedIndex,
+  openStagedIndex,
   parseDiffPatches,
   type DiffFile,
   type DiffResult,
@@ -14,7 +14,6 @@ import { extractAstSymbols } from "./ast/index.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
-  readGitEntries,
   toPosixGitPath,
   type ReviewContextSource,
 } from "./context-source.js";
@@ -26,7 +25,6 @@ import type {
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
 import type { ReviewTarget } from "./target.js";
-import type { ReviewBackend } from "./backend-selection.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
 export type {
@@ -77,11 +75,14 @@ export async function buildReviewContext(
   config: DiffOwlConfig,
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
-  return buildReviewContextFromDiff(
-    await loadReviewSnapshot(getProjectRoot(), target),
-    config,
-    depth,
-  );
+  const root = getProjectRoot();
+  const index = target.kind === "staged" ? await openStagedIndex(root) : undefined;
+  try {
+    const snapshot = await loadReviewSnapshot(root, target, index?.path);
+    return await buildReviewContextFromDiff(snapshot, config, depth);
+  } finally {
+    await index?.dispose();
+  }
 }
 
 const MERGE_SCOPE_NOTE =
@@ -90,33 +91,19 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
-  reviewer?: { backend: ReviewBackend; depth: ReviewContextDepth },
+  indexFile?: string,
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
-    case "staged": {
-      // Only Antigravity's read/search protocol needs a complete pinned blob inventory.
-      const pin = reviewer?.backend === "antigravity" && reviewer.depth === "default";
-      const { index, diff } = pin
-        ? await withStagedIndex(root, async (env) => {
-            const diff = await getStagedDiff(root, { env });
-            // A truncated diff can still reach the reviewer without any parsed files.
-            const index =
-              diff.files.length || diff.diagnostics?.length
-                ? await readGitEntries(root, null, { env })
-                : undefined;
-            return { diff, index };
-          })
-        : { diff: await getStagedDiff(root), index: undefined };
+    case "staged":
       return {
         root,
         target,
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff,
-        source: createGitContextSource(root, { kind: "staged", index }),
+        diff: await getStagedDiff(root, indexFile ? { env: { GIT_INDEX_FILE: indexFile } } : {}),
+        source: createGitContextSource(root, { kind: "staged", indexFile }),
       };
-    }
     case "commit":
     case "last-commit": {
       const comparison = await getCommitComparison(

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { execa } from "execa";
 import typescript from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openStagedIndex } from "../git/diff.js";
 import { resetSharedDiffOwlDirForTests } from "../git/state-root.js";
 import * as moduleBindings from "./ast/module-bindings.js";
 import {
@@ -758,7 +759,7 @@ describe("buildReviewContext", () => {
     }
   });
 
-  it("keeps a relative temporary index rooted at the invoking directory", async () => {
+  it("keeps the pinned index outside the worktree and preserves the original staged content", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src", "scratch"), { recursive: true });
     await writeFile(join(root, "value.ts"), "export const value = 2;\n");
@@ -768,13 +769,20 @@ describe("buildReviewContext", () => {
       vi.stubEnv("TMPDIR", "scratch");
       vi.stubEnv("TEMP", "scratch");
       vi.stubEnv("TMP", "scratch");
-      const snapshot = await loadReviewSnapshot(
-        root,
-        { kind: "staged" },
-        { backend: "antigravity", depth: "default" },
-      );
-      expect(snapshot.diff.files.map((file) => file.path)).toEqual(["value.ts"]);
-      expect(await snapshot.source.read("value.ts", 100)).toMatchObject({ status: "loaded" });
+      const index = await openStagedIndex(root);
+      try {
+        const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+        await writeFile(join(root, "value.ts"), "export const value = 3;\n");
+        await execa("git", ["add", "."], { cwd: root });
+        expect((await execa("git", ["ls-files"], { cwd: root })).stdout).toBe("value.ts");
+        expect(snapshot.diff.files.map((file) => file.path)).toEqual(["value.ts"]);
+        expect(await snapshot.source.read("value.ts", 100)).toEqual({
+          status: "loaded",
+          content: "export const value = 2;\n",
+        });
+      } finally {
+        await index.dispose();
+      }
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1542,47 +1550,22 @@ describe("buildReviewContext", () => {
   });
 
   it("does not list block-scoped const declarations as file symbols", async () => {
-    const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
-    tempDirs.push(root);
+    const root = await createGitRepository();
+    await mkdir(join(root, "src"));
+    const file = join(root, "src/example.ts");
+    const calculateTotal = (tax: number) =>
+      [
+        "export function calculateTotal(value: number) {",
+        `  const localTax = ${tax};`,
+        "  return value + localTax;",
+        "}",
+        "",
+      ].join("\n");
+    await writeFile(file, calculateTotal(1));
+    await commitAll(root, "initial");
+    await writeFile(file, calculateTotal(2));
+    await execa("git", ["add", "src/example.ts"], { cwd: root });
     process.chdir(root);
-
-    await execa("git", ["init"]);
-    await mkdir("src");
-    await writeFile(
-      "src/example.ts",
-      [
-        "export function calculateTotal(value: number) {",
-        "  const localTax = 1;",
-        "  return value + localTax;",
-        "}",
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    await execa("git", ["add", "."]);
-    await execa("git", [
-      "-c",
-      "user.name=DiffOwl Test",
-      "-c",
-      "user.email=diffowl@example.test",
-      "commit",
-      "-m",
-      "initial",
-    ]);
-
-    await writeFile(
-      "src/example.ts",
-      [
-        "export function calculateTotal(value: number) {",
-        "  const localTax = 2;",
-        "  return value + localTax;",
-        "}",
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    await execa("git", ["add", "src/example.ts"]);
-
     const context = await buildReviewContext({ kind: "staged" }, config);
     const symbols = context.changedFiles[0]!.symbols;
 

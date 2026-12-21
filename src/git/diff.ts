@@ -3,7 +3,7 @@ import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, extname, join, resolve } from "node:path";
+import { basename, delimiter, extname, join } from "node:path";
 import { z } from "zod";
 import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
@@ -219,25 +219,24 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 }
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
-export async function withStagedIndex<T>(
-  root: string,
-  read: (env: NodeJS.ProcessEnv) => Promise<T>,
-) {
-  const { stdout: index } = await execa(
-    "git",
-    ["rev-parse", "--path-format=absolute", "--git-path", "index"],
-    { cwd: root },
-  );
-  const scratch = await mkdtemp(resolve(tmpdir(), "diffowl-index-"));
+export async function openStagedIndex(root: string) {
+  const [{ stdout: index }, { stdout: gitDir }] = await Promise.all([
+    execa("git", ["rev-parse", "--path-format=absolute", "--git-path", "index"], { cwd: root }),
+    execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root }),
+  ]);
+  // TMPDIR can point into the worktree, where a concurrent git add could stage the copy.
+  const scratch = await mkdtemp(join(gitDir, "diffowl-index-"));
+  const dispose = () => rm(scratch, { recursive: true, force: true });
   try {
     const copy = join(scratch, "index");
     await copyFile(index, copy).catch((error: NodeJS.ErrnoException) => {
       // A new repository may not have an index yet. Git treats a missing index as empty.
       if (error.code !== "ENOENT") throw error;
     });
-    return await read({ GIT_INDEX_FILE: copy });
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+    return { path: copy, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
   }
 }
 
