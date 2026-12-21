@@ -3,7 +3,17 @@ import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { z } from "zod";
 import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
 
@@ -224,12 +234,30 @@ export async function openStagedIndex(root: string) {
     execa("git", ["rev-parse", "--git-path", "index"], { cwd: root }),
     execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root }),
   ]);
-  const scratch = await createIndexDirectory(gitDir);
+  const original = resolve(root, index);
+  const metadata = await realpath(gitDir);
+  if (await outsideWorktrees(root, metadata)) {
+    try {
+      return await copyIndex(original, metadata);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
+      if (!["EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(String(error.code)))
+        throw error;
+    }
+  }
+  const temp = await realpath(tmpdir());
+  if (!(await outsideWorktrees(root, temp)))
+    throw new Error("Set TMPDIR to a directory outside any Git worktree.");
+  return copyIndex(original, temp);
+}
+
+async function copyIndex(original: string, parent: string) {
+  const scratch = await mkdtemp(join(parent, "diffowl-index-"));
   const dispose = () => rm(scratch, { recursive: true, force: true });
   try {
     const copy = join(scratch, "index");
-    await copyFile(resolve(root, index), copy).catch((error: NodeJS.ErrnoException) => {
-      // A new repository may not have an index yet. Git treats a missing index as empty.
+    await copyFile(original, copy).catch((error: NodeJS.ErrnoException) => {
+      // Git treats an absent index in a new repository as empty.
       if (error.code !== "ENOENT") throw error;
     });
     return { path: copy, dispose };
@@ -239,24 +267,23 @@ export async function openStagedIndex(root: string) {
   }
 }
 
-async function createIndexDirectory(gitDir: string) {
-  try {
-    return await mkdtemp(join(gitDir, "diffowl-index-"));
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error)) throw error;
-    if (error.code !== "EACCES" && error.code !== "EROFS" && error.code !== "EPERM") throw error;
-  }
-  // A read-only checkout needs external scratch space. Never put the copy
-  // where git add could pick it up, including in another linked worktree.
-  const temp = await realpath(tmpdir());
-  for (let dir = temp; ; dir = dirname(dir)) {
+// A concurrent git add must never collect the private index. Separate Git
+// directories and temporary directories can both lie inside other checkouts.
+async function outsideWorktrees(root: string, parent: string) {
+  if (parent.split(sep).includes(".git")) return true;
+  for (let dir = parent; ; dir = dirname(dir)) {
     const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (marker) throw new Error("Set TMPDIR to a directory outside any Git worktree.");
+    if (marker) return false;
     if (dir === dirname(dir)) break;
   }
-  return mkdtemp(join(temp, "diffowl-index-"));
+  // An explicit worktree can lack a .git marker.
+  const { stdout: bare } = await execa("git", ["rev-parse", "--is-bare-repository"], { cwd: root });
+  if (bare === "true") return true;
+  const { stdout } = await execa("git", ["rev-parse", "--show-toplevel"], { cwd: root });
+  const path = relative(await realpath(stdout), parent);
+  return path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
 }
 
 export interface StagedDiffOptions {
