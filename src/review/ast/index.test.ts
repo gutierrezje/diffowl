@@ -101,25 +101,30 @@ it("ignores a position-only deletion before an unchanged declaration list", asyn
   expect(result.astSymbols).toEqual([]);
 });
 
-it("keeps the owner of a deleted initializer across single and multiple bindings", async () => {
-  const created = await analyzeSource(
-    "api.ts",
-    "const\n  b = 1,\n  a = base\n",
-    [2],
-    new Map([[4, ["    + adjustment"]]]),
-  );
-  expect(created.astSymbols.map((symbol) => symbol.name)).toEqual(["b", "a"]);
-  const reduced = await analyzeSource(
-    "api.ts",
-    "const\n  a = base\n",
-    [],
-    new Map([
-      [2, ["  b = 1,"]],
-      [3, ["    + adjustment"]],
-    ]),
-  );
-  expect(reduced.astSymbols).toMatchObject([{ name: "a", text: "const\n  a = base" }]);
-});
+it.each(["", ";\n"])(
+  "keeps the owner of a deleted initializer across declaration shapes with suffix %j",
+  async (suffix) => {
+    const created = await analyzeSource(
+      "api.ts",
+      "const\n  b = 1,\n  a = base\n" + suffix,
+      [2],
+      new Map([[4, ["    + adjustment"]]]),
+    );
+    expect(created.astSymbols.map((symbol) => symbol.name)).toEqual(["b", "a"]);
+    const reduced = await analyzeSource(
+      "api.ts",
+      "const\n  a = base\n" + suffix,
+      [],
+      new Map([
+        [2, ["  b = 1,"]],
+        [3, ["    + adjustment"]],
+      ]),
+    );
+    expect(reduced.astSymbols).toMatchObject([
+      { name: "a", text: ("const\n  a = base\n" + suffix).trimEnd() },
+    ]);
+  },
+);
 
 it("accounts for original source beyond the size bound", async () => {
   const analysis = await analyzeSource(

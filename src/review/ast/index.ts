@@ -217,7 +217,7 @@ async function compareOriginal(
 ) {
   const before: string[] = [];
   // Indexed by original line number. A removed line has no surviving position.
-  const surviving = new Map<number, number>();
+  const surviving = new Map<number, { anchor: number; deletedBefore: number }>();
   let deletedBytes = 0;
   for (const [index, text] of content.split("\n").entries()) {
     const anchor = index + 1;
@@ -231,7 +231,7 @@ async function compareOriginal(
     }
     if (!added.has(anchor)) {
       before.push(text);
-      surviving.set(before.length, anchor);
+      surviving.set(before.length, { anchor, deletedBefore: before.length - surviving.size - 1 });
     }
   }
   const original = before.join("\n");
@@ -242,7 +242,7 @@ async function compareOriginal(
   const starts = lineStarts(original);
   for (const { name, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
     if (sharedPrefix) {
-      const line = surviving.get(lineNumber(starts, from));
+      const line = surviving.get(lineNumber(starts, from))?.anchor;
       if (line !== undefined) {
         const key = `${line}:${name}`;
         const prefixes = priorPrefixes.get(key) ?? new Set<string>();
@@ -252,12 +252,15 @@ async function compareOriginal(
     }
     const start = lineNumber(starts, from);
     const last = lineNumber(starts, from + original.slice(from, to).trimEnd().length - 1);
-    if (surviving.has(start) && surviving.has(last)) continue;
+    // A statement's boundaries can both survive a deletion inside its initializer.
+    const left = surviving.get(start);
+    const right = surviving.get(last);
+    if (left && right && left.deletedBefore === right.deletedBefore) continue;
     // Match the surviving binding even when a list becomes a single declaration or vice versa.
     let first = bindingFrom === undefined ? start : lineNumber(starts, bindingFrom);
     while (first <= last && !surviving.has(first)) first++;
     if (first > last) continue;
-    const anchor = surviving.get(first)!;
+    const { anchor } = surviving.get(first)!;
     const names = owners.get(anchor) ?? new Set<string>();
     names.add(name);
     owners.set(anchor, names);
