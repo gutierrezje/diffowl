@@ -10,6 +10,7 @@ import {
   parseDiff,
   parseDiffPatches,
   unescapePath,
+  type DiffPatch,
   type DiffResult,
 } from "./patch.js";
 
@@ -196,8 +197,8 @@ async function readCommittedDiff(
   const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
   if (!includePath) return diff;
 
-  // A rename out of scope still removes an included file. Select the deletions
-  // locally so large moves cannot exhaust the OS command-line limit.
+  // A rename out of scope still removes an included file. Request just these
+  // deletions so unrelated renames cannot consume the patch budget.
   const removed = new Set<string>();
   for (const file of diff.files) {
     if (file.status === "renamed" && !includePath(file.path) && includePath(file.oldPath)) {
@@ -205,24 +206,54 @@ async function readCommittedDiff(
     }
   }
   if (removed.size === 0) return diff;
-  const deletions = await collectGitDiff(
-    [...command, "--no-renames", "--diff-filter=D"],
-    cwd,
-    options,
-  );
-  const extra = parseDiffPatches(deletions.stdout, {
-    truncated: deletions.diagnostics.length > 0,
-    confirmedEmptyId: deletions.confirmedEmptyId,
-  }).filter((patch) => removed.has(patch.file.path));
-  if (deletions.diagnostics.length === 0 && extra.length !== removed.size) {
-    throw new Error("Git did not return every deletion for files renamed out of review scope.");
+  const extra: DiffPatch[] = [];
+  const diagnostics = [...raw.diagnostics];
+  let remaining = MAX_DIFF_OUTPUT_BYTES;
+  for (const paths of literalPathBatches(removed)) {
+    const deletions = await collectGitDiff(
+      [...command, "--no-renames", "--diff-filter=D", "--", ...paths],
+      cwd,
+      { ...options, maxBuffer: Math.max(1, remaining) },
+    );
+    const truncated = deletions.diagnostics.length > 0;
+    const patches = parseDiffPatches(deletions.stdout, {
+      truncated,
+      confirmedEmptyId: deletions.confirmedEmptyId,
+    });
+    if (!truncated && patches.length !== paths.length) {
+      throw new Error("Git did not return every deletion for files renamed out of review scope.");
+    }
+    extra.push(...patches);
+    if (truncated) {
+      diagnostics.push(...deletions.diagnostics);
+      break;
+    }
+    remaining -= Buffer.byteLength(deletions.stdout);
   }
   return {
     ...diff,
     files: [...diff.files, ...extra.map((patch) => patch.file)],
     patches: [...(diff.patches ?? []), ...extra],
-    diagnostics: [...raw.diagnostics, ...deletions.diagnostics],
+    diagnostics,
   };
+}
+
+function* literalPathBatches(paths: Set<string>) {
+  // Leave room for Git's flags and argument quoting under Windows' 32K limit.
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const path of paths) {
+    const spec = `:(top,literal)${path}`;
+    const size = Buffer.byteLength(spec) + 3;
+    if (batch.length && bytes + size > 24 * 1024) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(spec);
+    bytes += size;
+  }
+  if (batch.length) yield batch;
 }
 
 export async function resolveDefaultBranchRef(cwd?: string): Promise<string> {
@@ -437,12 +468,14 @@ async function collectGitDiff(
   cwd?: string,
   {
     timeoutMs,
+    maxBuffer = MAX_DIFF_OUTPUT_BYTES,
     env,
     legacyFormat,
     records,
     recordPrefix,
   }: {
     timeoutMs?: number;
+    maxBuffer?: number;
     env?: NodeJS.ProcessEnv;
     legacyFormat?: boolean;
     records?: Hash;
@@ -463,7 +496,7 @@ async function collectGitDiff(
     ...options,
   ];
   const spawnOptions: GitDiffSpawnOptions = {
-    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    maxBuffer,
     stripFinalNewline: false,
   };
   if (records) spawnOptions.stdout = { transform: separateRawRecords(records, recordPrefix) };

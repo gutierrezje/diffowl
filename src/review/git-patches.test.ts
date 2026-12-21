@@ -15,16 +15,18 @@ afterEach(async () => {
 });
 
 describe("Git patches in the default review context", () => {
-  it.each(["original", "deletion"])(
-    "keeps known removals and flags a truncated %s diff",
+  it.each(["original", "deletion", "unrelated"])(
+    "keeps known removals when the %s patch exceeds the Git output limit",
     async (large) => {
       const { root, git, put } = await createRepository();
       await git("config", "diff.renames", "true");
       const oversized = ("x".repeat(220) + "\n").repeat(10_000);
+      if (large === "unrelated") await put("0.test.ts", oversized);
       await put("a.ts", large === "deletion" ? oversized : "export const value = 1;\n");
       await git("add", "-A");
       await git("commit", "-qm", "base");
       await git("mv", "a.ts", "a.test.ts");
+      if (large === "unrelated") await git("mv", "0.test.ts", "1.test.ts");
       await put("z.test.ts", large === "original" ? oversized : "export {};\n");
       await git("add", "-A");
       await git("commit", "-qm", "move out of scope");
@@ -33,9 +35,35 @@ describe("Git patches in the default review context", () => {
       const snapshot = await loadReviewSnapshot(root, { kind: "last-commit" }, config);
       const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
       expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["a.ts"]);
-      expect(context.degradations).toContainEqual({ code: "diff-output-truncated", count: 1 });
+      if (large === "unrelated") expect(snapshot.diff.diagnostics).toEqual([]);
+      else expect(context.degradations).toContainEqual({ code: "diff-output-truncated", count: 1 });
     },
   );
+
+  it("keeps every removal when the old paths exceed a Windows command line", async () => {
+    const { root, git, put } = await createRepository();
+    await git("config", "diff.renames", "true");
+    const names = Array.from({ length: 300 }, (_, i) => `${"x".repeat(105)}-${i}.ts`);
+    // Populate the index directly so the test does not need hundreds of files on disk.
+    await put("sample", "export const value = 1;\n");
+    const blob = await git("hash-object", "-w", "sample");
+    await execa("git", ["update-index", "--index-info"], {
+      cwd: root,
+      input: names.map((name) => `100644 ${blob}\tsrc/${name}\n`).join(""),
+    });
+    await git("commit", "-qm", "base");
+    await git("read-tree", "--empty");
+    await git("read-tree", "--prefix=dist/", "HEAD:src");
+    await git("commit", "-qm", "move to dist");
+
+    const config = DiffOwlConfigSchema.parse({});
+    const { diff } = await loadReviewSnapshot(root, { kind: "base", ref: "HEAD~" }, config);
+    const deleted = diff.files.filter((file) => file.status === "deleted");
+    expect(deleted.map((file) => file.path).sort()).toEqual(
+      names.map((name) => `src/${name}`).sort(),
+    );
+    expect(diff.diagnostics).toEqual([]);
+  });
 
   it("reviews a committed deletion without edits at the excluded rename destination", async () => {
     const { root, git, put } = await createRepository();
