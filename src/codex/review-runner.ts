@@ -762,8 +762,13 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       attachErrorCause(error, { diagnostic });
     }
   };
-  if (close === undefined || invalidClose(close)) {
-    const teardown = new CodexTeardownError(close ?? null, closeElapsedMs);
+  const pidAliveAfterClose = pid === undefined ? null : isPidAlive(pid);
+  if (close === undefined || invalidClose(close) || pidAliveAfterClose) {
+    const teardown = new CodexTeardownError(
+      close ?? null,
+      closeElapsedMs,
+      pidAliveAfterClose === true,
+    );
     if (closeError !== undefined) attachErrorCause(teardown, { diagnostic: closeError });
     if (failure !== undefined && !(failure instanceof ReviewCancelledError)) {
       attachErrorCause(failure, { diagnostic: teardown });
@@ -837,7 +842,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     repositoryAfterCloseSha256: repositoryAfterClose?.sha256 ?? null,
     repositoryStatus,
     pid: pid ?? null,
-    pidAliveAfterClose: pid === undefined ? null : isPidAlive(pid),
+    pidAliveAfterClose,
     close: close ?? null,
     interrupt: interruptEvidence ?? null,
     interruptAcknowledged: interruptEvidence?.acknowledgementReceived ?? false,
@@ -860,7 +865,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   if (cancelled !== undefined) {
     if (close === undefined || pid === undefined)
       throw new ReviewCancelledError("Review cancelled by user.");
-    if (isPidAlive(pid)) throw new CodexTeardownError(close, closeElapsedMs, true);
     const error = new CodexReviewCancelledError(
       cancelled.threadId,
       cancelled.turnId,
@@ -882,11 +886,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     pid === undefined
   ) {
     const error = protocolError("review completion");
-    attachFailure(error);
-    throw error;
-  }
-  if (isPidAlive(pid)) {
-    const error = new CodexTeardownError(close, closeElapsedMs, true);
     attachFailure(error);
     throw error;
   }

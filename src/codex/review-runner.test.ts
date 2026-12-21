@@ -933,6 +933,35 @@ describe("executeCodexReview", () => {
     expect(telemetry.snapshot().terminal?.phase).toBe("completion");
   });
 
+  it("attributes a still-live PID after cancellation to shutdown", async () => {
+    const controller = new AbortController();
+    const telemetry = createReviewExecutionTelemetry();
+    const kill = process.kill;
+    // Simulate a successful liveness probe without changing real termination signals.
+    const probe = vi
+      .spyOn(process, "kill")
+      .mockImplementation((pid, signal) => (signal === 0 ? true : kill(pid, signal)));
+    try {
+      const error = await executeCodexReview({
+        ...makeInput("cancel-active"),
+        signal: controller.signal,
+        onTelemetry: (event) => telemetry.record(event),
+        onProgress: (event) => {
+          if (event.type === "output") controller.abort();
+        },
+      }).catch((cause: unknown) => cause);
+      expect(error).toMatchObject({
+        kind: "teardown-failed",
+        message: expect.stringContaining("process still alive"),
+      });
+      telemetry.record({ type: "terminal", outcome: "failed" });
+      expect(telemetry.snapshot().terminal?.phase).toBe("completion");
+      expect(getCodexReviewFailureEvidence(error)).toMatchObject({ pidAliveAfterClose: true });
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("still closes when a frozen error cannot accept another callback failure", async () => {
     const original = Object.freeze(new Error("progress failed"));
     await expect(

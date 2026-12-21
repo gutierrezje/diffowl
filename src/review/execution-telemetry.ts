@@ -55,7 +55,6 @@ export const ReviewExecutionTelemetrySchema = z
     updatedAt: z.string(),
     completedAt: z.string().nullable(),
     activePhase: ReviewExecutionPhaseSchema.nullable(),
-    pendingFailurePhase: ReviewExecutionPhaseSchema.nullable().optional(),
     terminal: z
       .object({
         outcome: ReviewExecutionTerminalOutcomeSchema,
@@ -163,21 +162,22 @@ export function finishPersistedReviewExecutionTelemetry(
       (telemetry.provider.window.kind === "active" ? elapsedSinceUpdateMs : 0),
     window: { kind: "closed" } as const,
   };
-  const { pendingFailurePhase, ...snapshot } = telemetry;
+  const lastPhase = transitions.at(-1)?.phase ?? telemetry.activePhase;
   return ReviewExecutionTelemetrySchema.parse({
-    ...snapshot,
+    ...telemetry,
+    activePhase: lastPhase,
     updatedAt: completedAt,
     completedAt,
     transitions,
     terminal: {
       outcome,
-      phase: pendingFailurePhase === undefined ? telemetry.activePhase : pendingFailurePhase,
+      phase: telemetry.activePhase,
       at: completedAt,
     },
     activity: {
       ...telemetry.activity,
       status:
-        telemetry.activePhase === "completion" || telemetry.activePhase === "persistence"
+        lastPhase === "completion" || lastPhase === "persistence"
           ? telemetry.activity.status
           : providerActivityStatus(
               telemetry.activity.lastAt !== null,
@@ -394,8 +394,12 @@ export function createReviewExecutionTelemetry(
         startedAt: started.wallTime,
         updatedAt: reading.wallTime,
         completedAt: terminal?.at ?? null,
-        activePhase,
-        pendingFailurePhase: terminal === null ? pendingFailurePhase : undefined,
+        // Version 1 journals recover a pending failure from activePhase. The last
+        // transition times cleanup separately until the terminal record owns the failure.
+        activePhase:
+          terminal === null && pendingFailurePhase !== undefined
+            ? pendingFailurePhase
+            : activePhase,
         terminal,
         transitions: snapshotTransitions,
         activity: {
