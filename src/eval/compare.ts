@@ -107,6 +107,11 @@ export function compareEvalResults(
   assertComparableResults(reference, current);
 
   const warnings: string[] = [];
+  if (reference.manifest.backend !== current.manifest.backend) {
+    warnings.push(
+      `Backend differs: reference ${reference.manifest.backend}, current ${current.manifest.backend}.`,
+    );
+  }
   if (reference.manifest.model !== current.manifest.model) {
     warnings.push(
       `Model differs: reference ${reference.manifest.model}, current ${current.manifest.model}.`,

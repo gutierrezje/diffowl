@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -97,6 +97,90 @@ describe("repository guard", () => {
     );
   });
 
+  it("guards existing files when the project is below the Git root", async () => {
+    vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+    const directory = await repository();
+    const project = join(directory, "pkg");
+    await mkdir(project);
+    await writeFile(join(directory, ".gitignore"), "*.ignored\n.diffowl/\n");
+    const files = ["local.ts", "../root.ts", "local.ignored", "../root.ignored"];
+    for (const file of files) await writeFile(join(project, file), "before");
+    const before = await captureRepositoryState(project, { ignoredPaths: "metadata" });
+    await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
+    await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "another review");
+    await writeFile(join(directory, ".diffowl", "state.db"), "state");
+    const sibling = join(directory, "other", ".diffowl");
+    await mkdir(join(sibling, "reviews"), { recursive: true });
+    await writeFile(join(sibling, "state.db"), "state");
+    await writeFile(join(sibling, "reviews", "other.md"), "another review");
+    for (const file of files) await writeFile(join(project, file), "after");
+    const after = await captureRepositoryState(project, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({
+      kind: "changed",
+      changedPaths: files.sort(),
+    });
+  });
+
+  it("excludes untracked server output but guards tracked files with runtime names", async () => {
+    const directory = await repository();
+    const state = join(directory, ".diffowl");
+    await mkdir(state);
+    await writeFile(join(state, "server.pid"), "1");
+    await git(directory, ["add", ".diffowl/server.pid"]);
+    await git(directory, ["commit", "-qm", "track server record"]);
+    const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    await writeFile(join(state, "server.pid"), "2");
+    await writeFile(join(state, "server.lock"), "");
+    const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({
+      kind: "changed",
+      changedPaths: [".diffowl/server.pid"],
+    });
+    await git(directory, ["rm", "--cached", ".diffowl/server.pid"]);
+    await mkdir(join(directory, ".git", "info"), { recursive: true });
+    for (const ignore of ["", ".diffowl/\n"]) {
+      await writeFile(join(directory, ".git", "info", "exclude"), ignore);
+      const removed = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(before, removed)).toEqual({
+        kind: "changed",
+        changedPaths: [".diffowl/server.pid"],
+      });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not open an ignored replacement after a staged rename",
+    async () => {
+      const directory = await repository();
+      await git(directory, ["mv", "tracked.txt", "renamed.txt"]);
+      await writeFile(join(directory, ".gitignore"), "tracked.txt\n");
+      await writeFile(join(directory, "tracked.txt"), "private", { mode: 0 });
+      const snapshot = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(snapshot.entries).toContainEqual(
+        expect.objectContaining({ path: "tracked.txt", status: "R " }),
+      );
+      await utimes(join(directory, "renamed.txt"), 1, 1);
+      const touched = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(snapshot, touched)).toEqual({ kind: "unchanged" });
+    },
+  );
+
+  it("does not blame unchanged ignored paths for an index-only change", async () => {
+    const directory = await repository();
+    await writeFile(join(directory, ".gitignore"), "private\n");
+    await writeFile(join(directory, "private"), "ignored");
+    const snapshot = async (staged: string) => {
+      await writeFile(join(directory, "tracked.txt"), staged);
+      await git(directory, ["add", "tracked.txt"]);
+      await writeFile(join(directory, "tracked.txt"), "working copy");
+      return captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    };
+    expect(compareRepositoryStates(await snapshot("first"), await snapshot("second"))).toEqual({
+      kind: "changed",
+      changedPaths: ["<Git diff>"],
+    });
+  });
+
   it("reports a commit-only mutation through the HEAD sentinel", async () => {
     const directory = await repository();
     const before = await captureRepositoryState(directory);
@@ -182,8 +266,8 @@ describe("repository guard", () => {
     const omitted = await captureRepositoryState(directory);
     expect(omitted.paths).not.toContain("ignored.txt");
 
-    const included = await captureRepositoryState(directory, { includeIgnoredPaths: true });
-    const includedAgain = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const included = await captureRepositoryState(directory, { ignoredPaths: "content" });
+    const includedAgain = await captureRepositoryState(directory, { ignoredPaths: "content" });
     expect(included).toEqual(includedAgain);
     expect(included.entries).toContainEqual({
       path: "ignored.txt",
@@ -192,15 +276,43 @@ describe("repository guard", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "checks ignored permissions without opening private files or counting concurrent reports",
+    async () => {
+      const directory = await repository();
+      await writeFile(join(directory, ".gitignore"), "tool\n.diffowl/\n");
+      const tool = join(directory, "tool");
+      await writeFile(tool, "exit 0\n", { mode: 0o100 });
+      const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      await mkdir(join(directory, ".diffowl", "reviews"), { recursive: true });
+      await writeFile(join(directory, ".diffowl", "reviews", "other.md"), "concurrent review");
+      for (const output of [
+        "active-hook-review.json.123.tmp",
+        ".hook.log.70ed4e71-0b1c-48ee-8335-b7303388d51e.tmp",
+        "server.lock",
+        "server.pid",
+        "server.pid.70ed4e71-0b1c-48ee-8335-b7303388d51e",
+      ])
+        await writeFile(join(directory, ".diffowl", output), "runtime state");
+      await writeFile(join(directory, ".diffowl", "preferences.yml"), "backend: codex\n");
+      await chmod(tool, 0o000);
+      const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+      expect(compareRepositoryStates(before, after)).toEqual({
+        kind: "changed",
+        changedPaths: [".diffowl/preferences.yml", "tool"],
+      });
+    },
+  );
+
   it("detects content changes inside an explicitly included ignored directory", async () => {
     const directory = await repository();
     await writeFile(join(directory, ".gitignore"), "ignored/\n");
     await mkdir(join(directory, "ignored"));
     await writeFile(join(directory, "ignored", "child.txt"), "before");
 
-    const before = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const before = await captureRepositoryState(directory, { ignoredPaths: "content" });
     await writeFile(join(directory, "ignored", "child.txt"), "after");
-    const after = await captureRepositoryState(directory, { includeIgnoredPaths: true });
+    const after = await captureRepositoryState(directory, { ignoredPaths: "content" });
 
     expect(compareRepositoryStates(before, after)).toEqual({
       kind: "changed",

@@ -10,10 +10,9 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedDiff,
-  parseCombinedDiffLine,
-  parseGitDiffLine,
-  unescapePath,
+  parseDiffPatches,
   type DiffFile,
+  type DiffPatch,
   type DiffResult,
 } from "../git/diff.js";
 import { analyzeSource } from "./ast/index.js";
@@ -155,11 +154,40 @@ export async function buildReviewContextFromDiff(
   const source = snapshot.source ?? createFilesystemContextSource(root);
   const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
   const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
-  const changedLines = getChangedLinesByFile(diffResult.raw);
+  const patches =
+    diffResult.patches ??
+    parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
+  const changes = getChangedLinesByFile(patches);
+  const gitlinks = new Set<string>();
+  const modeLessMoves = new Set<string>();
+  for (const patch of patches) {
+    if (patch.destinationMode === "160000") gitlinks.add(patch.file.path);
+    if (
+      !patch.destinationMode &&
+      (patch.file.status === "renamed" || patch.file.status === "copied")
+    ) {
+      modeLessMoves.add(patch.file.path);
+    }
+  }
+  // Pure renames and copies have no index mode in the patch. Resolve their modes together
+  // against the same Git source as the diff before reading any file contents.
+  const movePaths = reviewableFiles
+    .filter((file) => modeLessMoves.has(file.path))
+    .map((file) => file.path);
+  const modes =
+    source.kind !== "worktree" && movePaths.length > 0 && source.fileModes
+      ? await source.fileModes(movePaths).catch(() => new Map<string, string>())
+      : new Map<string, string>();
   const changedFileResults = await Promise.all(
-    reviewableFiles.map((file) =>
-      buildChangedFileContext(source, file, changedLines.get(file.path), depth),
-    ),
+    reviewableFiles.map((file) => {
+      const mode =
+        gitlinks.has(file.path) || modes.get(file.path) === "160000"
+          ? "gitlink"
+          : source.kind !== "worktree" && modeLessMoves.has(file.path) && !modes.has(file.path)
+            ? "unavailable"
+            : "file";
+      return buildChangedFileContext(source, file, changes.get(file.path), depth, mode);
+    }),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
   const diagnostics: string[] = [...(snapshot.notes ?? []), ...(diffResult.diagnostics ?? [])];
@@ -178,7 +206,7 @@ export async function buildReviewContextFromDiff(
   const related =
     depth === "shallow"
       ? { files: [], omitted: 0 }
-      : await buildRelatedFileContexts(source, changedFiles, changedLines, config, diagnostics);
+      : await buildRelatedFileContexts(source, changedFiles, changes, config, diagnostics);
   const relatedFiles = related.files;
   const truncatedRelatedFiles =
     relatedFiles.filter((file) => file.truncated).length + related.omitted;
@@ -198,7 +226,7 @@ export async function buildReviewContextFromDiff(
   return {
     target,
     depth,
-    diff: diffResult,
+    diff: { ...diffResult, patches },
     changedFiles,
     skippedFiles,
     relatedFiles,
@@ -213,16 +241,41 @@ async function buildChangedFileContext(
   file: DiffFile,
   lines: ChangedLines | undefined,
   depth: ReviewContextDepth,
+  mode: "file" | "gitlink" | "unavailable",
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
   const changedLines = lines?.added ?? [];
-  const loaded =
-    file.status === "deleted"
-      ? { status: "skipped" as const, reason: "deleted file" }
-      : await readTextFile(source, file.path);
+  if (file.status === "deleted" || mode !== "file") {
+    return {
+      fileContext: {
+        file,
+        imports: [],
+        symbols: [],
+        changedLines,
+        astSymbols: [],
+        // Gitlinks name commits in another repository, so there is no file to read here.
+        content: {
+          status: "skipped",
+          reason:
+            file.status === "deleted"
+              ? "deleted file"
+              : mode === "gitlink"
+                ? "Git submodule"
+                : "Git file mode unavailable",
+        },
+      },
+      diagnostics: [],
+      degradations:
+        file.status !== "deleted" && mode === "unavailable"
+          ? [{ code: "changed-file-unavailable", count: 1 }]
+          : [],
+    };
+  }
+
+  const loaded = await readTextFile(source, file.path);
   if (loaded.status === "skipped") {
     return {
       fileContext: {
@@ -234,8 +287,7 @@ async function buildChangedFileContext(
         content: loaded,
       },
       diagnostics: [],
-      degradations:
-        file.status === "deleted" ? [] : [{ code: "changed-file-unavailable", count: 1 }],
+      degradations: [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
 
@@ -350,7 +402,12 @@ function changedFileContent(
   if (symbolCount > 0) return { status: "loaded", render: "ast-symbols", ...copy };
   if (shouldRenderFullFileContent(file, content))
     return { status: "loaded", render: "full", ...copy };
-  if (depth === "shallow" || file.status === "added" || anchors.length === 0) {
+  if (
+    depth === "shallow" ||
+    file.status === "added" ||
+    file.status === "copied" ||
+    !anchors.length
+  ) {
     return { status: "loaded", render: "diff-only", ...copy };
   }
 
@@ -362,12 +419,15 @@ function changedFileContent(
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
+  // A pure copy has no hunks, so the destination is the only source of its code.
+  if (file.status === "copied" && file.additions === 0 && file.deletions === 0) return true;
+
   const totalLines = content.split("\n").length;
   if (content.length <= MAX_INLINE_FILE_CHARS && totalLines <= MAX_INLINE_FILE_LINES) {
     return true;
   }
 
-  if (file.status === "added") {
+  if (file.status === "added" || file.status === "copied") {
     return false;
   }
 
@@ -383,78 +443,61 @@ interface ChangedLines {
   anchors: number[];
 }
 
-function getChangedLinesByFile(rawDiff: string): Map<string, ChangedLines> {
+/** Add deletion anchors and edited text to the paths and added lines resolved by Git's patch parser. */
+function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, ChangedLines> {
   const changed = new Map<string, ChangedLines>();
-  let currentPath: string | undefined;
-  let newLine: number | undefined;
-  let combinedParentCount: number | undefined;
-
-  for (const line of rawDiff.split(/\r?\n/).map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l))) {
-    const gitDiffPaths = parseGitDiffLine(line);
-    if (gitDiffPaths) {
-      currentPath = gitDiffPaths.pathB;
-      newLine = undefined;
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    const combinedPath = parseCombinedDiffLine(line);
-    if (combinedPath) {
-      currentPath = combinedPath;
-      newLine = undefined;
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    if (line.startsWith("rename to ")) {
-      currentPath = unescapePath(line.slice("rename to ".length));
-      continue;
-    }
-
-    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
-    if (hunkMatch) {
-      // An empty range identifies the line immediately before the deletion.
-      newLine = Number(hunkMatch[1]) + (hunkMatch[2] === "0" ? 1 : 0);
-      combinedParentCount = undefined;
-      continue;
-    }
-
-    const combinedHunkMatch = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? \1/);
-    if (combinedHunkMatch) {
-      newLine = Number(combinedHunkMatch[2]) + (combinedHunkMatch[3] === "0" ? 1 : 0);
-      combinedParentCount = combinedHunkMatch[1]!.length - 1;
-      continue;
-    }
-
-    if (!currentPath || newLine === undefined) continue;
-
-    const width = combinedParentCount ?? 1;
-    const prefix = line.slice(0, width);
-    if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) continue;
-    if (prefix.includes("+") || prefix.includes("-")) {
-      const lines: ChangedLines = changed.get(currentPath) ?? {
-        added: [],
-        anchors: [],
-        edits: [],
-        removed: new Map(),
-      };
-      const text = line.slice(width);
-      lines.edits.push(text);
-      // A run of removed lines points at a single position in the post-image.
-      if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
-      if (prefix.includes("+")) {
-        lines.added.push(newLine);
-      } else {
-        const removed = lines.removed.get(newLine) ?? [];
-        // A combined diff has no single pre-image to reconstruct.
-        if (!combinedParentCount) removed.push(text);
-        lines.removed.set(newLine, removed);
+  for (const patch of patches) {
+    const lines: ChangedLines = {
+      added: patch.changedLines,
+      anchors: [],
+      edits: [],
+      removed: new Map(),
+    };
+    let newLine: number | undefined;
+    let combinedParentCount: number | undefined;
+    for (const rawLine of patch.raw.split("\n")) {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line.startsWith("diff --")) {
+        newLine = undefined;
+        combinedParentCount = undefined;
+        continue;
       }
-      changed.set(currentPath, lines);
+      const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+      if (hunk) {
+        // An empty range identifies the line immediately before the deletion.
+        newLine = Number(hunk[1]) + (hunk[2] === "0" ? 1 : 0);
+        combinedParentCount = undefined;
+        continue;
+      }
+      const combinedHunk = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? \1/);
+      if (combinedHunk) {
+        newLine = Number(combinedHunk[2]) + (combinedHunk[3] === "0" ? 1 : 0);
+        combinedParentCount = combinedHunk[1]!.length - 1;
+        continue;
+      }
+      if (newLine === undefined) continue;
+      const width = combinedParentCount ?? 1;
+      const prefix = line.slice(0, width);
+      if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) {
+        // Git can omit the context prefix on empty lines.
+        if (line === "" && !combinedParentCount) newLine++;
+        continue;
+      }
+      if (prefix.includes("+") || prefix.includes("-")) {
+        const text = line.slice(width);
+        lines.edits.push(text);
+        if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
+        if (!prefix.includes("+") && !combinedParentCount) {
+          const removed = lines.removed.get(newLine) ?? [];
+          removed.push(text);
+          lines.removed.set(newLine, removed);
+        }
+      }
+      // Combined diffs have no single pre-image to reconstruct.
+      if (prefix.includes("+") || !prefix.includes("-")) newLine++;
     }
-    if (!prefix.includes("-")) newLine++;
+    changed.set(patch.file.path, lines);
   }
-
   return changed;
 }
 

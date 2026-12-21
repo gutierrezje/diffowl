@@ -36,19 +36,19 @@ Branch review matches the committed diff of a pull request. Commit review and br
 
 ## Review options
 
-| Option                  | Effect                                                        |
-| ----------------------- | ------------------------------------------------------------- |
-| `--staged`              | Review staged changes                                         |
-| `--commit <ref>`        | Review one commit                                             |
-| `--base [ref]`          | Review committed branch changes since the merge base          |
-| `--depth <depth>`       | Context depth: `shallow` or `default`                         |
-| `--author <family>`     | Identify the writer for automatic reviewer selection          |
-| `--model <id>`          | Use this model for one review                                 |
-| `--backend <backend>`   | Use `opencode`, `codex`, `cursor`, or `claude` for one review |
-| `--reasoning <variant>` | Use this backend-native reasoning variant for one review      |
-| `--format <format>`     | `text` or `json`. JSON output is a versioned document         |
-| `--fail-on-findings`    | Exit with code 1 when actionable findings remain              |
-| `--verbose`             | Include suppressed findings and extra review details          |
+| Option                  | Effect                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `--staged`              | Review staged changes                                                        |
+| `--commit <ref>`        | Review one commit                                                            |
+| `--base [ref]`          | Review committed branch changes since the merge base                         |
+| `--depth <depth>`       | Context depth: `shallow` or `default`                                        |
+| `--author <family>`     | Identify the writer for automatic reviewer selection                         |
+| `--model <id>`          | Use this model for one review                                                |
+| `--backend <backend>`   | Use `opencode`, `codex`, `cursor`, `claude`, or `antigravity` for one review |
+| `--reasoning <variant>` | Use this backend-native reasoning variant for one review                     |
+| `--format <format>`     | `text` or `json`. JSON output is a versioned document                        |
+| `--fail-on-findings`    | Exit with code 1 when actionable findings remain                             |
+| `--verbose`             | Include suppressed findings and extra review details                         |
 
 `--model`, `--backend`, and `--reasoning` do not change saved preferences.
 
@@ -198,17 +198,17 @@ Focus and rules are part of the review policy. Changing either one requires a ne
 
 The backend, model, and reasoning choices live in the gitignored `.diffowl/preferences.yml`, never in `.diffowl.yml`. Linked worktrees share one preference file. `diffowl init` prints its path.
 
-| Command                       | Effect                                               |
-| ----------------------------- | ---------------------------------------------------- |
-| `diffowl backend`             | Print the selected backend                           |
-| `diffowl backend <name>`      | Select `opencode`, `codex`, `cursor`, or `claude`    |
-| `diffowl backend --reset`     | Return to the OpenCode default                       |
-| `diffowl model`               | Print the model for the selected backend             |
-| `diffowl model <id>`          | Set the model for the selected backend               |
-| `diffowl model --reset`       | Remove the model preference for the selected backend |
-| `diffowl reasoning`           | Print the reasoning variant for the selected model   |
-| `diffowl reasoning <variant>` | Set the reasoning variant for the selected model     |
-| `diffowl reasoning --reset`   | Use the backend default for the selected model       |
+| Command                       | Effect                                                           |
+| ----------------------------- | ---------------------------------------------------------------- |
+| `diffowl backend`             | Print the selected backend                                       |
+| `diffowl backend <name>`      | Select `opencode`, `codex`, `cursor`, `claude`, or `antigravity` |
+| `diffowl backend --reset`     | Return to the OpenCode default                                   |
+| `diffowl model`               | Print the model for the selected backend                         |
+| `diffowl model <id>`          | Set the model for the selected backend                           |
+| `diffowl model --reset`       | Remove the model preference for the selected backend             |
+| `diffowl reasoning`           | Print the reasoning variant for the selected model               |
+| `diffowl reasoning <variant>` | Set the reasoning variant for the selected model                 |
+| `diffowl reasoning --reset`   | Use the backend default for the selected model                   |
 
 With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. A legacy preference file that contains only `model: provider/model` selects OpenCode.
 
@@ -240,6 +240,7 @@ Use the same name in `diffowl model`, `--model`, or the model part of a reviewer
 ```sh
 diffowl reviewers codex:luna claude:haiku
 diffowl reviewers codex:gpt-6-luna claude:fable
+diffowl reviewers antigravity:gemini-neon-high codex:sol
 ```
 
 The preview shows your saved choice. Each review resolves a short name once, after skip checks, and reuses the result for any output repairs. A later hook retry can pick up a new release. In JSON, `requested_model` keeps your choice and `effective_model` records the ID the provider reported, or `null` when unknown.
@@ -248,8 +249,9 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
 - **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
+- **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. The adapter supports [shallow reviews](how-to.md#antigravity).
 
-If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a failed selection through a different reviewer. Upgrade older hook installations before saving an alias.
+If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a failed selection through a different reviewer. Upgrade older hook installations before saving a new backend or alias.
 
 ### Reasoning variants
 

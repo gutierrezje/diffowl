@@ -1046,7 +1046,7 @@ program
     for (const { backend: runtimeBackend, version } of runtimes) {
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${
-          version !== null ? `available (${version})` : "not installed"
+          version !== null ? `available (${version})` : "unavailable"
         }`,
       );
     }
@@ -1513,6 +1513,7 @@ program
   .option("--case <id>", "Run specific case(s) only", collectEvalCaseIds, Array<string>())
   .option("--trials <n>", "Trials per case", "1")
   .option("--mode <mode>", "Run mode: diffowl, baseline, or both", "diffowl")
+  .option("--backend <backend>", `Review backend: ${backendNames.join(", ")} (default: opencode)`)
   .option("--model <id>", "Review model override")
   .option("--depth <depth>", "Review context depth: shallow or default")
   .option("--reasoning <effort>", "Reasoning effort override")
@@ -1641,6 +1642,7 @@ findingsCmd
     // command reads git and SQLite only; it needs no model and no config.
     try {
       const summary = await getFindingSummary(await getSharedDiffOwlDir(), {
+        cwd: getProjectRoot(),
         includeUnreachable: options.all === true,
       });
       writeFindingSummary(summary, format);

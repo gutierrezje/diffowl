@@ -2,10 +2,10 @@ import type { ReviewContextDepth } from "../config.js";
 import type { LoadedReviewSnapshot } from "../review/context.js";
 import type { ReviewTarget } from "../review/target.js";
 import { REVIEW_JSON_MARKER } from "../review/document.js";
+import { fence } from "../review/fence.js";
 import { renderTrustedProjectConfig, type ReviewPromptPolicy } from "../review/prompt.js";
 
-// Keep in sync with src/review/context-render.ts so the baseline arm sees the
-// same diff as the DiffOwl arm it is compared against.
+// Keep in sync with src/review/context-render.ts so both arms use the same shallow diff limit.
 const MAX_QUICK_DIFF_CHARS = 12_000;
 
 interface TruncatedText {
@@ -105,8 +105,4 @@ function truncateText(text: string, maxChars: number): TruncatedText {
     text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
     truncated: true,
   };
-}
-
-function fence(content: string, language = ""): string {
-  return `\`\`\`${language}\n${content.replaceAll("```", "'''")}\n\`\`\``;
 }

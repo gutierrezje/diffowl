@@ -137,6 +137,38 @@ describe("parseDiff", () => {
     expect(result.diagnostics).toEqual(["diff truncated"]);
   });
 
+  it("retains complete patches when Git output ends inside the next header", () => {
+    const complete = "diff --git a/one b/one\n@@ -1 +1 @@\n-old\n+new\n";
+    const raw = complete + "diff --git a/partial";
+    const diagnostics = ["Git diff output exceeded 2 MB"];
+    const result = parseDiff(raw, diagnostics);
+
+    expect(result.raw).toBe(raw);
+    expect(result.diagnostics).toEqual(diagnostics);
+    expect(result.files).toEqual([{ path: "one", status: "modified", additions: 1, deletions: 1 }]);
+    expect(result.patches?.map((patch) => patch.raw)).toEqual([complete]);
+    expect(() => parseDiff(raw)).toThrow("Cannot parse Git diff header");
+    expect(() => parseDiff(raw + "\n", diagnostics)).toThrow("Cannot parse Git diff header");
+  });
+
+  it.each([
+    "index 1234567..abcdef0 100644\n--- a/one\n+++ b/one",
+    "new file mode 100644",
+    "deleted file mode 100644",
+  ])("does not review an unfinished patch containing only %s", (metadata) => {
+    const raw = `diff --git a/one b/one\n${metadata}\n`;
+    expect(parseDiff(raw, ["Git diff output exceeded 2 MB"]).files).toEqual([]);
+  });
+
+  it("does not count an unterminated line in a truncated hunk", () => {
+    const raw = "diff --git a/one b/one\n@@ -1 +1,2 @@\n-old\n+complete\n+part";
+    const result = parseDiff(raw, ["Git diff output exceeded 2 MB"]);
+
+    expect(result.raw).toBe(raw);
+    expect(result.files).toEqual([{ path: "one", status: "modified", additions: 1, deletions: 1 }]);
+    expect(result.patches?.[0]?.changedLines).toEqual([1]);
+  });
+
   it("returns partial staged diff with diagnostics when git output exceeds the buffer", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-large-diff-"));
     tempDirs.push(root);
@@ -406,6 +438,11 @@ describe("parseDiff", () => {
     expect(unescapePath('"src/caf\\303\\251.ts"')).toBe("src/café.ts");
   });
 
+  it("strictly decodes quoted Git paths without removing valid Unicode characters", () => {
+    expect(unescapePath('"\\357\\273\\277\\357\\277\\275.ts"', true)).toBe("\uFEFF\uFFFD.ts");
+    expect(() => unescapePath('"\\377.ts"', true)).toThrow();
+  });
+
   it("parses quoted paths emitted by Git for non-ASCII filenames", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-quoted-path-"));
     tempDirs.push(root);
@@ -501,6 +538,9 @@ describe("parseDiff", () => {
 
     const resultMode = parseDiff(rawDiffMode);
 
+    const partial = parseDiff(rawDiffMode + "\ndiff --g", ["Git diff output exceeded 2 MB"]);
+    expect(partial.files).toEqual(resultMode.files);
+    expect(partial.patches?.[0]?.raw).toBe(rawDiffMode + "\n");
     expect(resultMode.files).toHaveLength(1);
     const file = resultMode.files[0]!;
     expect(file.path).toBe("foo.sh");

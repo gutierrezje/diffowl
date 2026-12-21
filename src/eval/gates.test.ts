@@ -30,6 +30,8 @@ function makeDocument(overrides: Partial<EvalResultsDocumentV1> = {}): EvalResul
       mode: "diffowl",
       diffowl_version: "0.3.1",
       node_version: "v22.14.0",
+      backend: "opencode",
+      backend_version: null,
       opencode_version: null,
       started_at: "2026-06-29T00:00:00.000Z",
       finished_at: "2026-06-29T00:01:00.000Z",

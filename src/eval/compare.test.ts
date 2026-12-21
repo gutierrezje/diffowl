@@ -144,6 +144,21 @@ describe("compareEvalResults", () => {
     ).toBe(false);
   });
 
+  it("warns when the compared runs used a different backend", async () => {
+    const reference = await buildV1BaselineDocument();
+    const current = cloneDocument(reference);
+    current.manifest.backend = "codex";
+
+    expect(compareEvalResults(reference, current).warnings).toContain(
+      "Backend differs: reference opencode, current codex.",
+    );
+    expect(
+      compareEvalResults(reference, reference).warnings.some((warning) =>
+        warning.startsWith("Backend"),
+      ),
+    ).toBe(false);
+  });
+
   it("reports no regressions when results are unchanged", async () => {
     const reference = await buildV1BaselineDocument();
     const comparison = compareEvalResults(reference, reference);

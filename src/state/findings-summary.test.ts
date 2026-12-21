@@ -421,6 +421,161 @@ describe("getFindingSummary includeUnreachable", () => {
 }, 20_000);
 
 describe("getFindingSummary staged-review gate", () => {
+  it("excludes and logs truncated staged diffs even when their captured prefixes match", async () => {
+    const { root, diffOwlDir, commit, stage } = await createRepo();
+    await commit("A");
+    await stage("a-large.ts", `export const value = "${"x".repeat(2 * 1024 * 1024)}";\n`);
+    await stage("z.ts", "A\n");
+    const first = await readRealStagedDiff(root);
+    expect(first.diagnostics?.[0]).toContain("exceeded");
+
+    await withFindingDatabase(diffOwlDir, (db) => {
+      const review = insertReview(db, stagedReviewFor(computeDiffHash(first.raw), "session-large"));
+      reconcileReviewFindings(db, review.id, [candidateAt("a-large.ts")]);
+    });
+    expect((await getFindingSummary(diffOwlDir, { cwd: root })).openCount).toBe(0);
+
+    await stage("z.ts", "B\n");
+    const second = await readRealStagedDiff(root);
+    expect(computeDiffHash(second.raw)).toBe(computeDiffHash(first.raw));
+    expect((await getFindingSummary(diffOwlDir, { cwd: root })).openCount).toBe(0);
+    const log = await readDiffOwlLog(diffOwlDir);
+    expect(log).toContain("staged diff");
+    expect(log).toContain("exceeded");
+  });
+
+  it.each(["default prefixes", "custom prefixes", "custom prefixes and submodule log"])(
+    "matches old and new staged reviews with %s only while the index is unchanged",
+    async (prefixes) => {
+      const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
+      await commit("A");
+      await stage("staged.ts", "export const handler = () => {};\n");
+      if (prefixes !== "default prefixes") {
+        await execa("git", ["config", "diff.srcPrefix", "i/"], { cwd: root });
+        await execa("git", ["config", "diff.dstPrefix", "w/"], { cwd: root });
+      }
+      if (prefixes === "custom prefixes and submodule log") {
+        await execa("git", ["config", "diff.submodule", "log"], { cwd: root });
+        await execa(
+          "git",
+          ["update-index", "--add", "--cacheinfo", "160000," + "1".repeat(40) + ",lib"],
+          { cwd: root },
+        );
+      }
+      // Older versions kept Git's configured patch format and stripped the final newline.
+      const legacyDiff = await execa("git", ["diff", "--staged", "--stat", "--patch"], {
+        cwd: root,
+      });
+      const legacyHash = computeDiffHash(legacyDiff.stdout);
+      const currentHash = await stagedHash();
+      expect(legacyHash).not.toBe(currentHash);
+
+      await withFindingDatabase(diffOwlDir, (db) => {
+        const legacy = insertReview(db, stagedReviewFor(legacyHash, "session-legacy"));
+        reconcileReviewFindings(db, legacy.id, [candidateAt("staged.ts", { severity: "error" })]);
+        const current = insertReview(db, stagedReviewFor(currentHash, "session-current"));
+        reconcileReviewFindings(db, current.id, [
+          candidateAt("staged.ts", { evidence: "return payload;", severity: "warning" }),
+        ]);
+      });
+
+      const matching = await getFindingSummary(diffOwlDir, { cwd: root });
+      expect(matching.openCount).toBe(2);
+      expect(matching.topSeverity).toBe("error");
+
+      await stage("staged.ts", "export const handler = (payload: unknown) => payload;\n");
+      const changed = await getFindingSummary(diffOwlDir, { cwd: root });
+      expect(changed.openCount).toBe(0);
+    },
+  );
+
+  it.each([
+    { directory: "api", file: "value.ts" },
+    { directory: "api é", file: "value é.ts" },
+    { directory: "api �", file: "value �.ts" },
+    { directory: "api bom", file: "\uFEFFvalue.ts" },
+  ])(
+    "matches a subdirectory's legacy relative diff only when it covers the whole index ($directory)",
+    async ({ directory, file }) => {
+      const { root, diffOwlDir, commit } = await createRepo();
+      await commit("A");
+      await execa("git", ["config", "core.quotePath", "true"], { cwd: root });
+      await mkdir(join(root, "packages", directory), { recursive: true });
+      const path = `packages/${directory}/${file}`;
+      await writeFile(join(root, path), "export const value = 1;\n");
+      await execa("git", ["add", "--", path], { cwd: root });
+      await execa("git", ["config", "diff.relative", "true"], { cwd: root });
+      const cwd = join(root, "packages", directory);
+      const legacy = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd });
+      const current = await readRealStagedDiff(cwd);
+      expect(computeDiffHash(legacy.stdout)).not.toBe(computeDiffHash(current.raw));
+      await withFindingDatabase(diffOwlDir, (db) => {
+        const review = insertReview(
+          db,
+          stagedReviewFor(computeDiffHash(legacy.stdout), "relative"),
+        );
+        reconcileReviewFindings(db, review.id, [candidateAt(path)]);
+      });
+      expect((await getFindingSummary(diffOwlDir, { cwd })).openCount).toBe(1);
+
+      await writeFile(join(root, "outside.ts"), "export const outside = 1;\n");
+      await execa("git", ["add", "outside.ts"], { cwd: root });
+      expect((await getFindingSummary(diffOwlDir, { cwd })).openCount).toBe(0);
+    },
+  );
+
+  it("keeps confirmed current findings when a legacy relative view omits outside changes", async () => {
+    const { root, diffOwlDir, commit, stage } = await createRepo();
+    await commit("A");
+    await mkdir(join(root, "api"));
+    await writeFile(join(root, "api/value.ts"), "export const value = 1;\n");
+    await execa("git", ["add", "api/value.ts"], { cwd: root });
+    await execa("git", ["config", "diff.relative", "true"], { cwd: root });
+    const cwd = join(root, "api");
+    const legacy = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd });
+    await stage("outside.ts", "export const outside = 1;\n");
+    const current = await readRealStagedDiff(cwd);
+    await withFindingDatabase(diffOwlDir, (db) => {
+      const oldReview = insertReview(db, stagedReviewFor(computeDiffHash(legacy.stdout), "old"));
+      reconcileReviewFindings(db, oldReview.id, [candidateAt("api/value.ts")]);
+      const newReview = insertReview(db, stagedReviewFor(computeDiffHash(current.raw), "current"));
+      reconcileReviewFindings(db, newReview.id, [candidateAt("outside.ts")]);
+    });
+    expect((await getFindingSummary(diffOwlDir, { cwd })).openCount).toBe(1);
+  });
+
+  it("never combines staged findings from opposite sides of an index change", async () => {
+    const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
+    await commit("A");
+    await execa("git", ["config", "diff.srcPrefix", "i/"], { cwd: root });
+    await stage("a.ts", "after\n");
+    const legacy = await execa("git", ["diff", "--staged", "--stat", "--patch"], { cwd: root });
+    await stage("a.ts", "before\n");
+    const currentHash = await stagedHash();
+    await withFindingDatabase(diffOwlDir, (db) => {
+      const before = insertReview(db, stagedReviewFor(currentHash, "session-before"));
+      reconcileReviewFindings(db, before.id, [candidateAt("a.ts")]);
+      const after = insertReview(
+        db,
+        stagedReviewFor(computeDiffHash(legacy.stdout), "session-after"),
+      );
+      reconcileReviewFindings(db, after.id, [candidateAt("a.ts", { evidence: "after" })]);
+    });
+
+    const summary = await getRealFindingSummary(diffOwlDir, {
+      cwd: root,
+      dependencies: {
+        ...summaryDependencies,
+        async getStagedDiff(cwd, options) {
+          const initial = await readRealStagedDiff(cwd, options);
+          await stage("a.ts", "after\n");
+          return initial;
+        },
+      },
+    });
+    expect(summary.openCount).toBe(0);
+  });
+
   it("counts a staged finding while the staging area still hashes to what was reviewed", async () => {
     const { root, diffOwlDir, commit, stage, stagedHash } = await createRepo();
     await commit("A");

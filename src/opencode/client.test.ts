@@ -437,146 +437,70 @@ describe("extractSessionId", () => {
 });
 
 describe("extractSessionMessageResult", () => {
-  it("extracts persisted assistant errors", () => {
+  it("extracts persisted assistant errors for the prompt", () => {
     expect(
-      extractSessionMessageResult({
-        data: [
-          {
-            info: {
-              role: "assistant",
-              error: { data: { message: "database write failed" } },
+      extractSessionMessageResult(
+        {
+          data: [
+            {
+              info: {
+                role: "assistant",
+                id: "message",
+                parentID: "prompt",
+                error: { data: { message: "database write failed" } },
+              },
+              parts: [],
             },
-            parts: [],
-          },
-        ],
-      }),
+          ],
+        },
+        { promptId: "prompt" },
+      ),
     ).toEqual({
       kind: "review-error",
+      messageId: "message",
       error: new Error("OpenCode session failed: database write failed"),
     });
   });
 
-  it("extracts assistant text from the newest message", () => {
+  it("joins text parts and preserves the selected message's model", () => {
     expect(
-      extractSessionMessageResult({
-        data: [
-          {
-            info: { role: "assistant" },
-            parts: [{ type: "text", text: "older" }],
-          },
-          {
-            info: { role: "assistant" },
-            parts: [
-              { type: "reasoning", text: "hidden" },
-              { type: "text", text: "FINAL_REVIEW_JSON\n" },
-              { type: "text", text: '{"summary":"ok","findings":[]}' },
-            ],
-          },
-        ],
-      }),
+      extractSessionMessageResult(
+        {
+          data: [
+            {
+              info: { role: "assistant", id: "old", parentID: "other" },
+              parts: [{ type: "text", text: "older" }],
+            },
+            {
+              info: {
+                role: "assistant",
+                id: "current",
+                parentID: "prompt",
+                providerID: "provider",
+                modelID: "model",
+              },
+              parts: [
+                { type: "reasoning", text: "hidden" },
+                { type: "text", text: "FINAL_REVIEW_JSON\n" },
+                { type: "text", text: '{"summary":"ok","findings":[]}' },
+              ],
+            },
+          ],
+        },
+        { promptId: "prompt" },
+      ),
     ).toEqual({
       kind: "text",
       text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}',
+      messageId: "current",
+      completed: false,
+      model: "provider/model",
     });
   });
 
   it("returns an explicit empty result when no assistant result is available", () => {
-    expect(extractSessionMessageResult({ data: [] })).toEqual({ kind: "empty" });
-  });
-
-  it("skips consumed message ids so a retry does not resettle the previous attempt", () => {
-    expect(
-      extractSessionMessageResult(
-        {
-          data: [
-            {
-              info: { role: "assistant", id: "msg-1" },
-              parts: [
-                { type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"attempt 1","findings":[]}' },
-              ],
-            },
-            {
-              info: { role: "assistant", id: "msg-2" },
-              parts: [
-                { type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"attempt 2","findings":[]}' },
-              ],
-            },
-          ],
-        },
-        { ignoreMessageIds: new Set(["msg-1"]) },
-      ),
-    ).toEqual({
-      kind: "text",
-      text: 'FINAL_REVIEW_JSON\n{"summary":"attempt 2","findings":[]}',
-      messageId: "msg-2",
-    });
-
-    expect(
-      extractSessionMessageResult(
-        {
-          data: [
-            {
-              info: { role: "assistant", id: "msg-1" },
-              parts: [
-                { type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"attempt 1","findings":[]}' },
-              ],
-            },
-          ],
-        },
-        { ignoreMessageIds: new Set(["msg-1"]) },
-      ),
-    ).toEqual({ kind: "empty" });
-  });
-
-  it("skips last-rejected raw text when the assistant message has no id", () => {
-    const rejected = 'FINAL_REVIEW_JSON\n{"summary":"attempt 1","findings":[]}';
-    expect(
-      extractSessionMessageResult(
-        {
-          data: [
-            {
-              info: { role: "assistant" },
-              parts: [{ type: "text", text: rejected }],
-            },
-          ],
-        },
-        { ignoreRawTexts: new Set([rejected]) },
-      ),
-    ).toEqual({ kind: "empty" });
-  });
-
-  it("preserves the stored message identity and model with the selected text", () => {
-    expect(
-      extractSessionMessageResult(
-        {
-          data: [
-            {
-              info: {
-                role: "assistant",
-                id: "old",
-                providerID: "old-provider",
-                modelID: "old-model",
-              },
-              parts: [{ type: "text", text: "old" }],
-            },
-            {
-              info: {
-                role: "assistant",
-                id: "repair",
-                providerID: "new-provider",
-                modelID: "new-model",
-              },
-              parts: [{ type: "text", text: "repair" }],
-            },
-          ],
-        },
-        { ignoreMessageIds: new Set(["old"]) },
-      ),
-    ).toEqual({
-      kind: "text",
-      text: "repair",
-      messageId: "repair",
-      model: "new-provider/new-model",
+    expect(extractSessionMessageResult({ data: [] }, { promptId: "prompt" })).toEqual({
+      kind: "empty",
     });
   });
 });
