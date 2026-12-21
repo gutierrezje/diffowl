@@ -980,7 +980,7 @@ input.on("close", () => {
     return;
   }
   if (mode === "timeout-active-mutates-restores") rmSync("codex-mutated.txt", { force: true });
-  if (mode === "teardown-mutates")
+  if (mode === "teardown-mutates" || process.env.MOCK_CLI_MODE === "mutate-on-close")
     writeFileSync("codex-mutated-on-close.txt", "teardown mutation\n");
   if (
     [

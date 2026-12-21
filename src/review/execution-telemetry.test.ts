@@ -158,7 +158,7 @@ describe("review execution telemetry", () => {
     telemetry.record({ type: "activity", activity: "provider" });
     time.advance(100);
     telemetry.record({ type: "phase", phase: "validation-repair", attempt: 1 });
-    telemetry.record({ type: "cleanup", prior: null });
+    telemetry.record({ type: "cleanup", afterFailure: false });
     const closing = telemetry.snapshot();
     time.advance(1_500);
     const afterWait = telemetry.snapshot();
@@ -188,7 +188,7 @@ describe("review execution telemetry", () => {
     telemetry.record({ type: "phase", phase: "provider-work", attempt: 1 });
     telemetry.record({ type: "activity", activity: "provider" });
     time.advance(elapsedMs);
-    telemetry.record({ type: "cleanup", prior: "failure" });
+    telemetry.record({ type: "cleanup", afterFailure: true });
     const persisted = ReviewExecutionTelemetrySchema.parse(
       JSON.parse(JSON.stringify(telemetry.snapshot())),
     );

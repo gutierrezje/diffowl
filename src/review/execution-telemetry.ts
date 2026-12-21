@@ -55,13 +55,7 @@ export const ReviewExecutionTelemetrySchema = z
     updatedAt: z.string(),
     completedAt: z.string().nullable(),
     activePhase: ReviewExecutionPhaseSchema.nullable(),
-    pendingFailure: z
-      .object({
-        phase: ReviewExecutionPhaseSchema.nullable(),
-        kind: z.enum(["failure", "cancellation"]),
-      })
-      .strict()
-      .optional(),
+    pendingFailurePhase: ReviewExecutionPhaseSchema.nullable().optional(),
     terminal: z
       .object({
         outcome: ReviewExecutionTerminalOutcomeSchema,
@@ -102,7 +96,8 @@ export type ReviewExecutionTelemetry = z.output<typeof ReviewExecutionTelemetryS
 
 export type ReviewExecutionTelemetryEvent =
   | { type: "phase"; phase: ReviewExecutionPhase; attempt?: number }
-  | { type: "cleanup"; prior: "failure" | "cancellation" | null }
+  | { type: "cleanup"; afterFailure: boolean }
+  | { type: "cleanup-failed" }
   | { type: "activity"; activity: "provider" | "tool" }
   | { type: "validation"; outcome: "accepted" | "retry" | "failed" }
   | { type: "terminal"; outcome: ReviewExecutionTerminalOutcome };
@@ -168,7 +163,7 @@ export function finishPersistedReviewExecutionTelemetry(
       (telemetry.provider.window.kind === "active" ? elapsedSinceUpdateMs : 0),
     window: { kind: "closed" } as const,
   };
-  const { pendingFailure, ...snapshot } = telemetry;
+  const { pendingFailurePhase, ...snapshot } = telemetry;
   return ReviewExecutionTelemetrySchema.parse({
     ...snapshot,
     updatedAt: completedAt,
@@ -176,7 +171,7 @@ export function finishPersistedReviewExecutionTelemetry(
     transitions,
     terminal: {
       outcome,
-      phase: terminalPhase(telemetry.activePhase, pendingFailure, outcome),
+      phase: pendingFailurePhase === undefined ? telemetry.activePhase : pendingFailurePhase,
       at: completedAt,
     },
     activity: {
@@ -193,16 +188,6 @@ export function finishPersistedReviewExecutionTelemetry(
     },
     provider,
   });
-}
-
-function terminalPhase(
-  phase: ReviewExecutionPhase | null,
-  prior: ReviewExecutionTelemetry["pendingFailure"],
-  outcome: ReviewExecutionTerminalOutcome,
-): ReviewExecutionPhase | null {
-  // A failed shutdown supersedes cancellation. Other failures stay primary.
-  if (!prior || (prior.kind === "cancellation" && outcome === "failed")) return phase;
-  return prior.phase;
 }
 
 function providerActivityStatus(
@@ -244,7 +229,7 @@ export function createReviewExecutionTelemetry(
   const started = normalizeReading(clock.read(), 0);
   let latest = started;
   let activePhase: ReviewExecutionPhase | null = null;
-  let pendingFailure: ReviewExecutionTelemetry["pendingFailure"];
+  let pendingFailurePhase: ReviewExecutionPhase | null | undefined;
   let cleanupStatus: ReviewExecutionTelemetry["activity"]["status"] | undefined;
   let terminal: ReviewExecutionTelemetry["terminal"] = null;
   const transitions: MutableTransition[] = [];
@@ -341,13 +326,16 @@ export function createReviewExecutionTelemetry(
           return;
         case "cleanup":
           // Keep the provider diagnosis at shutdown, even when the process takes time to exit.
-          if (event.prior) pendingFailure = { kind: event.prior, phase: activePhase };
+          if (event.afterFailure) pendingFailurePhase = activePhase;
           cleanupStatus = providerActivityStatus(
             lastActivity !== null,
             reading.elapsedMs - (lastActivity?.elapsedMs ?? 0),
             stallIntervalMs,
           );
           recordPhase("completion", undefined, reading);
+          return;
+        case "cleanup-failed":
+          pendingFailurePhase = undefined;
           return;
         case "activity":
           recordActivity(event.activity, reading);
@@ -364,7 +352,7 @@ export function createReviewExecutionTelemetry(
           }
           terminal = {
             outcome: event.outcome,
-            phase: terminalPhase(activePhase, pendingFailure, event.outcome),
+            phase: pendingFailurePhase === undefined ? activePhase : pendingFailurePhase,
             at: reading.wallTime,
           };
           return;
@@ -407,7 +395,7 @@ export function createReviewExecutionTelemetry(
         updatedAt: reading.wallTime,
         completedAt: terminal?.at ?? null,
         activePhase,
-        pendingFailure: terminal === null ? pendingFailure : undefined,
+        pendingFailurePhase: terminal === null ? pendingFailurePhase : undefined,
         terminal,
         transitions: snapshotTransitions,
         activity: {

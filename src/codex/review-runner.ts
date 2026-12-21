@@ -731,15 +731,10 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     }
   }
 
+  const afterFailure = failure !== undefined || cancelled !== undefined;
   // A journal or progress callback must never prevent shutdown or mask an earlier failure.
   try {
-    const prior =
-      failure !== undefined && !(failure instanceof ReviewCancelledError)
-        ? "failure"
-        : failure !== undefined || cancelled !== undefined
-          ? "cancellation"
-          : null;
-    input.onTelemetry?.({ type: "cleanup", prior });
+    input.onTelemetry?.({ type: "cleanup", afterFailure });
     input.onProgress?.({ type: "idle", message: "Waiting for Codex App Server to shut down..." });
   } catch (error) {
     if (failure === undefined && cancelled === undefined) failure = ensureThrownValue(error);
@@ -757,6 +752,16 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   }
   const closeElapsedMs = finiteMs(performance.now() - closeStarted);
   timings.push({ phase: "close", ms: closeElapsedMs });
+  const promoteCleanupFailure = (error: CodexTeardownError | CodexRepositoryMutatedError) => {
+    failure = error;
+    cancelled = undefined;
+    if (!afterFailure) return;
+    try {
+      input.onTelemetry?.({ type: "cleanup-failed" });
+    } catch (diagnostic) {
+      attachErrorCause(error, { diagnostic });
+    }
+  };
   if (close === undefined || invalidClose(close)) {
     const teardown = new CodexTeardownError(close ?? null, closeElapsedMs);
     if (closeError !== undefined) attachErrorCause(teardown, { diagnostic: closeError });
@@ -767,7 +772,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       const cancellation = failure ?? cancelled;
       if (cancellation !== undefined)
         attachErrorCause(closeError ?? teardown, { diagnostic: cancellation });
-      failure = teardown;
+      promoteCleanupFailure(teardown);
     }
   }
   if (repositoryBefore !== undefined) {
@@ -786,7 +791,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       });
       const comparison = compareRepositoryStates(repositoryBefore, repositoryAfterClose);
       if (comparison.kind === "changed") {
-        repositoryStatus = "changed";
         const mutation = new CodexRepositoryMutatedError(
           repositoryBefore.sha256,
           repositoryAfterClose.sha256,
@@ -794,8 +798,10 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
         );
         if (failure !== undefined) attachErrorCause(mutation, { diagnostic: failure });
         if (cancelled !== undefined) attachErrorCause(mutation, { diagnostic: cancelled });
-        failure = mutation;
-        cancelled = undefined;
+        // A change already detected after the turn keeps its original failure phase.
+        if (repositoryStatus === "changed") failure = mutation;
+        else promoteCleanupFailure(mutation);
+        repositoryStatus = "changed";
       } else if (repositoryStatus !== "changed") {
         repositoryStatus = "unchanged";
       }

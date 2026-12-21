@@ -535,7 +535,7 @@ describe("executeCodexReview", () => {
       codexErrorInfo: null,
       additionalDetails: "provider detail",
     });
-    expect(telemetry.at(-1)).toEqual({ type: "cleanup", prior: "failure" });
+    expect(telemetry.at(-1)).toEqual({ type: "cleanup", afterFailure: true });
   });
 
   it("accepts an empty TurnError message and string error info", async () => {
@@ -873,15 +873,48 @@ describe("executeCodexReview", () => {
     async (mode) => {
       const directory = await temporaryRepository();
       try {
-        await expect(executeCodexReview(makeInput(mode, true, directory))).rejects.toMatchObject({
+        const telemetry = createReviewExecutionTelemetry();
+        await expect(
+          executeCodexReview({
+            ...makeInput(mode, true, directory),
+            onTelemetry: (event) => telemetry.record(event),
+          }),
+        ).rejects.toMatchObject({
           kind: "repository-mutated",
           changedPaths: ["codex-mutated.txt"],
         });
+        telemetry.record({ type: "terminal", outcome: "failed" });
+        expect(telemetry.snapshot().terminal?.phase).toBe(
+          mode === "turn-start-mutates" ? "turn-start" : "provider-work",
+        );
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
     },
   );
+
+  it("attributes a mutation first detected after a failed turn to shutdown", async () => {
+    const directory = await temporaryRepository();
+    const telemetry = createReviewExecutionTelemetry();
+    try {
+      const input = makeInput("turn-failed", true, directory);
+      await expect(
+        executeCodexReview({
+          ...input,
+          env: { ...input.env, MOCK_CLI_MODE: "mutate-on-close" },
+          onTelemetry: (event) => telemetry.record(event),
+        }),
+      ).rejects.toMatchObject({
+        kind: "repository-mutated",
+        changedPaths: ["codex-mutated-on-close.txt"],
+        cause: { kind: "turn-failed" },
+      });
+      telemetry.record({ type: "terminal", outcome: "failed" });
+      expect(telemetry.snapshot().terminal?.phase).toBe("completion");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it("turns an escalated cancellation close into teardown-failed", async () => {
     const controller = new AbortController();
