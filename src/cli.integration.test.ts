@@ -257,7 +257,7 @@ describe("readiness CLI", () => {
       reason: "incomplete-coverage",
       next_action: "review-branch",
     });
-    await publish("base", true);
+    const reviewId = await publish("base", true);
     const blocked = await query();
     expect(blocked).toMatchObject({
       next_action: "disposition-findings",
@@ -269,8 +269,39 @@ describe("readiness CLI", () => {
     expect(await query()).toMatchObject({
       next_action: "disposition-findings",
       blockers: { open: 1 },
-      blocking_findings: [{ id: findingId, status: "open" }],
+      blocking_findings: [{ id: findingId, status: "open", review_id: reviewId }],
     });
+    const evidencePath = join(repo, ".diffowl", "comparison.json");
+    const comparison = {
+      finding_id: findingId,
+      review_id: reviewId,
+      issue: "https://example.org/issues/12",
+      verified_by: "node check-currency.js",
+      expected: "currency present",
+      baseline: { commit: base, observed: "currency missing" },
+      head: { commit: head, observed: "currency missing" },
+    };
+    await writeFile(evidencePath, JSON.stringify(comparison));
+    const verified = await run(
+      "findings",
+      "verify-pre-existing",
+      findingId,
+      "--base",
+      "main",
+      "--evidence",
+      evidencePath,
+      "--actor",
+      "agent",
+    );
+    expect(verified.exitCode, verified.stderr || verified.stdout).toBe(0);
+    expect(JSON.parse(verified.stdout)).toMatchObject({ id: findingId, actor: "agent" });
+    expect(await query()).toMatchObject({
+      result: "ready",
+      blockers: { open: 0 },
+      blocking_findings: [],
+      pre_existing_findings: [{ id: findingId, status: "open", issue: comparison.issue }],
+    });
+    expect((await run("readiness", "--base", "main")).stdout).toContain(comparison.issue);
     const fixed = await run(
       "findings",
       "fix",

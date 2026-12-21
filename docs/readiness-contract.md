@@ -172,8 +172,9 @@ diagnostic names both hashes and the exact acknowledgement command.
 ## Finding and worktree policy
 
 Actionable means warning or error after the review's confidence policy. Relevant
-findings with open, regressed, or deferred status block readiness. Fixed and
-dismissed findings do not block; informational findings do not block. Actionable
+findings with open, regressed, or deferred status block readiness unless a matching
+pre-existing verification applies. Fixed and dismissed findings do not block.
+Informational findings do not block. Actionable
 output without durable identity blocks because its disposition cannot be proved.
 Version 1 preserves its count and cannot record a lifecycle disposition for an
 untracked concern; a later omission does not clear that blocker.
@@ -182,9 +183,24 @@ follow the first-parent chain. Absence from a later review never resolves a
 finding.
 
 Version 1 adds `blocking_findings` without changing the counts or the readiness
-decision. It lists each blocking finding with a durable ID once as `{ id, status }`,
-newest relevant observation first. Its length equals the sum of `open`,
+decision. It lists each blocking finding with a durable ID once as
+`{ id, status, review_id }`, newest relevant observation first. The `review_id`
+identifies the observation on this branch. Its length equals the sum of `open`,
 `regressed`, and `deferred` in `blockers`. Untracked concerns remain count-only.
+
+An operator can verify an open or deferred finding as pre-existing with
+`diffowl findings verify-pre-existing`. The operator supplies a tracking issue
+URL and an attestation that the same failure occurred at the merge base and
+`HEAD`, with the expected result and verification method. The command checks
+the supplied values and the current clean checkout. It does not execute the
+verification or fetch the issue. See the [evidence format](reference.md#verify-a-pre-existing-finding).
+
+The verification applies to the resolved base, merge base, `HEAD`, policy,
+latest relevant review observation, and lifecycle state. A change to any of them
+requires fresh verification. The finding's status and history remain intact.
+Readiness lists matching records in `pre_existing_findings` and excludes them
+from `blocking_findings` and blocker counts. Regressed and untracked findings
+cannot receive this verification. Deferral alone still blocks readiness.
 
 The branch history determines which observations count. Worktrees still share
 each finding's current status. Fixing a finding on one branch can clear the same
