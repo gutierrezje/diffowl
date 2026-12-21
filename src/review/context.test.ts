@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { execa } from "execa";
 import typescript from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseDiff } from "../git/diff.js";
 import { resetSharedDiffOwlDirForTests } from "../git/state-root.js";
 import * as moduleBindings from "./ast/module-bindings.js";
 import {
@@ -240,6 +241,38 @@ describe("buildReviewContext", () => {
     expect(context.changedFiles[0]!.changedLines).toEqual([1]);
     expect(rendered).toContain("diff --combined example.ts");
     expect(rendered).toContain('++export const value = "resolved";');
+  });
+
+  it("anchors deletion-only combined hunks to the enclosing declaration", async () => {
+    const root = await createGitRepository();
+    const git = (...args: string[]) => execa("git", args, { cwd: root });
+    const path = join(root, "guard.py");
+    const source = "def calculate(value):\n    audit(value)\n    return value\n";
+    await writeFile(path, source);
+    await commitAll(root, "base");
+    const { stdout: baseBranch } = await git("branch", "--show-current");
+    await git("switch", "-c", "side");
+    await writeFile(path, source.replace("audit(value)", "verify_side(value)"));
+    await commitAll(root, "side");
+    await git("switch", baseBranch);
+    await writeFile(path, source.replace("audit(value)", "verify_main(value)"));
+    await commitAll(root, "main");
+    await expect(git("merge", "side")).rejects.toThrow();
+    await writeFile(path, source.replace("    audit(value)\n", ""));
+    await commitAll(root, "resolve");
+
+    const { stdout: raw } = await git("show", "--format=", "--cc", "--no-ext-diff", "HEAD");
+    expect(raw).toContain("diff --cc guard.py");
+    expect(raw).toMatch(/^- .*verify_main/m);
+    expect(raw).toMatch(/^ -.*verify_side/m);
+    expect(raw).not.toMatch(/^\+\+[^+]/m);
+    const context = await buildReviewContextFromDiff(
+      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+      config,
+    );
+
+    expect(context.changedFiles[0]?.changedLines).toEqual([]);
+    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["calculate"]);
   });
 
   it("reads staged changed-file content from the index", async () => {

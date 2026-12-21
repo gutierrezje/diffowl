@@ -487,13 +487,13 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
         const text = line.slice(width);
         lines.edits.push(text);
         if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
-        if (!prefix.includes("+") && !combinedParentCount) {
+        if (!prefix.includes("+")) {
           const removed = lines.removed.get(newLine) ?? [];
-          removed.push(text);
+          // A combined diff has no single pre-image to reconstruct.
+          if (!combinedParentCount) removed.push(text);
           lines.removed.set(newLine, removed);
         }
       }
-      // Combined diffs have no single pre-image to reconstruct.
       if (prefix.includes("+") || !prefix.includes("-")) newLine++;
     }
     changed.set(patch.file.path, lines);
