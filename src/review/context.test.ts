@@ -604,6 +604,77 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("Context diagnostics");
   });
 
+  it("prioritizes changed module exports beyond the AST excerpt limit", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      ...Array.from({ length: 25 }, (_, index) => `function helper${index}() { return 1; }`),
+      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
+      "export function quote() { return 1; }",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replaceAll("return 1;", "return 2;"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")?.matches ?? []).toContainEqual(
+      expect.objectContaining({
+        path: "z-caller.ts",
+        snippet: expect.stringContaining("charge(quote());"),
+      }),
+    );
+  });
+
+  it("does not prioritize an unrelated export for a same-name nested method edit", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
+      "export class Worker { quote() { return 1; } }",
+      "export function quote() { return 1; }",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("quote() { return 1; }", "quote() { return 2; }"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")).toBeUndefined();
+  });
+
+  it("prioritizes stale callers when inserted comments hide the last export", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "export function quote() { return 1; }\n";
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", `/*\n${source}*/\n`);
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")?.matches ?? []).toContainEqual(
+      expect.objectContaining({
+        path: "z-caller.ts",
+        snippet: expect.stringContaining("charge(quote());"),
+      }),
+    );
+  });
+
   it("finds later module and changed export callers before spending terms on barrel exports", async () => {
     const root = await createGitRepository();
     process.chdir(root);

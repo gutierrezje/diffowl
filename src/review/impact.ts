@@ -364,7 +364,7 @@ function referenceQueries(
     // A default declaration and a named export can share a display term.
     // Rank their callers by public export name before grouping them for display.
     const termsByExport = new Map<string, string>();
-    const changedLocals = new Set(changedFile.astSymbols.map((symbol) => symbol.name));
+    const changedLocals = new Set(changedFile.changedLocals ?? []);
     const changed = new Set(changedFile.changedExports ?? []);
     for (const binding of bindings.exports) {
       if (binding.kind === "star") continue;

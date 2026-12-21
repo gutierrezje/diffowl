@@ -83,14 +83,21 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
           kind,
           from: span.getStart(file),
           to: span.getEnd(),
+          moduleScope: true,
           ...(sharedPrefix ? { sharedPrefix } : { bindingFrom: declaration.getStart(file) }),
         });
       }
     } else {
       const named = namedDeclaration(ts, node);
       if (named) {
-        const declarations = ts.isSourceFile(node.parent) ? topLevel : nested;
-        declarations.push({ ...named, from: node.getStart(file), to: node.getEnd() });
+        const moduleScope = ts.isSourceFile(node.parent);
+        const declarations = moduleScope ? topLevel : nested;
+        declarations.push({
+          ...named,
+          from: node.getStart(file),
+          to: node.getEnd(),
+          ...(moduleScope && { moduleScope: true }),
+        });
       }
     }
     ts.forEachChild(node, visit);

@@ -317,6 +317,7 @@ async function buildChangedFileContext(
       symbols: analysis.symbols,
       changedLines,
       ...(analysis.changedExports && { changedExports: analysis.changedExports }),
+      ...(analysis.changedLocals && { changedLocals: analysis.changedLocals }),
       astSymbols: analysis.astSymbols,
       content,
     },

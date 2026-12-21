@@ -15,6 +15,31 @@ afterEach(async () => {
 });
 
 describe("Git patches in the default review context", () => {
+  it("matches whole filenames with spaces and Unicode in source and build paths", async () => {
+    const { root, git, put } = await createRepository();
+    await put("src/include.cpp", '#include "Price Rules.h"\n#include <lib/会計.h>\n');
+    await put(
+      "src/unrelated.cpp",
+      '#include "Old Price Rules.h"\n#include "前会計.h"\n#include "Price Rules.h.bak"\n',
+    );
+    await put("CMakeLists.txt", 'add_library(app "src/Price Rules.h" "src/会計.h")\n');
+    await put("Makefile", "app: src/会計.h\n");
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("src/Price Rules.h", "int amount();\n");
+    await put("src/会計.h", "int total();\n");
+    await git("add", ".");
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+    expect(
+      Object.fromEntries(context.relatedFiles.map((file) => [file.path, file.reason])),
+    ).toEqual({
+      "src/include.cpp": "Mentions Price Rules.h, 会計.h",
+      "CMakeLists.txt": "Mentions Price Rules.h, 会計.h",
+      Makefile: "Mentions 会計.h",
+    });
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {

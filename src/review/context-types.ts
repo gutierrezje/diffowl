@@ -52,6 +52,7 @@ export interface ChangedFileContext {
   symbols: string[];
   changedLines: number[];
   changedExports?: string[];
+  changedLocals?: string[];
   astSymbols: AstSymbolContext[];
   content: ChangedFileContent;
 }

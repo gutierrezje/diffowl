@@ -11,7 +11,7 @@ const MAX_IMPORT_CHARS = 500;
 
 interface SourceAnalysis extends Pick<
   ChangedFileContext,
-  "imports" | "symbols" | "astSymbols" | "changedExports"
+  "imports" | "symbols" | "astSymbols" | "changedExports" | "changedLocals"
 > {
   diagnostics?: string[];
   degradations: ReviewContextDegradation[];
@@ -116,7 +116,7 @@ export async function analyzeSource(
   for (const parent of originals) {
     // A position without deleted text can locate an edit, but cannot recover an owner.
     const hasDeletions = Array.from(parent.removed.values()).some((lines) => lines.length);
-    if (!hasDeletions && !(parent.added.size && targets?.size)) {
+    if (!hasDeletions && !(parent.added.size && targets !== undefined)) {
       changedExports = [];
       continue;
     }
@@ -145,7 +145,16 @@ export async function analyzeSource(
   }
 
   const editedPrefixes = new Map<number, boolean>();
-  for (const { name, kind, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
+  const changedLocals = new Set<string>();
+  for (const {
+    name,
+    kind,
+    from,
+    to,
+    bindingFrom,
+    sharedPrefix,
+    moduleScope,
+  } of parsed.declarations) {
     if (!added.size && !removed.size) break;
     const { startLine, endLine, text } = span(from, to);
     const first = sharedPrefix ? lineNumber(starts, sharedPrefix.from) : startLine;
@@ -170,6 +179,7 @@ export async function analyzeSource(
     }
     const ownerLine = bindingFrom === undefined ? startLine : lineNumber(starts, bindingFrom);
     if (!edited && !owners.get(ownerLine)?.has(name)) continue;
+    if (moduleScope) changedLocals.add(name);
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
       omittedSymbols++;
       continue;
@@ -203,6 +213,7 @@ export async function analyzeSource(
     symbols,
     astSymbols,
     degradations,
+    ...(changedLocals.size && { changedLocals: [...changedLocals] }),
     ...(changedExports?.length && { changedExports }),
   };
 }

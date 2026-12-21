@@ -11,6 +11,8 @@ const MAX_EXCERPTS = 4;
 const MAX_EXCERPT_CHARS = 1_600;
 const MAX_IDENTIFIERS = 64;
 const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
+// Quoted paths and angle-bracket includes can contain spaces and punctuation.
+const PATH_TOKENS = /"([^"]*)"|'([^']*)'|`([^`]*)`|<([^<>]*)>|[\p{ID_Continue}.-]+/gu;
 const BUILD_FILES = new Set(["BUILD", "BUILD.bazel", "CMakeLists.txt", "Makefile", "meson.build"]);
 
 interface Directory {
@@ -152,9 +154,13 @@ function findMatches(path: string, content: string, scope: Directory) {
   const anchors: number[] = [];
   for (const [index, line] of content.split(/\r?\n/).entries()) {
     let hit = false;
-    for (const word of line.match(/[\w.-]+/g) ?? []) {
-      if (filenames.has(word)) {
-        names.add(word);
+    for (const [token, double, single, backtick, angle] of line.matchAll(PATH_TOKENS)) {
+      const pathToken = double ?? single ?? backtick ?? angle ?? token;
+      const base = pathToken.slice(
+        Math.max(pathToken.lastIndexOf("/"), pathToken.lastIndexOf("\\")) + 1,
+      );
+      if (filenames.has(base)) {
+        names.add(base);
         hit = true;
       }
     }
