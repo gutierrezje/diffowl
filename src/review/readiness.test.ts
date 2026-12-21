@@ -119,10 +119,12 @@ describe("review readiness", () => {
       findings = [],
       policySha256,
       recordCoverage = true,
+      untrackedActionableCount = 0,
     }: {
       inputVerified?: boolean;
       findings?: ReviewFinding[];
       policySha256?: string;
+      untrackedActionableCount?: number;
       /** False leaves no coverage row, like a publication from before schema 8. */
       recordCoverage?: boolean;
     } = {},
@@ -148,7 +150,7 @@ describe("review readiness", () => {
           policySha256:
             policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
           inputVerified,
-          untrackedActionableCount: 0,
+          untrackedActionableCount,
         },
       }),
     });
@@ -511,6 +513,25 @@ describe("review readiness", () => {
       reason: "incompatible-policy",
     });
   });
+
+  it.each([
+    ["unverified input", { inputVerified: false }],
+    ["another policy", { policySha256: "0".repeat(64) }],
+  ])(
+    "still counts untracked findings from a covered review with %s (#258)",
+    async (_, publication) => {
+      const ancestor = head;
+      await writeFile(join(root, "price.ts"), "export const price = 14;\n");
+      await git("commit", "-am", "another change");
+      head = await git("rev-parse", "HEAD");
+      await reviewBranch();
+      await reviewCommit(ancestor, { ...publication, untrackedActionableCount: 1 });
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        reason: "finding-blocked",
+        blockers: { untracked: 1 },
+      });
+    },
+  );
 
   it("blocks an unverified review of an uncovered commit until a verified review covers it (#258)", async () => {
     const checkpoint = await reviewBranch();
