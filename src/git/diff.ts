@@ -270,20 +270,25 @@ async function copyIndex(original: string, parent: string) {
 // A concurrent git add must never collect the private index. Separate Git
 // directories and temporary directories can both lie inside other checkouts.
 async function outsideWorktrees(root: string, parent: string) {
-  if (parent.split(sep).includes(".git")) return true;
   for (let dir = parent; ; dir = dirname(dir)) {
     const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
     if (marker) return false;
-    if (dir === dirname(dir)) break;
+    // A linked checkout can itself live under another repository's .git.
+    if (basename(dir) === ".git" || dir === dirname(dir)) break;
   }
   // An explicit worktree can lack a .git marker.
   const { stdout: bare } = await execa("git", ["rev-parse", "--is-bare-repository"], { cwd: root });
   if (bare === "true") return true;
   const { stdout } = await execa("git", ["rev-parse", "--show-toplevel"], { cwd: root });
   const path = relative(await realpath(stdout), parent);
-  return path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
+  return (
+    path === ".." ||
+    path.startsWith(`..${sep}`) ||
+    isAbsolute(path) ||
+    path.split(sep).includes(".git")
+  );
 }
 
 export interface StagedDiffOptions {
