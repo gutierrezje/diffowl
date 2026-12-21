@@ -413,6 +413,55 @@ describe("review readiness", () => {
       });
     }, 30000);
 
+    it("rejects malformed direct calls before they can replace a valid receipt", async () => {
+      const evidence = await comparison();
+      const options = { projectRoot: root, base: "main" };
+      const verified = await verifyPreExistingFinding(
+        options,
+        evidence.finding_id,
+        evidence,
+        "agent",
+      );
+      await expect(
+        verifyPreExistingFinding(
+          options,
+          evidence.finding_id,
+          { ...evidence, verified_by: "  " },
+          "agent",
+        ),
+      ).rejects.toThrow();
+      expect(await getReadiness(options)).toMatchObject({
+        result: "ready",
+        pre_existing_findings: [verified],
+      });
+    }, 30000);
+
+    it("does not report success when a lifecycle change races the receipt write", async () => {
+      const evidence = await comparison();
+      const options = { projectRoot: root, base: "main" };
+      const id = evidence.finding_id;
+      const record = preExisting.recordPreExistingFinding;
+      const intercept = vi
+        .spyOn(preExisting, "recordPreExistingFinding")
+        .mockImplementationOnce(async (dir, scope, data, actor) => {
+          const writer = await openStateDatabase(dir);
+          deferFinding(writer.db, id, { actor: "user", reason: "Needs review" });
+          closeStateDatabase(writer);
+          return record(dir, scope, data, actor);
+        });
+      try {
+        await expect(verifyPreExistingFinding(options, id, evidence, "agent")).rejects.toThrow(
+          /changed during verification/,
+        );
+      } finally {
+        intercept.mockRestore();
+      }
+      expect(await getReadiness(options)).toMatchObject({
+        reason: "finding-blocked",
+        blocking_findings: [{ id, status: "deferred" }],
+      });
+    }, 30000);
+
     it("fails closed on a damaged receipt without rewriting it", async () => {
       const evidence = await comparison();
       const options = { projectRoot: root, base: "main" };

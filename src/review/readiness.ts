@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { execa } from "execa";
 import { loadConfigFromRoot, type ReviewContextDepth } from "../config.js";
 import {
@@ -98,12 +99,22 @@ export async function verifyPreExistingFinding(
   const scope = candidates.get(id);
   if (!scope)
     throw new Error("Use the full ID of an open or deferred actionable finding on this branch.");
-  return recordPreExistingFinding(
+  const recorded = await recordPreExistingFinding(
     await resolveSharedDiffOwlDir(options.projectRoot),
     scope,
     evidence,
     actor,
   );
+  // A lifecycle change can race publication. Confirm the same receipt is effective before reporting success.
+  const current = await getReadiness(options);
+  if (current.result === "error") throw new Error(current.diagnostic ?? "Readiness query failed.");
+  if (
+    !current.worktree_clean ||
+    !current.pre_existing_findings?.some((item) => isDeepStrictEqual(item, recorded))
+  ) {
+    throw new Error("The finding or checkout changed during verification. Query readiness again.");
+  }
+  return recorded;
 }
 
 async function inspectReadiness(options: ReadinessOptions) {

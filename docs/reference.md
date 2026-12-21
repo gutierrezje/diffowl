@@ -151,6 +151,8 @@ must match and differ from the expected result.
 The record applies only to the resolved base, merge base, `HEAD`, review policy,
 and matching review observation and lifecycle state. A change to that scope
 requires fresh verification. The finding retains its status and history.
+After saving, DiffOwl checks that readiness still recognizes the same record.
+If the finding or checkout changed during verification, query readiness again.
 
 ## Readiness
 

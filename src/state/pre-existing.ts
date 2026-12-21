@@ -106,8 +106,13 @@ export async function recordPreExistingFinding(
   comparison: PreExistingComparison,
   actor: FindingActor,
 ) {
-  validateComparison(scope, comparison);
-  const receipt = { scope, comparison, actor, verified_at: new Date().toISOString() };
+  const receipt = Receipt.parse({
+    scope,
+    comparison,
+    actor,
+    verified_at: new Date().toISOString(),
+  });
+  validateComparison(scope, receipt.comparison);
   const path = receiptPath(stateDir, scope);
   await mkdir(join(stateDir, "pre-existing"), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;
