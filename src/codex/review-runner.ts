@@ -733,10 +733,13 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
 
   // A journal or progress callback must never prevent shutdown or mask an earlier failure.
   try {
-    input.onTelemetry?.({
-      type: "cleanup",
-      afterFailure: failure !== undefined || cancelled !== undefined,
-    });
+    const prior =
+      failure !== undefined && !(failure instanceof ReviewCancelledError)
+        ? "failure"
+        : failure !== undefined || cancelled !== undefined
+          ? "cancellation"
+          : null;
+    input.onTelemetry?.({ type: "cleanup", prior });
     input.onProgress?.({ type: "idle", message: "Waiting for Codex App Server to shut down..." });
   } catch (error) {
     if (failure === undefined && cancelled === undefined) failure = ensureThrownValue(error);
@@ -1456,9 +1459,12 @@ function isActiveCancellation(cause: unknown): cause is ActiveCancellation {
 }
 
 function attachErrorCause(cause: unknown, details: { readonly diagnostic: unknown }): void {
-  // A later repository check can time out during teardown. Preserve the original failure.
-  if (cause instanceof Error && cause.cause === undefined)
-    Object.defineProperty(cause, "cause", { value: details.diagnostic, configurable: true });
+  try {
+    if (cause instanceof Error && cause.cause === undefined)
+      Object.defineProperty(cause, "cause", { value: details.diagnostic, configurable: true });
+  } catch {
+    // Callback errors can be frozen. Diagnostics must never replace the original failure.
+  }
 }
 
 class NotificationReader {

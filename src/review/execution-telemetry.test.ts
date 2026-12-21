@@ -158,7 +158,7 @@ describe("review execution telemetry", () => {
     telemetry.record({ type: "activity", activity: "provider" });
     time.advance(100);
     telemetry.record({ type: "phase", phase: "validation-repair", attempt: 1 });
-    telemetry.record({ type: "cleanup", afterFailure: false });
+    telemetry.record({ type: "cleanup", prior: null });
     const closing = telemetry.snapshot();
     time.advance(1_500);
     const afterWait = telemetry.snapshot();
@@ -188,9 +188,18 @@ describe("review execution telemetry", () => {
     telemetry.record({ type: "phase", phase: "provider-work", attempt: 1 });
     telemetry.record({ type: "activity", activity: "provider" });
     time.advance(elapsedMs);
-    telemetry.record({ type: "cleanup", afterFailure: true });
+    telemetry.record({ type: "cleanup", prior: "failure" });
+    const persisted = ReviewExecutionTelemetrySchema.parse(
+      JSON.parse(JSON.stringify(telemetry.snapshot())),
+    );
     time.advance(2_000);
     telemetry.record({ type: "terminal", outcome: "timed-out" });
+    const recovered = finishPersistedReviewExecutionTelemetry(
+      persisted,
+      "interrupted",
+      telemetry.snapshot().updatedAt,
+    );
+    expect(recovered.terminal).toMatchObject({ outcome: "interrupted", phase: "provider-work" });
     expect(telemetry.snapshot()).toMatchObject({
       activePhase: "completion",
       terminal: { phase: "provider-work", outcome: "timed-out" },

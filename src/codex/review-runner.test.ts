@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
 import type { ReviewProgressEvent } from "../review/types.js";
-import type { ReviewExecutionTelemetryEvent } from "../review/execution-telemetry.js";
+import {
+  createReviewExecutionTelemetry,
+  type ReviewExecutionTelemetryEvent,
+} from "../review/execution-telemetry.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
@@ -532,7 +535,7 @@ describe("executeCodexReview", () => {
       codexErrorInfo: null,
       additionalDetails: "provider detail",
     });
-    expect(telemetry.at(-1)).toEqual({ type: "cleanup", afterFailure: true });
+    expect(telemetry.at(-1)).toEqual({ type: "cleanup", prior: "failure" });
   });
 
   it("accepts an empty TurnError message and string error info", async () => {
@@ -882,8 +885,10 @@ describe("executeCodexReview", () => {
 
   it("turns an escalated cancellation close into teardown-failed", async () => {
     const controller = new AbortController();
+    const telemetry = createReviewExecutionTelemetry();
     const promise = executeCodexReview({
       ...makeInput("cancel-active-hung"),
+      onTelemetry: (event) => telemetry.record(event),
       signal: controller.signal,
       closeTimeoutMs: 250,
       onProgress: (event) => {
@@ -891,6 +896,27 @@ describe("executeCodexReview", () => {
       },
     });
     await expect(promise).rejects.toMatchObject({ kind: "teardown-failed" });
+    telemetry.record({ type: "terminal", outcome: "failed" });
+    expect(telemetry.snapshot().terminal?.phase).toBe("completion");
+  });
+
+  it("still closes when a frozen error cannot accept another callback failure", async () => {
+    const original = Object.freeze(new Error("progress failed"));
+    await expect(
+      executeCodexReview({
+        ...makeInput("cancel-before"),
+        onProgress: (event) => {
+          if (event.type === "session") throw original;
+        },
+        onTelemetry: (event) => {
+          if (event.type === "cleanup") throw new Error("journal failed");
+        },
+      }),
+    ).rejects.toBe(original);
+    expect(getCodexReviewFailureEvidence(original)).toMatchObject({
+      close: { kind: "eof", code: 0 },
+      pidAliveAfterClose: false,
+    });
   });
 
   it("rejects a valid review when the server exits nonzero and reports safe shutdown evidence", async () => {
