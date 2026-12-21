@@ -96,6 +96,31 @@ it("attributes a removed shared modifier to the declaration it actually changes"
   expect(reassigned.astSymbols.map((symbol) => symbol.name)).toEqual(["a", "b"]);
 });
 
+it("ignores a position-only deletion before an unchanged declaration list", async () => {
+  const result = await analyzeSource("api.ts", "const a = 1, b = 2;\n", [], new Map([[1, []]]), []);
+  expect(result.astSymbols).toEqual([]);
+});
+
+it("keeps the owner of a deleted initializer across single and multiple bindings", async () => {
+  const created = await analyzeSource(
+    "api.ts",
+    "const\n  b = 1,\n  a = base\n",
+    [2],
+    new Map([[4, ["    + adjustment"]]]),
+  );
+  expect(created.astSymbols.map((symbol) => symbol.name)).toEqual(["b", "a"]);
+  const reduced = await analyzeSource(
+    "api.ts",
+    "const\n  a = base\n",
+    [],
+    new Map([
+      [2, ["  b = 1,"]],
+      [3, ["    + adjustment"]],
+    ]),
+  );
+  expect(reduced.astSymbols).toMatchObject([{ name: "a", text: "const\n  a = base" }]);
+});
+
 it("accounts for original source beyond the size bound", async () => {
   const analysis = await analyzeSource(
     "api.py",

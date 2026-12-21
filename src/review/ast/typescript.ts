@@ -83,7 +83,7 @@ export function parseTypeScript(path: string, content: string): ParsedSource | u
           kind,
           from: span.getStart(file),
           to: span.getEnd(),
-          ...(sharedPrefix && { sharedPrefix }),
+          ...(sharedPrefix ? { sharedPrefix } : { bindingFrom: declaration.getStart(file) }),
         });
       }
     } else {

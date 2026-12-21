@@ -145,7 +145,7 @@ export async function analyzeSource(
   }
 
   const editedPrefixes = new Map<number, boolean>();
-  for (const { name, kind, from, to, sharedPrefix } of parsed.declarations) {
+  for (const { name, kind, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
     if (!added.size && !removed.size) break;
     const { startLine, endLine, text } = span(from, to);
     const first = sharedPrefix ? lineNumber(starts, sharedPrefix.from) : startLine;
@@ -158,8 +158,8 @@ export async function analyzeSource(
         const changes = originals.length ? originals : [edits];
         prefixEdited = changes.every(
           (parent) =>
-            parent.removed.has(first) ||
-            parent.removed.has(bindingLine) ||
+            !!parent.removed.get(first)?.length ||
+            !!parent.removed.get(bindingLine)?.length ||
             overlaps(first, bindingLine - 1, parent) ||
             (inline && parent.added.has(bindingLine)),
         );
@@ -168,7 +168,8 @@ export async function analyzeSource(
       // A single deletion anchor can contain several unrelated statements.
       edited = prefixEdited && !priorPrefixes.get(`${startLine}:${name}`)?.has(sharedPrefix.text);
     }
-    if (!edited && !owners.get(startLine)?.has(name)) continue;
+    const ownerLine = bindingFrom === undefined ? startLine : lineNumber(starts, bindingFrom);
+    if (!edited && !owners.get(ownerLine)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
       omittedSymbols++;
       continue;
@@ -239,7 +240,7 @@ async function compareOriginal(
   if (!parsed) return "parse-failed" as const;
   if (!deletedBytes) return parsed;
   const starts = lineStarts(original);
-  for (const { name, from, to, sharedPrefix } of parsed.declarations) {
+  for (const { name, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
     if (sharedPrefix) {
       const line = surviving.get(lineNumber(starts, from));
       if (line !== undefined) {
@@ -249,11 +250,11 @@ async function compareOriginal(
         priorPrefixes.set(key, prefixes);
       }
     }
-    // Prefix changes are compared across parents above. Only the binding's own
-    // span can establish separate ownership of a deleted statement or initializer.
-    let first = lineNumber(starts, from);
+    const start = lineNumber(starts, from);
     const last = lineNumber(starts, from + original.slice(from, to).trimEnd().length - 1);
-    if (surviving.has(first) && surviving.has(last)) continue;
+    if (surviving.has(start) && surviving.has(last)) continue;
+    // Match the surviving binding even when a list becomes a single declaration or vice versa.
+    let first = bindingFrom === undefined ? start : lineNumber(starts, bindingFrom);
     while (first <= last && !surviving.has(first)) first++;
     if (first > last) continue;
     const anchor = surviving.get(first)!;

@@ -4,6 +4,8 @@ export interface Declaration {
   kind: string;
   from: number;
   to: number;
+  /** The variable name can start after the statement used for a single-binding excerpt. */
+  bindingFrom?: number;
   /** Modifiers shared by declarations with separate excerpt spans. */
   sharedPrefix?: { from: number; to: number; text: string };
 }
