@@ -158,14 +158,17 @@ export async function analyzeSource(
         const changes = originals.length ? originals : [edits];
         prefixEdited = changes.every(
           (parent) =>
-            overlaps(first, bindingLine - 1, parent) || (inline && parent.added.has(bindingLine)),
+            parent.removed.has(first) ||
+            parent.removed.has(bindingLine) ||
+            overlaps(first, bindingLine - 1, parent) ||
+            (inline && parent.added.has(bindingLine)),
         );
         editedPrefixes.set(sharedPrefix.from, prefixEdited);
       }
       // A single deletion anchor can contain several unrelated statements.
       edited = prefixEdited && !priorPrefixes.get(`${startLine}:${name}`)?.has(sharedPrefix.text);
     }
-    if (!edited && !owners.get(first)?.has(name)) continue;
+    if (!edited && !owners.get(startLine)?.has(name)) continue;
     if (astSymbols.length >= MAX_AST_SYMBOLS) {
       omittedSymbols++;
       continue;
@@ -246,7 +249,9 @@ async function compareOriginal(
         priorPrefixes.set(key, prefixes);
       }
     }
-    let first = lineNumber(starts, sharedPrefix?.from ?? from);
+    // Prefix changes are compared across parents above. Only the binding's own
+    // span can establish separate ownership of a deleted statement or initializer.
+    let first = lineNumber(starts, from);
     const last = lineNumber(starts, from + original.slice(from, to).trimEnd().length - 1);
     if (surviving.has(first) && surviving.has(last)) continue;
     while (first <= last && !surviving.has(first)) first++;

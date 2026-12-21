@@ -69,6 +69,33 @@ it("distinguishes a shared variable prefix from a single initializer", async () 
   expect(inline.astSymbols.map((symbol) => symbol.name)).toEqual(["alpha"]);
 });
 
+it("attributes a removed shared modifier to the declaration it actually changes", async () => {
+  const statement = "const a = 1, b = 2;\n";
+  const inherited = await analyzeSource(
+    "api.ts",
+    statement + "// merged\n",
+    [2],
+    new Map([[1, []]]),
+    [
+      { added: new Set([2]), removed: new Map([[1, ["export"]]]) },
+      { added: new Set([2]), removed: new Map() },
+    ],
+  );
+  expect.soft(inherited.astSymbols).toEqual([]);
+
+  const reassigned = await analyzeSource(
+    "api.ts",
+    "export\n" + statement,
+    [1],
+    new Map([[2, []]]),
+    [
+      { added: new Set([1]), removed: new Map() },
+      { added: new Set<number>(), removed: new Map([[2, ["const previous = 0;"]]]) },
+    ],
+  );
+  expect(reassigned.astSymbols.map((symbol) => symbol.name)).toEqual(["a", "b"]);
+});
+
 it("accounts for original source beyond the size bound", async () => {
   const analysis = await analyzeSource(
     "api.py",
