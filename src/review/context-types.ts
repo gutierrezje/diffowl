@@ -59,6 +59,8 @@ export interface ChangedFileContext {
 
 export type ChangedFileContent =
   | { status: "skipped"; reason: string }
+  /** The file has no text to review, unlike a skipped file whose text could not be read. */
+  | { status: "binary" }
   | {
       status: "loaded";
       text: string;

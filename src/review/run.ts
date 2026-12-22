@@ -353,6 +353,12 @@ async function runReviewInCheckout(
       ),
     );
   }
+  const binaryPaths = reviewContext.changedFiles
+    .filter((file) => file.content.status === "binary")
+    .map((file) => file.file.path);
+  if (binaryPaths.length > 0) {
+    diagnostics.push(`Binary file contents were not reviewed: ${binaryPaths.join(", ")}`);
+  }
   if (diagnostics.length > 0) {
     report.diagnostics = diagnostics;
   }

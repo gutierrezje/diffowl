@@ -18,6 +18,7 @@ import {
 } from "../git/diff.js";
 import { analyzeSource, type ParentEdits } from "./ast/index.js";
 import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
+import { languageForPath } from "./language.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
@@ -300,6 +301,7 @@ async function buildChangedFileContext(
 
   const loaded = await readTextFile(source, file.path);
   if (loaded.status === "skipped") {
+    const binary = await isBinaryFile(source, file.path);
     return {
       fileContext: {
         file,
@@ -307,10 +309,10 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: loaded,
+        content: binary ? { status: "binary" } : loaded,
       },
       diagnostics: [],
-      degradations: [{ code: "changed-file-unavailable", count: 1 }],
+      degradations: binary ? [] : [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
 
@@ -408,9 +410,22 @@ export function reviewFileFilter(config: Pick<DiffOwlConfig, "include" | "exclud
 async function readTextFile(source: ReviewContextSource, path: string): Promise<ContextSourceRead> {
   const raw = await source.read(path, MAX_CONTEXT_FILE_BYTES);
   if (raw.status === "skipped") return raw;
-  if (raw.content.includes("\0")) return { status: "skipped", reason: "binary file" };
+  if (raw.content.includes("\0")) return { status: "skipped", reason: "not readable as text" };
 
   return raw;
+}
+
+/**
+ * Whether a file that `readTextFile` skipped has no text to review. A binary file does not block
+ * coverage, so UTF-16 text and NUL bytes in a known text format count as text we failed to read.
+ */
+async function isBinaryFile(source: ReviewContextSource, path: string): Promise<boolean> {
+  if (languageForPath(path) !== "") return false;
+  const start = await source.readStart(path, MAX_CONTEXT_FILE_BYTES);
+  if (!start?.includes(0)) return false;
+  const utf16 =
+    (start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff);
+  return !utf16;
 }
 
 function changedFileContent(
