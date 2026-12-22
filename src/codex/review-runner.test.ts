@@ -782,6 +782,56 @@ describe("executeCodexReview", () => {
     }
   });
 
+  // Windows ends a signalled child without a signal name, so only POSIX can tell these apart.
+  it.skipIf(process.platform === "win32").each([
+    ["hang-shutdown", { kind: "sigterm", code: null, signal: "SIGTERM" }, "SIGTERM"],
+    ["hang-shutdown-ignore-term", { kind: "sigkill", code: null, signal: "SIGKILL" }, "SIGKILL"],
+    ["fail-shutdown", { kind: "eof", code: 1, signal: null }, "code 1"],
+  ])("keeps a validated review when the child ends with %s", async (shutdown, close, ending) => {
+    const input = makeInput("output-schema");
+    const warnings: string[] = [];
+    const outcome = await executeCodexReview({
+      ...input,
+      env: { ...input.env, MOCK_CLI_MODE: shutdown },
+      closeTimeoutMs: 600,
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(outcome.reviewResult.report).toMatchObject({ summary: "schema summary", findings: [] });
+    expect(outcome.reviewResult.report.diagnostics).toEqual([expect.stringContaining(ending)]);
+    expect(warnings).toEqual(outcome.reviewResult.report.diagnostics);
+    expect(outcome.evidence).toMatchObject({ close, pidAliveAfterClose: false });
+  });
+
+  it("rejects a validated review when a forced shutdown changed the repository", async () => {
+    const directory = await temporaryRepository();
+    try {
+      const input = makeInput("teardown-mutates", true, directory);
+      await expect(
+        executeCodexReview({
+          ...input,
+          env: { ...input.env, MOCK_CLI_MODE: "hang-shutdown" },
+          closeTimeoutMs: 600,
+        }),
+      ).rejects.toMatchObject({
+        kind: "repository-mutated",
+        changedPaths: ["codex-mutated-on-close.txt"],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a validated review when the server breaks protocol before shutdown", async () => {
+    const input = makeInput("output-schema");
+    await expect(
+      executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_CLI_MODE: "request-after-turn" },
+      }),
+    ).rejects.toMatchObject({ kind: "teardown-failed" });
+  });
+
   it("preserves interrupt evidence when cancellation also mutates the repository", async () => {
     const directory = await temporaryRepository();
     const controller = new AbortController();

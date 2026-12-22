@@ -9,6 +9,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Codex reviews are kept when Codex returns a valid report but then shuts down slowly
+  or with an error. The report notes how Codex ended. DiffOwl previously discarded the
+  finished review and recorded it as failed.
 - `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a

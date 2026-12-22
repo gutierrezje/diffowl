@@ -891,6 +891,8 @@ function handleMarker(message) {
     }
     sendUsage();
     sendCompletion();
+    if (process.env.MOCK_CLI_MODE === "request-after-turn")
+      send({ id: "server-request-1", method: "server.ask", params: { question: "?" } });
     return;
   }
   markerError(message);
@@ -973,6 +975,12 @@ input.on("close", () => {
   if (mode === "timeout-active-mutates-restores") rmSync("codex-mutated.txt", { force: true });
   if (mode === "teardown-mutates")
     writeFileSync("codex-mutated-on-close.txt", "teardown mutation\n");
+  if (process.env.MOCK_CLI_MODE === "fail-shutdown") process.exit(1);
+  if (["hang-shutdown", "hang-shutdown-ignore-term"].includes(process.env.MOCK_CLI_MODE)) {
+    if (process.env.MOCK_CLI_MODE === "hang-shutdown-ignore-term") process.on("SIGTERM", () => {});
+    setInterval(() => {}, 1_000);
+    return;
+  }
   if (
     [
       "basic",
