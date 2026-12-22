@@ -2,8 +2,12 @@ import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+
+const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 
 export interface AntigravityCommand {
   executable: string;
@@ -32,8 +36,6 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
     "PATHEXT",
     "SystemRoot",
     "WINDIR",
-    "MOCK_AGY_MODE",
-    "MOCK_AGY_EVIDENCE",
   ]);
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries({ ...process.env, ...overrides })) {
@@ -127,8 +129,10 @@ export async function runCommand(
     cancelSignal: signal,
     reject: false,
     detached: true,
-    maxBuffer: 8_000_000,
+    buffer: !onLine,
+    maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
     forceKillAfterDelay: 1_000,
+    stderr: onLine ? ("ignore" as const) : ("pipe" as const),
   };
   if (input !== undefined) Object.assign(childOptions, { input });
   const child = execa(
@@ -157,12 +161,30 @@ export async function runCommand(
   if (signal.aborted) stop();
   try {
     if (onLine) {
-      for await (const line of createInterface({
-        input: child.stdout,
-        crlfDelay: Infinity,
-        signal,
-      })) {
-        if (line.trim()) await onLine(line);
+      let size = 0;
+      const bounded = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          size += chunk.length;
+          if (size > MAX_COMMAND_OUTPUT_BYTES) {
+            callback(new Error("Antigravity exceeded the streamed output limit."));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      const piping = pipeline(child.stdout, bounded);
+      const lines = createInterface({ input: bounded, crlfDelay: Infinity, signal });
+      // Readline does not forward input errors through its async iterator.
+      void piping.catch(() => lines.close());
+      try {
+        for await (const line of lines) {
+          if (line.trim()) await onLine(line);
+        }
+        signal.throwIfAborted();
+        await piping;
+      } finally {
+        lines.close();
+        bounded.destroy();
       }
     }
     const exit = await Promise.race([completion, aborted]);
@@ -174,8 +196,8 @@ export async function runCommand(
       failed: exit.failed,
       code: exit.code,
       exitCode: exit.exitCode,
-      stdout: exit.stdout,
-      stderr: exit.stderr,
+      stdout: exit.stdout ?? "",
+      stderr: exit.stderr ?? "",
     };
   } catch (error) {
     const failure = signal.aborted ? signal.reason : error;

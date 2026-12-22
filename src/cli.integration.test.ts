@@ -705,9 +705,8 @@ describe("diffowl CLI", () => {
         USERPROFILE: home,
         DIFFOWL_MODEL: "",
         DIFFOWL_AUTHOR: "openai",
-        DIFFOWL_ANTIGRAVITY_EXECUTABLE: join(projectRoot, "src/antigravity/fixtures/mock-agy.mjs"),
+        DIFFOWL_ANTIGRAVITY_EXECUTABLE: await createMockAntigravityExecutable(home, { evidence }),
         DIFFOWL_CODEX_EXECUTABLE: join(home, "must-not-run"),
-        MOCK_AGY_EVIDENCE: evidence,
       };
       const run = (...args: string[]) =>
         execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
@@ -1547,9 +1546,11 @@ describe("diffowl CLI", () => {
         await writeFile(
           join(home, "git"),
           `#!/bin/sh
-case " $* " in
-  *" cat-file --batch-check "*) touch "$MOCK_ACTIVE_TURN_FILE"; exec sleep 20 ;;
-esac
+if [ "$GIT_NO_LAZY_FETCH" = "1" ]; then
+  case " $* " in
+    *" cat-file --batch-check "*) touch "$MOCK_ACTIVE_TURN_FILE"; exec sleep 20 ;;
+  esac
+fi
 PATH="$ORIGINAL_PATH" exec git "$@"
 `,
           { mode: 0o755 },
@@ -1569,11 +1570,9 @@ PATH="$ORIGINAL_PATH" exec git "$@"
           : {
               ORIGINAL_PATH: process.env["PATH"],
               PATH: `${home}:${process.env["PATH"]}`,
-              DIFFOWL_ANTIGRAVITY_EXECUTABLE: join(
-                projectRoot,
-                "src/antigravity/fixtures/mock-agy.mjs",
-              ),
-              MOCK_AGY_MODE: "explore",
+              DIFFOWL_ANTIGRAVITY_EXECUTABLE: await createMockAntigravityExecutable(home, {
+                mode: "explore",
+              }),
             }),
       };
       const review = execa(
@@ -1593,6 +1592,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       }
       if (review.pid === undefined) throw new Error("Review process did not start.");
       process.kill(review.pid, "SIGINT");
+      if (backend === "antigravity") process.kill(review.pid, "SIGTSTP");
       const result = await review;
 
       expect(result.failed).toBe(true);
@@ -3081,6 +3081,25 @@ async function createMockClaudeExecutable(prefix = "diffowl-cli-claude-wrapper-"
       "});",
       "",
     ].join("\n"),
+    { mode: 0o755 },
+  );
+  return executable;
+}
+
+async function createMockAntigravityExecutable(
+  directory: string,
+  options: { mode?: string; evidence?: string },
+): Promise<string> {
+  const executable = join(directory, "mock-agy.mjs");
+  const fixture = join(projectRoot, "src/antigravity/fixtures/mock-agy.mjs");
+  const args = ["--mock-mode", options.mode ?? "success"];
+  if (options.evidence) args.push("--mock-evidence", options.evidence);
+  await writeFile(
+    executable,
+    `#!/usr/bin/env node
+process.argv.splice(2, 0, ...${JSON.stringify(args)});
+await import(${JSON.stringify(pathToFileURL(fixture).href)});
+`,
     { mode: 0o755 },
   );
   return executable;

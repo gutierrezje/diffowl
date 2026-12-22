@@ -65,7 +65,6 @@ export interface LoadedReviewSnapshot {
   mergeBaseCommit: string | null;
   targetCommit: string | null;
   diff: DiffResult;
-  stagedDiffId?: string;
   source: ReviewContextSource;
   /** Facts about the comparison the reviewer needs; never a coverage degradation. */
   notes?: string[];
@@ -95,16 +94,21 @@ export async function loadReviewSnapshot(
   indexFile?: string,
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
-    case "staged":
+    case "staged": {
+      const { diff, stagedDiffId } = await getStagedComparison(root, indexFile);
       return {
         root,
         target,
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        ...(await getStagedComparison(root, indexFile)),
-        source: createGitContextSource(root, { kind: "staged", indexFile }),
+        diff,
+        source: createGitContextSource(root, {
+          kind: "staged",
+          pinned: indexFile ? { indexFile, stagedDiffId } : undefined,
+        }),
       };
+    }
     case "commit":
     case "last-commit": {
       const comparison = await getCommitComparison(

@@ -459,6 +459,7 @@ program
     ] as const) {
       const interrupt = () => {
         process.nextTick(() => process.off(signal, interrupt));
+        if (cancelController.signal.aborted) return;
         interruptExitCode = code;
         interruptMessage = `Review cancelled by user (Ctrl+${key}).`;
         interruptForceExit = handleReviewInterrupt({

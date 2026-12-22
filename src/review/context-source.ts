@@ -35,7 +35,7 @@ interface ContextSourceBase {
 
 export interface GitIndexContextSource extends ContextSourceBase {
   kind: "git-index";
-  indexFile?: string | undefined;
+  pinned?: { indexFile: string; stagedDiffId: string };
 }
 
 export interface GitCommitContextSource extends ContextSourceBase {
@@ -95,12 +95,14 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
 
 export function createGitContextSource(
   root: string,
-  target: { kind: "staged"; indexFile?: string | undefined } | { kind: "commit"; sha: string },
+  target:
+    | { kind: "staged"; pinned?: GitIndexContextSource["pinned"] }
+    | { kind: "commit"; sha: string },
 ): GitIndexContextSource | GitCommitContextSource {
   // Consume the stage selector explicitly so a path like 0:example.ts stays literal.
   const treeish = target.kind === "staged" ? ":0:" : `${target.sha}:`;
   const env =
-    target.kind === "staged" && target.indexFile ? { GIT_INDEX_FILE: target.indexFile } : {};
+    target.kind === "staged" && target.pinned ? { GIT_INDEX_FILE: target.pinned.indexFile } : {};
   const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths, env);
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
     const object = `${treeish}${path}`;
@@ -127,7 +129,7 @@ export function createGitContextSource(
   if (target.kind === "staged") {
     return {
       kind: "git-index",
-      indexFile: target.indexFile,
+      ...(target.pinned && { pinned: target.pinned }),
       read,
       fileModes,
       readModules(entries, maxBytes, signal) {
@@ -313,69 +315,91 @@ async function parseModuleList(listing: ReturnType<typeof gitFileEntries>) {
   return modules;
 }
 
-export async function* readGitModules(
+async function* readGitModules(
   root: string,
   entries: ReadonlyMap<string, string>,
   maxBytes: number,
   signal: AbortSignal,
-  options: { env?: NodeJS.ProcessEnv; textOnly?: boolean } = {},
 ): AsyncIterable<ContextSourceModuleRead> {
-  if (entries.size === 0) return;
+  for await (const { paths, ...result } of readGitBlobs(root, entries, maxBytes, signal)) {
+    for (const path of paths) yield { path, ...result };
+  }
+}
+
+// Check sizes before asking Git for contents. Paths sharing an object cost
+// one read and count once toward the caller’s byte budget.
+export async function* readGitBlobs(
+  root: string,
+  entries: ReadonlyMap<string, string>,
+  maxBytes: number,
+  signal: AbortSignal,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    textOnly?: boolean;
+    maxTotalBytes?: number;
+    sizes?: Map<string, number | null>;
+  } = {},
+): AsyncIterable<{ paths: string[] } & ContextSourceRead> {
+  if (!entries.size) return;
   signal.throwIfAborted();
+  const pathsByOid = new Map<string, string[]>();
+  for (const [path, oid] of entries) {
+    const paths = pathsByOid.get(oid);
+    if (paths) paths.push(path);
+    else pathsByOid.set(oid, [path]);
+  }
+  const sizes = options.sizes ?? new Map<string, number | null>();
+  const batch = (flag: "--batch-check" | "--batch", oids: Iterable<string>) =>
+    openGitReader(root, ["cat-file", flag], { signal, ...options }, [...oids].join("\n") + "\n");
+  const unknown = [...pathsByOid.keys()].filter((oid) => !sizes.has(oid));
+  if (unknown.length) {
+    const check = batch("--batch-check", unknown);
+    try {
+      for (const oid of unknown) {
+        signal.throwIfAborted();
+        sizes.set(oid, await check.reader.blobSize(oid));
+      }
+      await check.subprocess;
+    } finally {
+      await check.close();
+    }
+  }
 
-  const git = openGitReader(
-    root,
-    ["cat-file", "--batch"],
-    { signal, ...options },
-    [...entries.values()].join("\n") + "\n",
-  );
-  const reader = git.reader;
+  let remaining = options.maxTotalBytes ?? Infinity;
+  const selected = new Set<string>();
+  for (const oid of pathsByOid.keys()) {
+    const size = sizes.get(oid);
+    if (size == null || size > maxBytes || size > remaining) continue;
+    selected.add(oid);
+    remaining -= size;
+  }
+  const git = selected.size ? batch("--batch", selected) : undefined;
   try {
-    for (const [path] of entries) {
+    for (const [oid, paths] of pathsByOid) {
       signal.throwIfAborted();
-      const header = (await reader.readUntil(10))?.toString("utf8");
-      if (header === undefined) throw new Error("Git bulk object reader ended unexpectedly.");
-      const fields = header.split(" ");
-      const expectedOid = entries.get(path);
-      const returnedOid = fields[0];
-      if (returnedOid !== expectedOid) {
-        throw new Error(
-          `Git bulk object oid mismatch: expected ${expectedOid}, got ${returnedOid}.`,
-        );
-      }
-      if (fields[1] === "missing") {
-        if (fields.length !== 2) throw new Error(`Invalid Git bulk object header: ${header}`);
-        yield { path, status: "skipped", reason: "Git object unavailable (missing blob)" };
-        continue;
-      }
-
-      if (fields.length !== 3 || fields[1] !== "blob") {
-        throw new Error(`Invalid Git bulk object header: ${header}`);
-      }
-      const size = Number(fields[2]);
-      if (!Number.isSafeInteger(size) || size < 0) {
-        throw new Error(`Invalid Git bulk object header: ${header}`);
-      }
-      if (size > maxBytes) {
-        await reader.readBytes(size, false);
+      const size = sizes.get(oid);
+      if (size == null) {
+        yield { paths, status: "skipped", reason: "Git object unavailable (missing blob)" };
+      } else if (size > maxBytes) {
+        yield { paths, ...tooLarge(size, maxBytes) };
+      } else if (!git || !selected.has(oid)) {
+        yield { paths, status: "skipped", reason: "Git blob exceeds the remaining byte budget" };
+      } else {
+        const { reader } = git;
+        if ((await reader.blobSize(oid)) !== size) throw new Error("Git blob size changed.");
+        const content = await reader.readBytes(size);
         if ((await reader.readBytes(1))[0] !== 10)
           throw new Error("Git bulk object reader missing blob delimiter.");
-        yield { path, ...tooLarge(size, maxBytes) };
-        continue;
+        if (options.textOnly && (!isUtf8(content) || content.includes(0))) {
+          yield { paths, status: "skipped", reason: "Not UTF-8 source text" };
+        } else {
+          yield { paths, status: "loaded", content: content.toString("utf8") };
+        }
       }
-
-      const content = await reader.readBytes(size);
-      if ((await reader.readBytes(1))[0] !== 10)
-        throw new Error("Git bulk object reader missing blob delimiter.");
-      if (options.textOnly && (!isUtf8(content) || content.includes(0))) {
-        yield { path, status: "skipped", reason: "Not UTF-8 source text" };
-        continue;
-      }
-      yield { path, status: "loaded", content: content.toString("utf8") };
     }
-    await git.subprocess;
+    await git?.subprocess;
   } finally {
-    await git.close();
+    await git?.close();
   }
 }
 
@@ -405,7 +429,24 @@ class GitBatchReader {
     }
   }
 
-  async readBytes(length: number, collect = true): Promise<Buffer> {
+  async blobSize(oid: string): Promise<number | null> {
+    const header = (await this.readUntil(10))?.toString("utf8");
+    if (header === undefined) throw new Error("Git bulk object reader ended unexpectedly.");
+    if (header === `${oid} missing`) return null;
+    const fields = header.split(" ");
+    const size = Number(fields[2]);
+    if (
+      fields.length !== 3 ||
+      fields[0] !== oid ||
+      fields[1] !== "blob" ||
+      !/^\d+$/.test(fields[2]!) ||
+      !Number.isSafeInteger(size)
+    )
+      throw new Error(`Invalid Git bulk object header: ${header}`);
+    return size;
+  }
+
+  async readBytes(length: number): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let remaining = length;
     while (remaining > 0) {
@@ -413,11 +454,11 @@ class GitBatchReader {
         throw new Error("Git bulk object reader ended during blob content.");
       }
       const size = Math.min(remaining, this.buffered.length);
-      if (collect) chunks.push(this.buffered.subarray(0, size));
+      chunks.push(this.buffered.subarray(0, size));
       this.buffered = this.buffered.subarray(size);
       remaining -= size;
     }
-    return collect ? Buffer.concat(chunks, length) : Buffer.alloc(0);
+    return Buffer.concat(chunks, length);
   }
 
   private async fill(): Promise<boolean> {
