@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import picomatch from "picomatch";
 import { isTsModulePath } from "./ast/module-bindings.js";
 import type { ReviewContextSource } from "./context-source.js";
 import type { ChangedFileContext, RelatedFileContext } from "./context-types.js";
@@ -13,7 +14,7 @@ const MAX_IDENTIFIERS = 64;
 const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
 // Quoted paths and angle-bracket includes can contain spaces and punctuation.
 const PATH_TOKENS = /"([^"]*)"|'([^']*)'|`([^`]*)`|<([^<>]*)>|[\p{ID_Continue}.-]+/gu;
-const BAZEL_ROOTS = new Set(["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]);
+const BAZEL_ROOTS = ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"];
 const BAZEL_FILES = new Set(["BUILD", "BUILD.bazel"]);
 const BUILD_FILES = new Set([...BAZEL_FILES, "CMakeLists.txt", "Makefile", "meson.build"]);
 
@@ -48,15 +49,13 @@ export async function findRelatedExcerpts(
   }
   if (!directories.size) return { excerpts: [], omitted: 0 };
 
-  const select = (paths: Iterable<string>) => {
+  const select = (paths: Iterable<string>, hasPath: (path: string) => boolean) => {
     const preferred: string[] = [];
     const siblings: string[] = [];
-    const roots = new Set<string>();
     for (const path of paths) {
       const scope = directories.get(posix.dirname(path));
       if (!scope) continue;
-      const { dir, name, base, ext } = posix.parse(path);
-      if (BAZEL_ROOTS.has(base)) roots.add(dir || ".");
+      const { name, base, ext } = posix.parse(path);
       const build = BUILD_FILES.has(base);
       const sameStem = scope.stems.has(name) || scope.filenames.has(name) || scope.stems.has(base);
       const sibling =
@@ -66,13 +65,14 @@ export async function findRelatedExcerpts(
       const group = build || sameStem ? preferred : siblings;
       if (group.length < MAX_CANDIDATES && include(path)) group.push(path);
     }
-    // The Git snapshot can contain nested workspaces. Use the nearest marker
-    // even when it sorts after the BUILD file or isn't itself a review candidate.
+    // The nearest workspace marker need not itself be a review candidate.
     for (const path of preferred) {
       if (!BAZEL_FILES.has(posix.basename(path))) continue;
       const dir = posix.dirname(path);
       let root = dir;
-      while (root !== "." && !roots.has(root)) root = posix.dirname(root);
+      while (root !== "." && !BAZEL_ROOTS.some((marker) => hasPath(posix.join(root, marker)))) {
+        root = posix.dirname(root);
+      }
       directories.get(dir)!.bazelRoot = root;
     }
     return [...preferred, ...siblings].slice(0, MAX_CANDIDATES);
@@ -179,10 +179,8 @@ function findMatches(path: string, content: string, scope: Directory) {
       if (bazel) {
         const label = double ?? single;
         if (!label) continue;
-        // A glob can still mention a literal filename, e.g. */config.h.
-        // Keep that textual hint without evaluating the build's glob rules.
         const input = bazelInputPath(path, label, scope.bazelRoot);
-        if (!input || (!label.includes("*") && !scope.buildPaths.has(input))) continue;
+        if (!input || !mentionsBuildInput(input, scope)) continue;
         target = input;
       }
       const base = target.slice(Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\")) + 1);
@@ -206,6 +204,19 @@ function findMatches(path: string, content: string, scope: Directory) {
     if (hit) anchors.push(index + 1);
   }
   return { names, terms, anchors };
+}
+
+function mentionsBuildInput(input: string, scope: Directory) {
+  if (scope.buildPaths.has(input)) return true;
+  // Only a literal filename is a useful hint. Constrain directory wildcards
+  // to simple path patterns from the snapshot, not general glob expressions.
+  if (!input.includes("*") || !scope.buildInputs.has(posix.basename(input))) return false;
+  if (input.length > 1024 || !/^[\p{ID_Continue}./* -]+$/u.test(input)) return false;
+  const matches = picomatch(input, { dot: true, windows: false });
+  for (const path of scope.buildPaths) {
+    if (matches(path)) return true;
+  }
+  return false;
 }
 
 function bazelInputPath(path: string, label: string, root: string) {

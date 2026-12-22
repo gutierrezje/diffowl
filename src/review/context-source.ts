@@ -23,9 +23,9 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
-  /** Regular files in a pinned Git snapshot, without opening the working tree. */
+  /** Only regular files are candidates. Metadata checks also see symlink names, never their targets. */
   readCandidates?(
-    select: (paths: Iterable<string>) => string[],
+    select: (paths: Iterable<string>, hasPath: (path: string) => boolean) => string[],
     maxBytes: number,
     signal: AbortSignal,
   ): AsyncIterable<ContextSourceModuleRead>;
@@ -129,8 +129,18 @@ export function createGitContextSource(
       : { kind: "git-commit" as const, sha: target.sha }),
     read,
     async *readCandidates(select, maxBytes, signal) {
-      const files = await listGitBlobs(root, target, (_, mode) => mode !== "120000", signal);
-      const paths = select(files.keys());
+      const links = new Set<string>();
+      const files = await listGitBlobs(
+        root,
+        target,
+        (path, mode) => {
+          if (mode !== "120000") return true;
+          links.add(path);
+          return false;
+        },
+        signal,
+      );
+      const paths = select(files.keys(), (path) => files.has(path) || links.has(path));
       if (!paths.length) return;
       // --batch streams the full blob even when the consumer skips it. Check
       // sizes first so a generated sibling cannot exhaust the search budget.
