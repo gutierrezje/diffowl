@@ -144,6 +144,26 @@ describe("Git patches in the default review context", () => {
     ]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "matches a literal asterisk in a Bazel target",
+    async () => {
+      const { root, git, put } = await createRepository();
+      await put("pkg/BUILD", 'cc_library(srcs = [":a*b.cc"])\n');
+      await put("pkg/BUILD.bazel", 'cc_library(srcs = [":*.cc"])\n');
+      await git("add", ".");
+      await git("commit", "-qm", "base");
+      await put("pkg/a*b.cc", "int version = 1;\n");
+      await git("add", ".");
+      const context = await buildReviewContextFromDiff(
+        await loadReviewSnapshot(root, { kind: "staged" }),
+        DiffOwlConfigSchema.parse({}),
+      );
+      expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+        ["pkg/BUILD", "Mentions a*b.cc"],
+      ]);
+    },
+  );
+
   it("rejects a nonmatching directory with repeated wildcards", async () => {
     const { root, git, put } = await createRepository();
     await put("BUILD", 'cc_library(hdrs = glob(["' + "a*".repeat(14) + 'b/config.h"]))\n');

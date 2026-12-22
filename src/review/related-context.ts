@@ -211,13 +211,12 @@ function findMatches(path: string, content: string, scope: Directory) {
 }
 
 function bazelInputName(path: string, label: string, scope: Directory) {
-  if (!label.includes("*")) {
-    const input = bazelInputPath(path, label, scope.bazelRoot);
-    if (!input) return;
-    const base = posix.basename(input);
-    if (scope.buildPaths.get(base)?.has(input) || scope.buildTargets.has(input)) return base;
-    return;
-  }
+  // A star can be part of a literal target name. Prefer an exact match.
+  const input = bazelInputPath(path, label, scope.bazelRoot);
+  if (!input) return;
+  const base = posix.basename(input);
+  if (scope.buildPaths.get(base)?.has(input) || scope.buildTargets.has(input)) return base;
+  if (!label.includes("*") || label.includes(":") || label.startsWith("//")) return;
 
   // A literal filename is a useful hint even in a glob. Only the pattern is
   // variable. A package name such as c++ is always literal.
