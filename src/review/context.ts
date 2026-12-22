@@ -87,7 +87,10 @@ export async function buildReviewContext(
   const root = getProjectRoot();
   const index = target.kind === "staged" ? await openStagedIndex(root) : undefined;
   try {
-    const snapshot = await loadReviewSnapshot(root, target, index?.path);
+    const snapshot = await loadReviewSnapshot(root, target, {
+      includePath: reviewFileFilter(config),
+      indexFile: index?.path,
+    });
     return await buildReviewContextFromDiff(snapshot, config, depth);
   } finally {
     await index?.dispose();
@@ -100,7 +103,10 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
-  indexFile?: string,
+  {
+    includePath,
+    indexFile,
+  }: { includePath?: (path: string) => boolean; indexFile?: string | undefined } = {},
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
     case "staged":
@@ -110,7 +116,7 @@ export async function loadReviewSnapshot(
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        ...(await getStagedComparison(root, indexFile)),
+        ...(await getStagedComparison(root, indexFile, includePath)),
         source: createGitContextSource(root, { kind: "staged", indexFile }),
       };
     case "commit":
@@ -118,6 +124,7 @@ export async function loadReviewSnapshot(
       const comparison = await getCommitComparison(
         target.kind === "commit" ? target.ref : "HEAD",
         root,
+        includePath,
       );
       return {
         root,
@@ -131,7 +138,7 @@ export async function loadReviewSnapshot(
       };
     }
     case "base": {
-      const branch = await getBranchDiff(target.ref, root);
+      const branch = await getBranchDiff(target.ref, root, includePath);
       return {
         root,
         target: { kind: "base", ref: branch.baseRef },

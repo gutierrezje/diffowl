@@ -69,9 +69,19 @@ not enter the provider-neutral readiness domain.
 
 Provider execution success alone is insufficient: a canonical review must have
 been durably published, have accountable findings, and have acceptable input
-evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
-persisted attempts do not establish coverage. Intentional policy exclusions
-must be distinguished from collection failures and truncated review inputs.
+evidence. A failed, timed-out, cancelled, malformed, or incompletely persisted
+attempt cannot establish coverage.
+
+When the file filters exclude every path in a complete, nonempty committed
+diff, DiffOwl publishes an `all-files-excluded` report without starting a
+provider. The report can serve as a branch checkpoint or cover an exact repair
+under the same policy. A truncated diff cannot prove that every path was
+excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
+no coverage.
+
+Review policy version 14 covers the deletion at the original path when a commit
+moves a file to an excluded path. Earlier reviews could omit that deletion, so
+readiness requires a new checkpoint after the upgrade.
 
 Review policy version 11 adds supplemental excerpts from neighboring source
 files and build definitions. Text matches do not establish caller coverage.
@@ -324,7 +334,9 @@ a policy hash, whether context was pinned to the reviewed commit while the
 reviewer's checkout stayed clean at that same commit before and after execution
 without blocking context degradation, and the untracked actionable-output count. Publication inserts this evidence transactionally with
 the report locator. Older successful reviews have no retroactively invented
-coverage evidence. Staged and skipped reviews establish no committed coverage.
+coverage evidence. Staged reviews establish no committed coverage. For an
+`all-files-excluded` report, DiffOwl verifies the Git source against the target
+commit and records coverage with the report path. There is no provider execution.
 A commit or branch review runs the provider in a disposable detached worktree of
 the reviewed commit, so pre-collected context and supplemental provider file
 tools read the same revision. Edits and commits in the launching checkout during

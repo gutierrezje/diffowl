@@ -8,6 +8,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getCommitDiff,
+  getStagedComparison,
   getStagedDiff,
   parseDiff,
   parseGitDiffLine,
@@ -267,13 +268,18 @@ describe("parseDiff", () => {
     expect(comparison.scope).toBe("merge");
   });
 
-  it("reviews only the conflict resolution of a merge commit", async () => {
+  it("reviews staged changes during a conflict and only the resolution after commit", async () => {
     const root = await createMergeRepo("diffowl-conflict-merge-diff-");
     await execa("git", ["switch", "main"], { cwd: root });
     await commitFile(root, "shared.txt", "main\n", "main edits shared");
     await execa("git", ["switch", "feature"], { cwd: root });
     await commitFile(root, "shared.txt", "feature\n", "feature edits shared");
     await expect(execa("git", ["merge", "main"], { cwd: root })).rejects.toThrow();
+
+    const staged = await getStagedComparison(root, undefined, () => true);
+    expect(staged.diff.files.map((file) => file.path)).toEqual(["main-only.ts"]);
+    expect(staged.diff.raw).toContain("+export const fromMain = true;");
+
     await commitFile(root, "shared.txt", "resolved\n", "resolve merge");
 
     const result = await getCommitDiff("HEAD", root);
@@ -848,6 +854,20 @@ describe("isDocFile", () => {
 });
 
 describe("isDocOnlyDiff", () => {
+  it.each(["renamed", "copied"] as const)(
+    "distinguishes code %s to a documentation path",
+    (status) => {
+      const file = {
+        path: "docs/example.md",
+        oldPath: "src/example.ts",
+        status,
+        additions: 0,
+        deletions: 0,
+      };
+      expect(isDocOnlyDiff({ files: [file], raw: "", summary: "" })).toBe(status === "copied");
+    },
+  );
+
   it("returns false when a documentation-prefixed source file is present", () => {
     expect(
       isDocOnlyDiff({

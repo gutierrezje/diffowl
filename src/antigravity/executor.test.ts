@@ -19,7 +19,7 @@ const roots: string[] = [];
 async function stagedSnapshot(root: string) {
   const index = await openStagedIndex(root);
   onTestFinished(index.dispose);
-  return loadReviewSnapshot(root, { kind: "staged" }, index.path);
+  return loadReviewSnapshot(root, { kind: "staged" }, { indexFile: index.path });
 }
 
 afterEach(async () => {
