@@ -20,6 +20,8 @@ export const ReviewContextDegradationCodeSchema = z.enum([
   "typescript-ast-unavailable",
   "changed-file-unavailable",
   "changed-file-truncated",
+  "file-outline-truncated",
+  "ast-symbol-omitted",
   "ast-symbol-truncated",
   "diff-output-truncated",
   "impact-index-unavailable",
@@ -49,6 +51,8 @@ export interface ChangedFileContext {
   imports: string[];
   symbols: string[];
   changedLines: number[];
+  changedExports?: string[];
+  changedLocals?: string[];
   astSymbols: AstSymbolContext[];
   content: ChangedFileContent;
 }
@@ -59,7 +63,7 @@ export type ChangedFileContent =
       status: "loaded";
       text: string;
       truncated: boolean;
-      render: "full" | "diff-only" | "ast-symbols";
+      render: "full" | "nearby" | "diff-only" | "ast-symbols";
     };
 
 export interface AstSymbolContext {

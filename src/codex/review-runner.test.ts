@@ -9,6 +9,7 @@ import type { ReviewExecutionTelemetryEvent } from "../review/execution-telemetr
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
+import { renderReviewAgentPrompt } from "../review/prompt.js";
 import { readCodexRequestLog } from "./test-support.js";
 import {
   CodexRepositoryMutatedError,
@@ -19,7 +20,7 @@ import {
 } from "./review-runner.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-app-server.mjs", import.meta.url));
-const systemPrompt = "system instructions";
+const agentInstructions = { intro: "system instructions", guidance: "system guidance" };
 const userPrompt = "user prompt";
 const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
@@ -890,7 +891,11 @@ function makeInput(
     OPENAI_API_KEY: "fake-openai-key",
     CODEX_API_KEY: "fake-codex-key",
   };
-  if (withSystemPrompt) Object.assign(env, { MOCK_APP_SERVER_SYSTEM: systemPrompt });
+  if (withSystemPrompt) {
+    Object.assign(env, {
+      MOCK_APP_SERVER_SYSTEM: renderReviewAgentPrompt("native-json", agentInstructions),
+    });
+  }
   const input = {
     target: { kind: "staged" },
     directory,
@@ -906,7 +911,7 @@ function makeInput(
     interruptTimeoutMs: 300,
     includeIgnoredRepositoryPaths: false,
   } satisfies Parameters<typeof executeCodexReview>[0];
-  if (withSystemPrompt) Object.assign(input, { systemPrompt });
+  if (withSystemPrompt) Object.assign(input, { agentInstructions });
   return input;
 }
 

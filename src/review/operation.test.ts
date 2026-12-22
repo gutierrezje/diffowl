@@ -1,9 +1,89 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { analyzeSource } from "./ast/index.js";
 import type { ReviewContext } from "./context.js";
 import { renderReviewContextDocument } from "./context-render.js";
-import { captureReviewOperation } from "./operation.js";
+import { captureReviewOperation, computeReviewContextManifestSha256 } from "./operation.js";
 
 describe("captureReviewOperation", () => {
+  it("keeps capped source diagnostics readable by v1 readers and combines their counts", async () => {
+    const source = Array.from(
+      { length: 35 },
+      (_, index) => `export function f${index}() { return ${index}; }`,
+    ).join("\n");
+    const analysis = await analyzeSource(
+      "api.ts",
+      source,
+      Array.from({ length: 35 }, (_, i) => i + 1),
+    );
+    expect(analysis.degradations).toEqual(
+      expect.arrayContaining([
+        { code: "file-outline-truncated", count: 5 },
+        { code: "ast-symbol-omitted", count: 15 },
+      ]),
+    );
+
+    const reviewContext = { ...context(), degradations: analysis.degradations };
+    const operation = captureReviewOperation({
+      snapshot: snapshot(),
+      context: reviewContext,
+      renderedContext: {
+        text: "rendered local context",
+        degradations: [
+          { code: "render-file-truncated", count: 2 },
+          { code: "render-ast-symbol-omitted", count: 3 },
+        ],
+      },
+    });
+    // The prior release validates every stored code against this closed enum.
+    const previousCodes = z.enum([
+      "ast-parser-unavailable",
+      "typescript-ast-unavailable",
+      "changed-file-unavailable",
+      "changed-file-truncated",
+      "ast-symbol-truncated",
+      "diff-output-truncated",
+      "impact-index-unavailable",
+      "impact-index-timeout",
+      "impact-index-invalid-blob",
+      "impact-index-failed",
+      "impact-index-module-skipped",
+      "impact-index-results-truncated",
+      "render-ast-symbol-omitted",
+      "render-ast-symbol-truncated",
+      "render-diff-truncated",
+      "render-diff-missing",
+      "render-reference-excerpt-omitted",
+      "render-file-truncated",
+      "related-file-truncated",
+    ]);
+    for (const degradation of operation.contextManifest.degradationCounts) {
+      expect(previousCodes.safeParse(degradation.code).success).toBe(true);
+    }
+    expect(operation.contextManifest.degradationCounts).toEqual([
+      { code: "render-ast-symbol-omitted", count: 18 },
+      { code: "render-file-truncated", count: 7 },
+    ]);
+  });
+
+  it("preserves hashes of previously stored manifests with the newer codes", () => {
+    const operation = captureReviewOperation({
+      snapshot: snapshot(),
+      context: context(),
+      renderedContext: { text: "rendered local context", degradations: [] },
+    });
+    const stored = {
+      ...operation.contextManifest,
+      degradationCounts: [
+        { code: "ast-symbol-omitted" as const, count: 3 },
+        { code: "file-outline-truncated" as const, count: 2 },
+      ],
+    };
+    const originalHash = createHash("sha256").update(JSON.stringify(stored)).digest("hex");
+    expect(computeReviewContextManifestSha256(stored)).toBe(originalHash);
+  });
+
   it("captures deterministic input and context identity independently of operation metadata", () => {
     const input = {
       snapshot: snapshot(),

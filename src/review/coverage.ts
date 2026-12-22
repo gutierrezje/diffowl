@@ -13,10 +13,12 @@ export interface ReviewCoverageEvidence {
 }
 
 /** Increment when review scope, prompt contract, or input interpretation changes. */
-const REVIEW_POLICY_VERSION = 7;
+const REVIEW_POLICY_VERSION = 14;
 
 const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
   "changed-file-truncated",
+  "file-outline-truncated",
+  "ast-symbol-omitted",
   "ast-symbol-truncated",
   "related-file-truncated",
   "render-ast-symbol-omitted",
@@ -81,9 +83,7 @@ export function reviewPolicyInput(config: DiffOwlConfig, depth: ReviewContextDep
 }
 
 export function reviewPolicySha256(config: DiffOwlConfig, depth: ReviewContextDepth): string {
-  const { focus, ...input } = reviewPolicyInput(config, depth);
-  // Hash focus only when set, so checkpoints recorded before review focus existed stay valid.
   return createHash("sha256")
-    .update(JSON.stringify(focus.length > 0 ? { ...input, focus } : input))
+    .update(JSON.stringify(reviewPolicyInput(config, depth)))
     .digest("hex");
 }

@@ -122,6 +122,9 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await put(".env", forbidden);
     await put("AGENTS.md", forbidden);
     await put("excluded.test.ts", forbidden);
+    await put("component.svelte", forbidden);
+    await put("interface.pyi", forbidden);
+    await put("view.vue", forbidden);
     await put("credentials.json", forbidden);
     await put("secrets.ts", forbidden);
     await put("oversized.ts", forbidden.padEnd(600_000, "x"));

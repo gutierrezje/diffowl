@@ -24,6 +24,12 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
+  /** Only regular files are candidates. Metadata checks also see symlink names, never their targets. */
+  readCandidates?(
+    select: (paths: Iterable<string>, hasPath: (path: string) => boolean) => string[],
+    maxBytes: number,
+    signal: AbortSignal,
+  ): AsyncIterable<ContextSourceModuleRead>;
   fileModes?(paths: readonly string[]): Promise<ReadonlyMap<string, string>>;
   readModules(
     entries: ReadonlyMap<string, string>,
@@ -101,6 +107,7 @@ export function createGitContextSource(
   const treeish = target.kind === "staged" ? ":0:" : `${target.sha}:`;
   const env =
     target.kind === "staged" && target.indexFile ? { GIT_INDEX_FILE: target.indexFile } : {};
+  const commit = target.kind === "commit" ? target.sha : null;
   const fileModes = (paths: readonly string[]) => readGitFileModes(root, target, paths, env);
   const read = async (path: string, maxBytes: number): Promise<ContextSourceRead> => {
     const object = `${treeish}${path}`;
@@ -124,31 +131,41 @@ export function createGitContextSource(
     }
   };
 
-  if (target.kind === "staged") {
-    return {
-      kind: "git-index",
-      indexFile: target.indexFile,
-      read,
-      fileModes,
-      readModules(entries, maxBytes, signal) {
-        return readGitModules(root, entries, maxBytes, signal);
-      },
-      async listModules(signal) {
-        return parseModuleList(gitFileEntries(root, null, { signal, env }));
-      },
-    };
-  }
-
   return {
-    kind: "git-commit",
-    sha: target.sha,
+    ...(target.kind === "staged"
+      ? { kind: "git-index" as const, indexFile: target.indexFile }
+      : { kind: "git-commit" as const, sha: target.sha }),
     read,
+    async *readCandidates(select, maxBytes, signal) {
+      const links = new Set<string>();
+      const files = new Map<string, string>();
+      for await (const { path, mode, oid } of gitFileEntries(root, commit, { signal, env })) {
+        if (mode === "120000") links.add(path);
+        if (mode === "100644" || mode === "100755") files.set(path, oid);
+      }
+      const paths = select(files.keys(), (path) => files.has(path) || links.has(path));
+      if (!paths.length) return;
+      // --batch streams the full blob even when the consumer skips it. Check
+      // sizes first so a generated sibling cannot exhaust the search budget.
+      const { stdout } = await execa("git", ["cat-file", "--batch-check=%(objectsize)"], {
+        cwd: root,
+        env,
+        input: paths.map((path) => files.get(path)).join("\n") + "\n",
+        cancelSignal: signal,
+      });
+      const sizes = stdout.split("\n").map(Number);
+      const entries = new Map<string, string>();
+      for (const [index, path] of paths.entries()) {
+        if (sizes[index]! <= maxBytes) entries.set(path, files.get(path)!);
+      }
+      yield* readGitModules(root, entries, maxBytes, signal, { env, textOnly: true });
+    },
     fileModes,
     readModules(entries, maxBytes, signal) {
-      return readGitModules(root, entries, maxBytes, signal);
+      return readGitModules(root, entries, maxBytes, signal, { env });
     },
     async listModules(signal) {
-      return parseModuleList(gitFileEntries(root, target.sha, { signal }));
+      return parseModuleList(gitFileEntries(root, commit, { signal, env }));
     },
   };
 }
@@ -237,7 +254,7 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
     ["ls-files", "-z", "--cached", "--"],
     gitListOptions(root, signal),
   );
-  return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
+  return stdout.split("\0").filter(Boolean);
 }
 
 type GitReadOptions = { signal?: AbortSignal | undefined; env?: NodeJS.ProcessEnv };
@@ -306,9 +323,9 @@ export async function* gitFileEntries(
 
 async function parseModuleList(listing: ReturnType<typeof gitFileEntries>) {
   const modules = new Map<string, string>();
-  for await (const entry of listing) {
-    const path = toPosixGitPath(entry.path);
-    if (entry.mode !== "160000" && isTsModulePath(path)) modules.set(path, entry.oid);
+  // Git already uses "/" as the separator. A backslash is a literal filename character.
+  for await (const { mode, path, oid } of listing) {
+    if (mode !== "160000" && isTsModulePath(path)) modules.set(path, oid);
   }
   return modules;
 }

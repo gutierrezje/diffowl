@@ -92,6 +92,24 @@ describe("renderReviewContextDocument input budget", () => {
     expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
   });
 
+  it("drops large import and symbol summaries before they displace required evidence", () => {
+    const context = budgetContext();
+    const file = context.changedFiles[0]!;
+    file.imports = Array.from(
+      { length: 30 },
+      (_, i) => `import {\n  ${"a".repeat(400)}${i}\n} from "./items";`,
+    );
+    file.symbols = ["LongName".repeat(500)];
+    const rendered = renderReviewContextDocument(context, { maxChars: 3_000 });
+
+    expect(rendered.text.length).toBeLessThanOrEqual(3_000);
+    expect(rendered.text).toContain("DIFF_TAIL");
+    expect(rendered.text).toContain("src/b.ts:1: named a");
+    expect(rendered.text).not.toContain("LongName");
+    expect(rendered.text).not.toContain("./items");
+    expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
+  });
+
   it("omits nothing without a budget", () => {
     const rendered = renderReviewContextDocument(budgetContext());
 

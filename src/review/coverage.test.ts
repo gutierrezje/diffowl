@@ -9,46 +9,45 @@ import { removeTempDir } from "../test/helpers.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 7 without focus when focus is unset", () => {
+  it("includes the combined context version and focus in the policy hash", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
-    const legacy = createHash("sha256")
+    const expected = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 7,
+          version: 14,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
           rules: config.rules,
           minConfidence: config.min_confidence,
           skipDocOnly: config.skip_doc_only,
+          focus: config.focus,
         }),
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).toBe(legacy);
+    expect(reviewPolicySha256(config, "default")).toBe(expected);
   });
 
-  it.each([5, 6])(
-    "does not reuse version %i checkpoints that could omit selected patches",
-    (version) => {
-      const config = DiffOwlConfigSchema.parse({});
-      const previous = createHash("sha256")
-        .update(
-          JSON.stringify({
-            version,
-            depth: "default",
-            include: config.include,
-            exclude: config.exclude,
-            rules: config.rules,
-            minConfidence: config.min_confidence,
-            skipDocOnly: config.skip_doc_only,
-          }),
-        )
-        .digest("hex");
+  it.each([5, 6, 7, 10, 11, 13])("does not reuse version %i checkpoints", (version) => {
+    const config = DiffOwlConfigSchema.parse({});
+    const previous = createHash("sha256")
+      .update(
+        JSON.stringify({
+          version,
+          depth: "default",
+          include: config.include,
+          exclude: config.exclude,
+          rules: config.rules,
+          minConfidence: config.min_confidence,
+          skipDocOnly: config.skip_doc_only,
+          focus: config.focus,
+        }),
+      )
+      .digest("hex");
 
-      expect(reviewPolicySha256(config, "default")).not.toBe(previous);
-    },
-  );
+    expect(reviewPolicySha256(config, "default")).not.toBe(previous);
+  });
 });
 
 describe("blockingContextDegradations", () => {

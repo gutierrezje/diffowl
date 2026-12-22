@@ -65,9 +65,32 @@ describe("parseModuleBindings", () => {
     expect(bindings?.exports).toEqual([
       { kind: "star", from: "./shared.js", line: 5 },
       { kind: "named", name: "Account", line: 6 },
-      { kind: "named", name: "calculateTotal", line: 7 },
+      { kind: "named", name: "calculateTotal", localName: "calculateTotal", line: 7 },
       { kind: "default", name: "createTotal", line: 8 },
     ]);
+  });
+
+  it("tracks local export aliases without treating re-exports as local declarations", () => {
+    const bindings = parseModuleBindings({
+      path: "src/example.ts",
+      oid,
+      content: [
+        "function calculate() { return 1; }",
+        "export { calculate as quote, calculate as default };",
+        "export { remote as forwarded } from './remote.js';",
+        "export * as namespace from './remote.js';",
+      ].join("\n"),
+    });
+    expect(bindings?.exports).toEqual([
+      { kind: "named", name: "quote", localName: "calculate", line: 2 },
+      { kind: "named", name: "default", localName: "calculate", line: 2 },
+      { kind: "named", name: "forwarded", line: 3 },
+      { kind: "named", name: "namespace", line: 4 },
+    ]);
+    expect(
+      parseModuleBindings({ path: "src/example.ts", oid, content: "export default calculate;" })
+        ?.exports,
+    ).toEqual([{ kind: "default", name: "calculate", line: 1 }]);
   });
 });
 

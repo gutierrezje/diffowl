@@ -79,11 +79,18 @@ under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
 
-Review policy version 7 covers the deletion at the original path when a commit
+Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so
 readiness requires a new checkpoint after the upgrade.
 
-Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
+Review policy version 11 adds supplemental excerpts from neighboring source
+files and build definitions. Text matches do not establish caller coverage.
+The review can still earn coverage if this optional search fails. A file
+without a registered parser gets diff and file context and can earn coverage.
+A registered parser that fails to load or run still blocks coverage. The
+TypeScript import index runs only when the review includes a TypeScript module.
+
+DiffOwl bounds supplemental context from related files, file copies and outlines, nearby lines, AST symbols
 (including shallow-depth symbol selection), and import-reference source
 excerpts. Their truncation/omission counts remain in the captured context
 manifest. A review's input must fit the 1,048,576-character provider input
