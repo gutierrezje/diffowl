@@ -1,5 +1,4 @@
 import { posix } from "node:path";
-import picomatch from "picomatch";
 import { isTsModulePath } from "./ast/module-bindings.js";
 import type { ReviewContextSource } from "./context-source.js";
 import type { ChangedFileContext, RelatedFileContext } from "./context-types.js";
@@ -25,7 +24,8 @@ interface Directory {
   extensions: Set<string>;
   identifiers: Set<string>;
   buildInputs: Set<string>;
-  buildPaths: Set<string>;
+  buildPaths: Map<string, Set<string>>;
+  buildTargets: Set<string>;
   bazelRoot: string;
 }
 
@@ -111,13 +111,17 @@ function addSourcePath(directories: Map<string, Directory>, path: string) {
         extensions: new Set(),
         identifiers: new Set(),
         buildInputs: new Set(),
-        buildPaths: new Set(),
+        buildPaths: new Map(),
+        buildTargets: new Set(),
         bazelRoot: ".",
       };
       directories.set(parent, scope);
     }
     scope.buildInputs.add(base).add(name);
-    scope.buildPaths.add(path).add(posix.join(dir, name));
+    const paths = scope.buildPaths.get(base);
+    if (paths) paths.add(path);
+    else scope.buildPaths.set(base, new Set([path]));
+    scope.buildTargets.add(posix.join(dir, name));
     if (parent === dir) {
       scope.filenames.add(base);
       scope.stems.add(name);
@@ -179,8 +183,8 @@ function findMatches(path: string, content: string, scope: Directory) {
       if (bazel) {
         const label = double ?? single;
         if (!label) continue;
-        const input = bazelInputPath(path, label, scope.bazelRoot);
-        if (!input || !mentionsBuildInput(input, scope)) continue;
+        const input = bazelInputName(path, label, scope);
+        if (!input) continue;
         target = input;
       }
       const base = target.slice(Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\")) + 1);
@@ -206,17 +210,61 @@ function findMatches(path: string, content: string, scope: Directory) {
   return { names, terms, anchors };
 }
 
-function mentionsBuildInput(input: string, scope: Directory) {
-  if (scope.buildPaths.has(input)) return true;
-  // Only a literal filename is a useful hint. Constrain directory wildcards
-  // to simple path patterns from the snapshot, not general glob expressions.
-  if (!input.includes("*") || !scope.buildInputs.has(posix.basename(input))) return false;
-  if (input.length > 1024 || !/^[\p{ID_Continue}./* -]+$/u.test(input)) return false;
-  const matches = picomatch(input, { dot: true, windows: false });
-  for (const path of scope.buildPaths) {
-    if (matches(path)) return true;
+function bazelInputName(path: string, label: string, scope: Directory) {
+  if (!label.includes("*")) {
+    const input = bazelInputPath(path, label, scope.bazelRoot);
+    if (!input) return;
+    const base = posix.basename(input);
+    if (scope.buildPaths.get(base)?.has(input) || scope.buildTargets.has(input)) return base;
+    return;
   }
-  return false;
+
+  // A literal filename is a useful hint even in a glob. Only the pattern is
+  // variable. A package name such as c++ is always literal.
+  const name = posix.basename(label);
+  const paths = scope.buildPaths.get(name);
+  if (!paths || name.includes("*") || label.length > 1024) return;
+  const pattern = label.split("/");
+  const dir = posix.dirname(path);
+  const offset = dir === "." ? 0 : dir.length + 1;
+  for (const file of paths) {
+    const relative = file.slice(offset).split("/");
+    if (matchesWildcard(pattern, relative, "**")) return name;
+  }
+  return;
+}
+
+// Match ** across path segments and * within one segment. Retry only the
+// most recent wildcard so repeated stars never branch into a tree of matches.
+function matchesWildcard(
+  pattern: string | string[],
+  value: string | string[],
+  star: "*" | "**",
+): boolean {
+  let p = 0;
+  let v = 0;
+  let wildcard = -1;
+  let retry = 0;
+  while (v < value.length) {
+    const part = pattern[p];
+    if (part === star) {
+      wildcard = p++;
+      retry = v;
+    } else if (
+      part !== undefined &&
+      (star === "*" ? part === value[v] : matchesWildcard(part, value[v]!, "*"))
+    ) {
+      p++;
+      v++;
+    } else if (wildcard !== -1) {
+      p = wildcard + 1;
+      v = ++retry;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === star) p++;
+  return p === pattern.length;
 }
 
 function bazelInputPath(path: string, label: string, root: string) {

@@ -126,6 +126,38 @@ describe("Git patches in the default review context", () => {
     },
   );
 
+  it("matches wildcard directories relative to a package with punctuation", async () => {
+    const { root, git, put } = await createRepository();
+    await put("c++/BUILD", 'cc_library(hdrs = glob(["**/linux-*/config.h", "**/version.h"]))\n');
+    await put("c++/BUILD.bazel", 'cc_library(hdrs = glob(["**/win-*/config.h"]))\n');
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("c++/arch/linux-arm/config.h", "int platform();\n");
+    await put("c++/version.h", "int version();\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+      ["c++/BUILD", "Mentions config.h, version.h"],
+    ]);
+  });
+
+  it("rejects a nonmatching directory with repeated wildcards", async () => {
+    const { root, git, put } = await createRepository();
+    await put("BUILD", 'cc_library(hdrs = glob(["' + "a*".repeat(14) + 'b/config.h"]))\n');
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("a".repeat(55) + "c/config.h", "int platform();\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles).toEqual([]);
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {
