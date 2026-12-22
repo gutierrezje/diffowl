@@ -546,6 +546,11 @@ async function collectGitDiff(
     const maxBufferError = MaxBufferErrorSchema.safeParse(err);
     if (maxBufferError.success) {
       const stdout = maxBufferError.data.stdout;
+      // stderr can overflow before Git finishes the raw records. Only patch
+      // output past the record filter proves that the preamble was complete.
+      if (records && (!options.includes("--patch") || !stdout)) {
+        throw new Error("Git staged change records are incomplete.");
+      }
       return {
         stdout,
         confirmedEmptyId:
