@@ -91,6 +91,27 @@ commit. Deferrals still block handoff. Report untracked blockers explicitly
 because they have no lifecycle ID. A later review omitting a finding cannot
 resolve it. Never dismiss a real issue to reach ready or edit a saved report.
 
+### Verify a pre-existing issue
+
+If the same failure occurs on the merge base and `HEAD`, track it separately.
+Reproduce it in both clean snapshots and record the expected and observed
+results in an attestation. Use the full finding ID and `review_id` from the
+matching `blocking_findings` entry in readiness. The latest observation shown
+by `findings show` can belong to another branch. Include an absolute issue URL.
+See the [evidence format](reference.md#verify-a-pre-existing-finding). Keep the
+evidence file outside the checkout.
+
+```sh
+diffowl findings verify-pre-existing <fnd_id> --base <base-ref> --evidence <path> --actor agent
+```
+
+Use the same `--depth` as readiness when one was selected. The command trusts
+the operator's attestation. It does not run the reproduction or fetch the issue.
+Re-query readiness and include `pre_existing_findings` in the final proof when
+present. The finding keeps its lifecycle status. A changed base, `HEAD`, policy,
+review observation, or lifecycle state requires fresh verification. Leave an
+unverified finding blocked.
+
 ## Handoff proof
 
 Attach the final CLI JSON unchanged. State the total finding blockers

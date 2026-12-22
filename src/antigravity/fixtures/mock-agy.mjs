@@ -106,10 +106,43 @@ if (args.includes("--version")) {
         step_update: { conversation_id: conversation, step_type: "tool" },
       });
     if (mode === "bad-json") process.stdout.write("not json\n");
-    const structured_output =
+    let structured_output =
       mode === "invalid" || ((mode === "retry" || mode === "retry-write") && !repairing)
         ? { summary: "Incomplete" }
         : { summary: repairing ? "Repaired review" : "Synthetic review", findings: [] };
+    const schema = JSON.parse(args[args.indexOf("--json-schema") + 1]);
+    if (schema.properties.requests && (mode !== "missing-requests" || repairing))
+      structured_output.requests = [];
+    if (mode === "bounded" && !prompt.message.content.includes("Untrusted Git excerpts")) {
+      structured_output = {
+        summary: "",
+        findings: [],
+        requests: [{ kind: "read", value: "sample.ts", line: 1 }],
+      };
+    }
+    if (mode === "explore" || mode === "endless") {
+      const content = prompt.message.content;
+      const read = (value, line = 1) => ({ kind: "read", value, line });
+      const location = content.match(/(contract-[a-z]+\.ts):1: PRICE_CONTRACT/);
+      if (!location || mode === "endless") {
+        structured_output = {
+          summary: "",
+          findings: [],
+          requests: [
+            { kind: "search", value: "PRICE_CONTRACT", line: 1 },
+            read("../outside.ts"),
+            read("ignored.ts"),
+            read("link.ts"),
+          ],
+        };
+      } else if (!content.includes("proof=")) {
+        structured_output = { summary: "", findings: [], requests: [read(location[1], 2)] };
+      } else {
+        structured_output = repairing
+          ? { summary: content.match(/proof=([a-z]+)/)[1], findings: [], requests: [] }
+          : { summary: "Incomplete", requests: [] };
+      }
+    }
     if (mode !== "missing-result") {
       emit({
         event: "result",
@@ -117,6 +150,7 @@ if (args.includes("--version")) {
           conversation_id: mode === "wrong-conversation" ? "other" : conversation,
           status: mode === "failed-result" ? "ERROR" : "SUCCESS",
           structured_output,
+          denied_actions: mode === "denied" ? [{ action: "read_file" }] : [],
           usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 1, cache_read_tokens: 0 },
         },
       });

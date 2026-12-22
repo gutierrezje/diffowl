@@ -19,6 +19,10 @@ it("preserves author families when a worker reads back the normalized marker", (
     "fable",
     "opus",
     "gemini-3",
+    "neon",
+    "carbon",
+    "helium",
+    "hydrogen",
     "kimi-k2",
     "deepseek-v4",
     "composer-2.5",
@@ -26,7 +30,11 @@ it("preserves author families when a worker reads back the normalized marker", (
   ]) {
     const author = authorFamily({}, id);
     expect(author).not.toBe("unknown");
+    expect(author).not.toBe("unrecognized");
     expect(authorFamily({ DIFFOWL_AUTHOR: author })).toBe(author);
+  }
+  for (const id of ["neon", "carbon", "helium", "hydrogen"]) {
+    expect(authorFamily({}, id)).toBe("google");
   }
 });
 
@@ -59,6 +67,10 @@ it("chooses the first known independent family in every ordered pair", () => {
     ["opencode:google/custom", "google"],
     ["cursor:other", "unknown"],
     ["antigravity:gemini-4-neon-high", "google"],
+    ["antigravity:gemini-4-carbon-high", "google"],
+    ["antigravity:gemini-helium-high", "google"],
+    ["antigravity:gemini-4-hydrogen-medium", "google"],
+    ["antigravity:gemini-pro-orchestrator-neon", "google"],
     ["antigravity:claude-opus-5-5-high", "anthropic"],
   ] as const;
   for (const author of ["openai", "anthropic", "google"]) {

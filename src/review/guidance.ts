@@ -25,7 +25,7 @@ export function getReviewBackendFailureGuidance<Failure>(
 
   const normalized = message.toLowerCase();
   if (backend === "antigravity") {
-    // The adapter already gives specific guidance for profile, depth, and tool policy errors.
+    // The adapter already gives specific guidance for profile and tool policy errors.
     return /signed out|authentication|catalog|model discovery/.test(normalized)
       ? ["Check agy login --status and agy models in the same profile."]
       : [];
