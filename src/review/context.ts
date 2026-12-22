@@ -10,6 +10,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedComparison,
+  isDocFile,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -35,7 +36,7 @@ import type {
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
 import { nearbyLines } from "./nearby.js";
-import { findRelatedExcerpts } from "./related-context.js";
+import { BUILD_FILES, findRelatedExcerpts } from "./related-context.js";
 import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
@@ -52,6 +53,8 @@ export type {
 export type { ReviewTarget } from "./target.js";
 
 const MAX_FILE_CHARS = 12_000;
+/** Git looks for a NUL byte this far into a file before it prints a patch as text. */
+const GIT_BINARY_PROBE_BYTES = 8_000;
 const NEARBY_LINE_RADIUS = 10;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
@@ -420,8 +423,10 @@ async function readTextFile(source: ReviewContextSource, path: string): Promise<
  * coverage, so UTF-16 text and NUL bytes in a known text format count as text we failed to read.
  */
 async function isBinaryFile(source: ReviewContextSource, path: string): Promise<boolean> {
-  if (languageForPath(path) !== "") return false;
-  const start = await source.readStart(path, MAX_CONTEXT_FILE_BYTES);
+  if (languageForPath(path) !== "" || isDocFile(path) || BUILD_FILES.has(basename(path))) {
+    return false;
+  }
+  const start = await source.readStart(path, GIT_BINARY_PROBE_BYTES);
   if (!start?.includes(0)) return false;
   const utf16 =
     (start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff);

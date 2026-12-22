@@ -76,7 +76,10 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
     },
     async readStart(path, maxBytes) {
       try {
-        const file = await open(join(root, path));
+        const absolutePath = join(root, path);
+        // Opening a named pipe would wait for a writer.
+        if (!(await stat(absolutePath)).isFile()) return undefined;
+        const file = await open(absolutePath);
         try {
           const { buffer, bytesRead } = await file.read(Buffer.alloc(maxBytes), 0, maxBytes, 0);
           return buffer.subarray(0, bytesRead);

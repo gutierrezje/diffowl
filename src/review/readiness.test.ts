@@ -1592,7 +1592,7 @@ describe("review readiness", () => {
       );
     }
     expect(await readFile(pipeline.reportPath, "utf8")).toContain(
-      "Binary file contents were not reviewed: demo.gif, og-image.png",
+      'Binary file contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
     );
   });
 
@@ -1621,12 +1621,19 @@ describe("review readiness", () => {
       expect(prompt).toContain(`### File Context: ${path}`);
     }
     expect(await readFile(pipeline.reportPath, "utf8")).toContain(
-      "Binary file contents were not reviewed: modified.png, renamed.png",
+      'Binary file contents were not reviewed: `"modified.png"`, `"renamed.png"`',
     );
   });
 
   it.each([
     ["UTF-16 text", "notes.txt", Buffer.from("\ufeffDrop the users table.\n", "utf16le")],
+    ["UTF-16 text without a byte-order mark", "plain.txt", Buffer.from("Drop it.\n", "utf16le")],
+    ["a build file containing a NUL byte", "Makefile", Buffer.from("all:\n\techo \0\n")],
+    [
+      "a file that Git shows as text despite a late NUL byte",
+      "late.bin",
+      Buffer.from(`${"text\n".repeat(2_000)}\0`),
+    ],
     ["source code containing a NUL byte", "query.ts", Buffer.from('export const q = "\0";\n')],
     [
       "oversized source code containing a NUL byte",
