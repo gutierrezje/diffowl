@@ -7,6 +7,13 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`
+  when verified branch coverage already includes a commit whose own review finished
+  later with unverified input or under another policy, as a hook review can after a
+  rebase. That review's findings still block.
+
 ## [0.6.0] - 2026-12-14
 
 DiffOwl can now switch reviewers as you move between Codex and Claude Code.
