@@ -743,12 +743,11 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       : invalidClose(close)
         ? new CodexTeardownError(close)
         : undefined;
-  if (close !== undefined && closeFailure !== undefined) {
+  if (closeFailure !== undefined) {
     if (failure === undefined && cancelled === undefined) {
       // The report is already validated and the child is gone, so how it exited cannot change the
       // review. The final repository check below still rejects a child that wrote on its way out.
       if (failedBeforeClose) failure = closeFailure;
-      else addRuntimeDiagnostic(describeUncleanClose(close));
     } else if (cancelled !== undefined && failure === undefined) {
       failure = closeFailure;
       attachErrorCause(failure, { diagnostic: cancelled });
@@ -874,6 +873,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     attachFailure(error);
     throw error;
   }
+  if (invalidClose(close)) addRuntimeDiagnostic(describeUncleanClose(close));
   const reviewResult: ReviewResult = { report, sessionId: threadId };
   if (runtimeDiagnostics.length > 0) {
     reviewResult.report.diagnostics = [

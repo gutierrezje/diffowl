@@ -807,16 +807,19 @@ describe("executeCodexReview", () => {
     const directory = await temporaryRepository();
     try {
       const input = makeInput("teardown-mutates", true, directory);
+      const warnings: string[] = [];
       await expect(
         executeCodexReview({
           ...input,
           env: { ...input.env, MOCK_CLI_MODE: "hang-shutdown" },
           closeTimeoutMs: 600,
+          onWarning: (message) => warnings.push(message),
         }),
       ).rejects.toMatchObject({
         kind: "repository-mutated",
         changedPaths: ["codex-mutated-on-close.txt"],
       });
+      expect(warnings).toEqual([]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

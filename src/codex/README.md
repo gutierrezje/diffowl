@@ -32,7 +32,7 @@ for a clean exit, then reserves two seconds each for SIGTERM and SIGKILL.
 Once the report has passed validation, a forced or nonzero exit during shutdown
 keeps the review and adds a diagnostic that says how the process ended. The
 review still fails if the exit cannot be confirmed, the repository changed, or
-the server exited or broke protocol before DiffOwl began shutting it down.
+DiffOwl saw the server exit or break protocol before it began the shutdown.
 
 Cancellation interrupts the active turn and requires an acknowledged interrupt,
 terminal `interrupted` state, clean EOF, process exit, and a final unchanged
