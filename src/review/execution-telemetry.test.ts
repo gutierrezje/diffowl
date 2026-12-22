@@ -177,6 +177,33 @@ describe("review execution telemetry", () => {
     });
   });
 
+  it("excludes local work between provider turns from provider time", () => {
+    const time = createClock();
+    const telemetry = createReviewExecutionTelemetry({ clock: time.clock });
+
+    telemetry.record({ type: "phase", phase: "turn-start", attempt: 1 });
+    time.advance(100);
+    telemetry.record({ type: "activity", activity: "provider" });
+    time.advance(250);
+    telemetry.record({ type: "provider-finished" });
+    telemetry.record({ type: "phase", phase: "tool-activity" });
+    telemetry.record({ type: "activity", activity: "tool" });
+    time.advance(500);
+    telemetry.record({ type: "phase", phase: "turn-start", attempt: 2 });
+    time.advance(50);
+    telemetry.record({ type: "activity", activity: "provider" });
+    time.advance(150);
+    telemetry.record({ type: "provider-finished" });
+    time.advance(300);
+    telemetry.record({ type: "terminal", outcome: "completed" });
+
+    expect(telemetry.snapshot().provider).toEqual({
+      queueWaitMs: 150,
+      executionMs: 400,
+      window: { kind: "closed" },
+    });
+  });
+
   it("parses legacy persisted telemetry without a provider window", () => {
     const telemetry = createReviewExecutionTelemetry().snapshot();
 
