@@ -201,6 +201,8 @@ DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit t
 
 The default `exclude` list is `**/*.test.*`, `**/*.spec.*`, `**/*.lock`, `**/node_modules/**`, `**/dist/**`, `**/build/**`, and `**/.git/**`.
 
+When the file filters exclude every changed file, DiffOwl lists the files in a report without starting a reviewer. JSON output shows `status: "skipped"` and `skipped_reason: "all-files-excluded"`. [Readiness](#readiness) accepts that report for the committed branch or repair under the same policy.
+
 DiffOwl treats `rules`, `include`, and `exclude` as trusted input and adds `rules` to the review prompt as written.
 
 Example:

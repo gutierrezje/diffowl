@@ -1,20 +1,226 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { getStagedDiff, parseDiff } from "../git/diff.js";
-import { buildReviewContextFromDiff, loadReviewSnapshot, renderReviewContext } from "./context.js";
+import { currentStagedDiffId, getStagedDiff, openStagedIndex, parseDiff } from "../git/diff.js";
+import {
+  buildReviewContextFromDiff,
+  loadReviewSnapshot,
+  renderReviewContext,
+  reviewFileFilter,
+} from "./context.js";
 import { createGitContextSource } from "./context-source.js";
 
 const roots: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
 describe("Git patches in the default review context", () => {
+  it.each([
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+  ])("looks up the exact rename source with %s enabled", async (setting) => {
+    const { root, git, put } = await createRepository();
+    await git("config", "diff.renames", "true");
+    await git("config", "core.ignorecase", "false");
+    await put("sample", "export const renamed = 1;\n");
+    const blob = await git("hash-object", "-w", "sample");
+    // Use the index so case-only differences work on every filesystem.
+    const names = ["src/A[1].ts", "src/a1.ts", "src/a[1].ts"];
+    await execa("git", ["update-index", "--index-info"], {
+      cwd: root,
+      input: names.map((name) => `100644 ${blob}\t${name}\n`).join(""),
+    });
+    await git("commit", "-qm", "base");
+    await git("read-tree", "--empty");
+    await git("update-index", "--add", "--cacheinfo", `100644,${blob},src/excluded.test.ts`);
+    await git("commit", "-qm", "move out of scope");
+
+    const nested = join(root, "pkg");
+    await mkdir(nested);
+    vi.stubEnv(setting, "1");
+    const { diff } = await loadReviewSnapshot(
+      nested,
+      { kind: "last-commit" },
+      { includePath: reviewFileFilter(DiffOwlConfigSchema.parse({})) },
+    );
+    expect(
+      diff.files
+        .filter((file) => file.status === "deleted")
+        .map((file) => file.path)
+        .sort(),
+    ).toEqual(names);
+    expect(diff.diagnostics).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "preserves distinct non-UTF-8 rename sources (quotePath=%s)",
+    async (quotePath) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "core.quotePath", String(quotePath));
+      await git("config", "diff.renames", "true");
+      await put("sample", "export const removed = true;\n");
+      const first = await git("hash-object", "-w", "sample");
+      await put("sample", "export const second = true;\n");
+      const second = await git("hash-object", "-w", "sample");
+      // Git permits path bytes the host filesystem cannot represent.
+      await execa("git", ["update-index", "-z", "--index-info"], {
+        cwd: root,
+        input: Buffer.concat([
+          Buffer.from(`100644 ${first}\tsrc/a`),
+          Buffer.from([0xfe]),
+          Buffer.from(".ts\0"),
+          Buffer.from(`100644 ${second}\tsrc/a`),
+          Buffer.from([0xff]),
+          Buffer.from(".ts\0"),
+        ]),
+      });
+      await put("other.ts", "export const unrelated = 2;\n");
+      await git("add", "other.ts");
+      await git("commit", "-qm", "base");
+      await git("read-tree", "--empty");
+      await git("update-index", "--add", "--cacheinfo", `100644,${first},dist/moved.ts`);
+      await git("update-index", "--add", "--cacheinfo", `100644,${second},dist/second.ts`);
+      await git("commit", "-qm", "move out of scope");
+      const config = DiffOwlConfigSchema.parse({});
+      const snapshot = await loadReviewSnapshot(
+        root,
+        { kind: "base", ref: "HEAD~" },
+        { includePath: reviewFileFilter(config) },
+      );
+      const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
+      const rendered = renderReviewContext(context);
+      expect(rendered).toContain("-export const removed = true;");
+      expect(rendered).toContain("-export const second = true;");
+      expect(rendered.match(/-export const unrelated = 2;/g)).toHaveLength(1);
+      expect(snapshot.diff.diagnostics).toEqual([]);
+    },
+  );
+
+  it.each(["original", "deletion", "unrelated"])(
+    "keeps known removals when the %s patch exceeds the Git output limit",
+    async (large) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "diff.renames", "true");
+      const oversized = ("x".repeat(220) + "\n").repeat(10_000);
+      if (large === "unrelated") await put("0.test.ts", oversized);
+      const source = large === "unrelated" ? "a\uFFFD.ts" : "a.ts";
+      await put(source, large === "deletion" ? oversized : "export const value = 1;\n");
+      await git("add", "-A");
+      await git("commit", "-qm", "base");
+      await git("mv", source, "a.test.ts");
+      if (large === "unrelated") await git("mv", "0.test.ts", "1.test.ts");
+      await put("z.test.ts", large === "original" ? oversized : "export {};\n");
+      await git("add", "-A");
+      await git("commit", "-qm", "move out of scope");
+
+      const config = DiffOwlConfigSchema.parse({});
+      const snapshot = await loadReviewSnapshot(
+        root,
+        { kind: "last-commit" },
+        { includePath: reviewFileFilter(config) },
+      );
+      const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
+      expect(context.changedFiles.map(({ file }) => file.path)).toEqual([source]);
+      if (large === "unrelated") expect(snapshot.diff.diagnostics).toEqual([]);
+      else expect(context.degradations).toContainEqual({ code: "diff-output-truncated", count: 1 });
+    },
+  );
+
+  it("keeps every removal when the old paths exceed a Windows command line", async () => {
+    const { root, git, put } = await createRepository();
+    await git("config", "diff.renames", "true");
+    const names = Array.from({ length: 300 }, (_, i) => `${"x".repeat(105)}-${i}.ts`);
+    // Populate the index directly so the test does not need hundreds of files on disk.
+    await put("sample", "export const value = 1;\n");
+    const blob = await git("hash-object", "-w", "sample");
+    await execa("git", ["update-index", "--index-info"], {
+      cwd: root,
+      input: names.map((name) => `100644 ${blob}\tsrc/${name}\n`).join(""),
+    });
+    await git("commit", "-qm", "base");
+    await git("read-tree", "--empty");
+    await git("read-tree", "--prefix=dist/", "HEAD:src");
+    await git("commit", "-qm", "move to dist");
+
+    const config = DiffOwlConfigSchema.parse({});
+    const { diff } = await loadReviewSnapshot(
+      root,
+      { kind: "base", ref: "HEAD~" },
+      { includePath: reviewFileFilter(config) },
+    );
+    const deleted = diff.files.filter((file) => file.status === "deleted");
+    expect(deleted.map((file) => file.path).sort()).toEqual(
+      names.map((name) => `src/${name}`).sort(),
+    );
+    expect(diff.diagnostics).toEqual([]);
+  });
+
+  it.each(["staged", "commit"] as const)(
+    "reviews a %s deletion without edits at the excluded rename destination",
+    async (kind) => {
+      const { root, git, put } = await createRepository();
+      await git("config", "diff.renames", "true");
+      const original = Array.from(
+        { length: 20 },
+        (_, i) => `export const value${i} = ${i};\n`,
+      ).join("");
+      await put("src/old [1].ts", original);
+      await put("src/consumer.ts", "import { value19 } from './old [1].js';\n");
+      await put("src/ordinary.ts", "export const ordinary = true;\n");
+      await git("add", "-A");
+      await git("commit", "-qm", "base");
+      await git("mv", "src/old [1].ts", "src/new.test.ts");
+      await git("rm", "src/ordinary.ts");
+      await put("src/new.test.ts", original + "export const excluded = true;\n");
+      await git("add", "-A");
+      if (kind === "commit") await git("commit", "-qm", "rename with edits");
+      const target = kind === "commit" ? ({ kind, ref: "HEAD" } as const) : ({ kind } as const);
+      const originalDiff = await loadReviewSnapshot(root, target);
+      expect(originalDiff.diff.files).toContainEqual(
+        expect.objectContaining({ status: "renamed" }),
+      );
+      const config = DiffOwlConfigSchema.parse({});
+      const indexBefore = await git("ls-files", "--stage", "-z");
+      const hooks = join(root, ".git", "hooks");
+      await mkdir(hooks, { recursive: true });
+      await git("config", "core.hooksPath", hooks);
+      await writeFile(join(hooks, "post-index-change"), "#!/bin/sh\necho changed > hook-ran\n", {
+        mode: 0o755,
+      });
+      const index = kind === "staged" ? await openStagedIndex(root) : undefined;
+      if (index) onTestFinished(index.dispose);
+      const snapshot = await loadReviewSnapshot(root, target, {
+        includePath: reviewFileFilter(config),
+        indexFile: index?.path,
+      });
+      await expect(readFile(join(root, "hook-ran"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await git("ls-files", "--stage", "-z")).toEqual(indexBefore);
+      if (kind === "staged") {
+        const id = await currentStagedDiffId(root, new AbortController().signal);
+        expect(snapshot.source).toMatchObject({ kind: "git-index", pinned: { stagedDiffId: id } });
+      }
+      expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
+      const context = await buildReviewContextFromDiff(snapshot, config);
+      expect(context.changedFiles.map(({ file }) => file.path).sort()).toEqual([
+        "src/old [1].ts",
+        "src/ordinary.ts",
+      ]);
+      const rendered = renderReviewContext(context);
+      expect(rendered).toContain("-export const value19 = 19;");
+      expect(rendered.match(/-export const ordinary = true;/g)).toHaveLength(1);
+      expect(rendered).toContain("src/consumer.ts");
+      expect(rendered).not.toContain("export const excluded");
+    },
+  );
+
   it("matches whole filenames with spaces and Unicode in source and build paths", async () => {
     const { root, git, put } = await createRepository();
     await put("src/include.cpp", '#include "Price Rules.h"\n#include <lib/会計.h>\n');

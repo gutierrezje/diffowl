@@ -9,7 +9,6 @@ import {
 } from "./provenance.js";
 import { selectReasoningVariant } from "./reasoning.js";
 import {
-  buildDocOnlySkipMarkdown,
   defaultReviewPipelineDeps,
   resolveTargetCommit,
   runReviewPipeline,
@@ -27,24 +26,6 @@ import {
   persisted,
   skipInput,
 } from "./run.test-support.js";
-
-describe("buildDocOnlySkipMarkdown", () => {
-  it("renders the documentation-only skip summary and changed files", () => {
-    const markdown = buildDocOnlySkipMarkdown({
-      files: [
-        { path: "README.md", additions: 4, deletions: 1 },
-        { path: "docs/usage.md", additions: 12, deletions: 0 },
-      ],
-    });
-
-    expect(markdown).toBe(`### Summary
-Documentation-only changes detected. No code review performed.
-
-### Changed Files
-- README.md (+4/-1)
-- docs/usage.md (+12/-0)`);
-  });
-});
 
 describe("resolveTargetCommit", () => {
   it("resolves refs for each target kind", async () => {
@@ -68,6 +49,26 @@ describe("resolveTargetCommit", () => {
 });
 
 describe("runReviewSkipChecks", () => {
+  it("records file exclusions even when skip_doc_only would also skip the diff", async () => {
+    const target = { kind: "base", ref: "main" } as const;
+    const deps = makeDeps(makeSnapshot([docFile()], target));
+    const input = skipInput(deps.executor, {
+      target,
+      config: { ...config, exclude: ["**/*.md"], skip_doc_only: true },
+    });
+    expect(await runReviewSkipChecks(input, deps)).toMatchObject({
+      kind: "skipped",
+      reason: "all-files-excluded",
+    });
+  });
+
+  it("continues when an included file follows an excluded one", async () => {
+    const deps = makeDeps(makeSnapshot([{ ...codeFile(), path: "pnpm-lock.yaml" }, codeFile()]));
+    expect(await runReviewSkipChecks(skipInput(deps.executor), deps)).toMatchObject({
+      kind: "continue",
+    });
+  });
+
   it("does not skip a truncated diff whose visible files are documentation", async () => {
     const snapshot = makeSnapshot([docFile()]);
     snapshot.diff.diagnostics = ["Git diff output exceeded 2 MB"];
@@ -152,7 +153,12 @@ describe("runReviewSkipChecks", () => {
   });
 
   it("writes a documentation-only skipped report and records its path", async () => {
-    const deps = makeDeps(makeSnapshot([docFile()]));
+    const deps = makeDeps(
+      makeSnapshot([
+        { ...docFile(), additions: 4, deletions: 1 },
+        { ...docFile(), path: "docs/usage.md", additions: 12 },
+      ]),
+    );
     const inputTimings = [{ phase: "preflight", label: "Preflight", ms: 1 }];
 
     const outcome = await runReviewSkipChecks(
@@ -165,6 +171,15 @@ describe("runReviewSkipChecks", () => {
       reason: "documentation-only",
       reportPath: "/repo/.diffowl/reviews/review.md",
     });
+    expect(deps.writeMarkdownReport).toHaveBeenCalledWith(
+      `### Summary
+Documentation-only changes detected. No code review performed.
+
+### Changed Files
+- README.md (+4/-1)
+- docs/usage.md (+12/-0)`,
+      expect.anything(),
+    );
     expect(outcome.kind === "skipped" ? outcome.timings : null).not.toBe(inputTimings);
     expect(inputTimings).toEqual([{ phase: "preflight", label: "Preflight", ms: 1 }]);
     expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
@@ -223,6 +238,11 @@ describe("runReviewPipeline", () => {
   it.each([
     { files: [], persistEmptyDiff: false, expected: { kind: "empty-diff" } },
     { files: [], persistEmptyDiff: true, expected: { kind: "skipped", reason: "empty-diff" } },
+    {
+      files: [{ ...codeFile(), path: "pnpm-lock.yaml" }],
+      persistEmptyDiff: false,
+      expected: { kind: "skipped", reason: "all-files-excluded" },
+    },
     {
       files: [docFile()],
       persistEmptyDiff: false,

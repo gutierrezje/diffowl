@@ -390,6 +390,7 @@ describe("buildReviewContext", () => {
 
     // Model a coarse filesystem clock without depending on how quickly Git runs.
     const tick = 1_700_000_000;
+    await execa("git", ["config", "core.checkStat", "minimal"], { cwd: root });
     await execa("git", ["config", "core.trustctime", "false"], { cwd: root });
     await writeFile(file, "export const value = 2;\n");
     await utimes(file, tick, tick);
@@ -403,7 +404,7 @@ describe("buildReviewContext", () => {
     const rendered = renderReviewContext(context);
 
     expect(context.diff.raw).toContain("+export const value = 2;");
-    expect(rendered).toContain("value = 2");
+    expect(rendered).toContain("+export const value = 2;");
     expect(rendered).not.toContain("value = 3");
   });
 
@@ -1322,7 +1323,11 @@ describe("buildReviewContext", () => {
       vi.stubEnv("TMP", "scratch");
       const index = await openStagedIndex(root);
       try {
-        const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+        const snapshot = await loadReviewSnapshot(
+          root,
+          { kind: "staged" },
+          { indexFile: index.path },
+        );
         await writeFile(join(root, "value.ts"), "export const value = 3;\n");
         await execa("git", ["add", "."], { cwd: root });
         expect((await execa("git", ["ls-files"], { cwd: root })).stdout).toBe("value.ts");
@@ -1350,7 +1355,11 @@ describe("buildReviewContext", () => {
     await execa("git", ["add", "."]);
     const index = await openStagedIndex(root);
     try {
-      const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+      const snapshot = await loadReviewSnapshot(
+        root,
+        { kind: "staged" },
+        { indexFile: index.path },
+      );
       await writeFile("kernel.cpp", '#include "kernel.h"\nint later();\n');
       await writeFile("caller.ts", "later();\n");
       await execa("git", ["add", "."]);

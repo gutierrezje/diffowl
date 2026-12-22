@@ -269,6 +269,8 @@ function overlayFromDiff(diff: DiffResult): QueryOverlay {
     }
   }
 
+  // A rename out of scope also has a deletion patch. Keep its callers on the removed path.
+  for (const path of ghosts) aliases.delete(path);
   return { aliases, ghosts };
 }
 

@@ -37,6 +37,7 @@ import type {
 } from "./types.js";
 
 interface PersistReviewOutputInput {
+  signal?: AbortSignal;
   summary: string;
   diagnostics: string[];
   timings: ReviewTiming[];
@@ -52,7 +53,6 @@ export interface PersistCanonicalReviewInput extends PersistReviewOutputInput {
     | { kind: "persisted-execution"; executionId: ReviewExecutionId }
     | {
         kind: "running-execution";
-        signal?: AbortSignal;
         executionId: ReviewExecutionId;
         execution: CompletedReviewExecutionProvenance;
         telemetry: ReviewExecutionTelemetry;
@@ -271,11 +271,7 @@ async function persistReviewOutput(
 
   try {
     // Opening SQLite yields. Once this synchronous transaction starts, publication wins.
-    if (
-      input.kind === "canonical" &&
-      input.source.kind === "running-execution" &&
-      input.source.signal?.aborted
-    ) {
+    if (input.signal?.aborted) {
       throw new ReviewCancelledError("Review cancelled by user.");
     }
     return runInTransaction(state.db, () => {

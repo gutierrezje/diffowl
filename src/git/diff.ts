@@ -16,7 +16,13 @@ import {
   sep,
 } from "node:path";
 import { z } from "zod";
-import { emptyBlobIds, parseDiff, unescapePath, type DiffResult } from "./patch.js";
+import {
+  emptyBlobIds,
+  parseDiff,
+  parseDiffPatches,
+  unescapePath,
+  type DiffResult,
+} from "./patch.js";
 
 export {
   parseDiff,
@@ -76,31 +82,37 @@ export async function getCommitDiff(ref: string, cwd?: string): Promise<DiffResu
   return (await getCommitComparison(ref, cwd)).diff;
 }
 
-export async function getCommitComparison(ref: string, cwd?: string): Promise<CommitComparison> {
+type IncludePath = (path: string) => boolean;
+
+export async function getCommitComparison(
+  ref: string,
+  cwd?: string,
+  includePath?: IncludePath,
+): Promise<CommitComparison> {
   const headCommit = await resolveCommitRef(ref, cwd);
   const [baseCommit = null, ...otherParents] = await resolveParents(headCommit, cwd);
   const secondParent = otherParents.length === 1 ? otherParents[0] : undefined;
   if (baseCommit !== null && secondParent !== undefined) {
-    const raw = await withScratchObjectStore(cwd, async (env) => {
+    const diff = await withScratchObjectStore(cwd, async (env) => {
       const { tree } = await resolveAutoMerge(baseCommit, secondParent, cwd, env);
-      return collectGitDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, { env });
+      return readReviewDiff(["diff", "--stat", "--patch", tree, headCommit], cwd, includePath, {
+        env,
+      });
     });
     return {
       baseCommit,
       headCommit,
-      diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+      diff,
       scope: "merge",
     };
   }
   const command: [string, ...string[]] = baseCommit
     ? ["diff", "--stat", "--patch", baseCommit, headCommit]
     : ["show", "--format=", "--root", "--stat", "--patch", headCommit];
-  const raw = await collectGitDiff(command, cwd);
-
   return {
     baseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    diff: await readReviewDiff(command, cwd, includePath),
     scope: "first-parent",
   };
 }
@@ -157,15 +169,20 @@ export async function withScratchObjectStore<T>(
   }
 }
 
-export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<BranchDiffResult> {
+export async function getBranchDiff(
+  baseRef?: string,
+  cwd?: string,
+  includePath?: IncludePath,
+): Promise<BranchDiffResult> {
   const selectedBaseRef = baseRef ?? (await resolveDefaultBranchRef(cwd));
   const baseCommit = await resolveCommitRef(selectedBaseRef, cwd);
   const headCommit = await resolveCommitRef("HEAD", cwd);
   const { stdout } = await execa("git", ["merge-base", baseCommit, headCommit], cwd ? { cwd } : {});
   const mergeBaseCommit = stdout.trim();
-  const raw = await collectGitDiff(
+  const diff = await readReviewDiff(
     ["diff", "--stat", "--patch", `${mergeBaseCommit}..${headCommit}`],
     cwd,
+    includePath,
   );
 
   return {
@@ -173,8 +190,123 @@ export async function getBranchDiff(baseRef?: string, cwd?: string): Promise<Bra
     baseCommit,
     mergeBaseCommit,
     headCommit,
-    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    diff,
   };
+}
+
+async function readReviewDiff(
+  command: readonly [string, ...string[]],
+  cwd: string | undefined,
+  includePath?: IncludePath,
+  { env: sourceEnv, records }: { env?: NodeJS.ProcessEnv; records?: Hash } = {},
+): Promise<DiffResult> {
+  // Read the source modes, object IDs and exact path bytes from the same Git
+  // snapshot as the patch. Only decoded names participate in policy matching.
+  const entries: Buffer[] = [];
+  let entryBytes = 0;
+  let includedRecords = 0;
+  const raw = await collectGitDiff(command, cwd, {
+    ...(sourceEnv && { env: sourceEnv }),
+    ...((includePath || records) && {
+      onRawRecord(line: Buffer) {
+        records?.update(line).update("\n");
+        if (!includePath) return;
+        // Unmerged paths (U) affect index identity but have no staged patch to review.
+        if (line[line.indexOf("\t") - 1] === "U".charCodeAt(0)) return;
+        // The final field is the destination for a rename or copy, otherwise the changed path.
+        const path = unescapePath(line.toString("utf8", line.lastIndexOf("\t") + 1));
+        if (includePath(path)) {
+          includedRecords++;
+          return;
+        }
+        if (entryBytes > MAX_DIFF_OUTPUT_BYTES) return;
+        const entry = removedSourceEntry(line, includePath);
+        if (!entry) return;
+        entryBytes += entry.length;
+        if (entryBytes <= MAX_DIFF_OUTPUT_BYTES) entries.push(entry);
+      },
+    }),
+  });
+  const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+  // A textconv driver can render distinct blobs identically. Git still reports
+  // the change in --raw, but emits no patch for the reviewer.
+  if (
+    includePath &&
+    !raw.diagnostics.length &&
+    includedRecords > diff.files.filter((file) => includePath(file.path)).length
+  ) {
+    throw new Error(
+      "Git is missing a patch for an included change. Check the repository's textconv drivers.",
+    );
+  }
+  if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
+    diff.diagnostics = [
+      ...raw.diagnostics,
+      "Rename source metadata exceeded the Git output limit.",
+    ];
+  }
+  if (!entries.length) return diff;
+
+  // An isolated index of just the old files gives Git a deletion-only diff
+  // without pathspecs, argv size limits, or patches for unrelated removals.
+  const scratch = await openPrivateIndex(cwd ?? process.cwd(), "empty");
+  try {
+    const env = { ...sourceEnv, GIT_INDEX_FILE: scratch.path };
+    const git = { cwd: cwd ?? process.cwd(), env };
+    const { stdout: emptyTree } = await execa("git", ["hash-object", "-t", "tree", "--stdin"], {
+      ...git,
+      input: "",
+    });
+    // Even a temporary index can trigger repository hooks and the file monitor.
+    const gitOptions = [
+      "-c",
+      `core.hooksPath=${dirname(scratch.path)}`,
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.splitIndex=false",
+    ];
+    await execa("git", [...gitOptions, "update-index", "--index-info"], {
+      ...git,
+      input: Buffer.concat(entries),
+    });
+    const deletions = await collectGitDiff(
+      ["diff", "--cached", "-R", "--no-renames", "--patch", emptyTree],
+      cwd,
+      { env, gitOptions },
+    );
+    const truncated = deletions.diagnostics.length > 0;
+    const patches = parseDiffPatches(deletions.stdout, {
+      truncated,
+      confirmedEmptyId: deletions.confirmedEmptyId,
+    });
+    if (!truncated && patches.length !== entries.length) {
+      throw new Error("Git did not return every deletion for files renamed out of review scope.");
+    }
+    return {
+      ...diff,
+      files: [...diff.files, ...patches.map((patch) => patch.file)],
+      patches: [...(diff.patches ?? []), ...patches],
+      diagnostics: [...(diff.diagnostics ?? []), ...deletions.diagnostics],
+    };
+  } finally {
+    await scratch.dispose();
+  }
+}
+
+function removedSourceEntry(line: Buffer, includePath: IncludePath): Buffer | undefined {
+  // Git quotes tabs and newlines in raw paths. update-index --index-info
+  // accepts that same quoting, including when core.quotePath is disabled.
+  const headerEnd = line.indexOf("\t");
+  const rename = /^:(\d+) \d+ ([a-f0-9]+) [a-f0-9]+ R\d+$/.exec(
+    line.toString("ascii", 0, headerEnd),
+  );
+  if (!rename) return;
+  const separator = line.indexOf("\t", headerEnd + 1);
+  if (separator < 0) throw new Error("Missing destination in Git rename record");
+  const source = line.subarray(headerEnd + 1, separator);
+  if (!includePath(unescapePath(source.toString()))) return;
+  return Buffer.concat([Buffer.from(`${rename[1]} ${rename[2]}\t`), source, Buffer.from("\n")]);
 }
 
 export async function resolveDefaultBranchRef(cwd?: string): Promise<string> {
@@ -231,7 +363,11 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 }
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
-export async function openStagedIndex(root: string) {
+export function openStagedIndex(root: string) {
+  return openPrivateIndex(root, "staged");
+}
+
+async function openPrivateIndex(root: string, source: "staged" | "empty") {
   const { stdout } = await execa(
     "git",
     ["rev-parse", "--git-path", "index", "--is-bare-repository"],
@@ -240,7 +376,7 @@ export async function openStagedIndex(root: string) {
   // Paths can contain newlines. Only the final line is the bare-repository flag.
   const match = /^(.*)\n(true|false)\n$/s.exec(stdout);
   if (!match) throw new Error("Cannot determine the Git index location.");
-  const original = resolve(root, match[1]!);
+  const original = source === "staged" ? resolve(root, match[1]!) : undefined;
   let worktree: string | undefined;
   if (match[2] === "false") {
     const top = await execa("git", ["rev-parse", "--show-toplevel"], {
@@ -252,7 +388,7 @@ export async function openStagedIndex(root: string) {
 
   try {
     const temp = await realpath(tmpdir());
-    if (await outsideWorktrees(temp, worktree)) return await copyIndex(original, temp);
+    if (await outsideWorktrees(temp, worktree)) return await createIndex(temp, original);
   } catch (error) {
     if (!(error instanceof Error) || !("code" in error)) throw error;
     if (
@@ -270,10 +406,10 @@ export async function openStagedIndex(root: string) {
   const metadata = await realpath(gitDir.stdout.slice(0, -1));
   if (!(await outsideWorktrees(metadata, worktree)))
     throw new Error("Set TMPDIR to a directory outside any Git worktree.");
-  return copyIndex(original, metadata);
+  return createIndex(metadata, original);
 }
 
-async function copyIndex(original: string, parent: string) {
+async function createIndex(parent: string, original?: string) {
   const scratch = mkdtempSync(join(parent, "diffowl-index-"));
   // A forced CLI exit cannot wait for the review's async finally block.
   const onExit = () => {
@@ -290,16 +426,19 @@ async function copyIndex(original: string, parent: string) {
   };
   try {
     const copy = join(scratch, "index");
-    await copyFile(original, copy).then(
-      // A fresh index timestamp lets Git reuse unstaged bytes for same-tick, same-size
-      // edits. Keep its racy-file check active on the private copy (zero disables it).
-      () => utimes(copy, 1, 1),
-      (error: NodeJS.ErrnoException) => {
-        // Git treats an absent index in a new repository as empty.
-        if (error.code !== "ENOENT") throw error;
-      },
-    );
-    return { path: copy, dispose };
+    const index = { path: copy, dispose };
+    if (!original) return index;
+    try {
+      await copyFile(original, copy);
+    } catch (error) {
+      // Git treats an absent index in a new repository as empty.
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return index;
+      throw error;
+    }
+    // A newer index timestamp can make Git reuse unstaged bytes for a file
+    // with matching stats. Force Git's racy-clean check. Zero disables it.
+    await utimes(copy, 1, 1);
+    return index;
   } catch (error) {
     await dispose();
     throw error;
@@ -340,7 +479,6 @@ export interface StagedDiffOptions {
 }
 
 const STAGED_DIFF = ["diff", "--staged", "--stat", "--patch"] as const;
-const STAGED_RECORDS = ["diff", "--staged", "--raw", "--no-abbrev"] as const;
 
 export async function getStagedDiff(
   cwd?: string,
@@ -352,22 +490,28 @@ export async function getStagedDiff(
 
 // Capture the identity in the same Git invocation as the patch, before its
 // output limit. Index entries alone miss HEAD changes and intent-to-add flags.
-export async function getStagedComparison(root: string, indexFile?: string) {
+export async function getStagedComparison(
+  root: string,
+  indexFile?: string,
+  includePath?: IncludePath,
+) {
   const records = createHash("sha256");
-  const raw = await collectGitDiff([...STAGED_RECORDS, "--stat", "--patch"], root, {
+  const diff = await readReviewDiff(STAGED_DIFF, root, includePath, {
     records,
     ...(indexFile && { env: { GIT_INDEX_FILE: indexFile } }),
   });
   return {
-    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    diff,
     stagedDiffId: records.digest("hex"),
   };
 }
 
 export async function currentStagedDiffId(root: string, signal: AbortSignal) {
   const records = createHash("sha256");
-  await collectGitDiff([...STAGED_RECORDS, "--no-textconv"], root, {
-    records,
+  await collectGitDiff(["diff", "--staged", "--no-textconv"], root, {
+    onRawRecord(line) {
+      records.update(line).update("\n");
+    },
     signal,
     env: { GIT_NO_LAZY_FETCH: "1" },
   });
@@ -423,16 +567,25 @@ export async function getLegacyStagedDiff(
   // the index for one read and restores it before the next.
   const read = async (legacyFormat: boolean) => {
     const records = createHash("sha256");
-    const { stdout, diagnostics } = await collectGitDiff(
-      [...STAGED_DIFF, "--raw", "--no-abbrev"],
-      cwd,
-      {
-        timeoutMs: remaining(),
-        legacyFormat,
-        records,
-        recordPrefix: relativePrefix ? (legacyFormat ? relativePrefix : "") : undefined,
+    const { stdout, diagnostics } = await collectGitDiff(STAGED_DIFF, cwd, {
+      timeoutMs: remaining(),
+      legacyFormat,
+      onRawRecord(line) {
+        if (!relativePrefix) {
+          records.update(line).update("\n");
+          return;
+        }
+        const text = line.toString("utf8");
+        if (!Buffer.from(text).equals(line)) throw new Error("Cannot compare a non-UTF-8 Git path");
+        const [header, ...paths] = text.split("\t");
+        if (!header?.startsWith(":") || paths.length < 1 || paths.length > 2) {
+          throw new Error("Invalid Git raw diff record");
+        }
+        const prefix = legacyFormat ? relativePrefix : "";
+        const names = paths.map((path) => prefix + unescapePath(path, true));
+        records.update(JSON.stringify([header, ...names]) + "\n");
       },
-    );
+    });
     if (diagnostics.length) throw new Error(diagnostics.join(" "));
     return { records: records.digest("hex"), patch: stdout };
   };
@@ -449,29 +602,15 @@ export async function getLegacyStagedDiff(
 
 // Consume the raw preamble before Execa applies the patch byte limit.
 // A single record can span chunks, and the first patch chunk can also contain records.
-function separateRawRecords(records: Hash, prefix?: string): Transform {
+function separateRawRecords(onRecord: (line: Buffer) => void): Transform {
   let lineStart = true;
   let inPatch = false;
   let pending: Buffer = Buffer.alloc(0);
-  const hashRecords = (chunk: Buffer) => {
-    if (prefix === undefined) {
-      records.update(chunk);
-      return;
-    }
-    // Git quotes tabs, newlines and other special path bytes in raw records. Decode
-    // each complete record before adding the working-directory prefix.
+  const readRecords = (chunk: Buffer) => {
     const data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     let start = 0;
     for (let end = data.indexOf(0x0a); end !== -1; end = data.indexOf(0x0a, start)) {
-      const line = data.subarray(start, end);
-      const text = line.toString("utf8");
-      if (!Buffer.from(text).equals(line)) throw new Error("Cannot compare a non-UTF-8 Git path");
-      const [header, ...paths] = text.split("\t");
-      if (!header?.startsWith(":") || paths.length < 1 || paths.length > 2) {
-        throw new Error("Invalid Git raw diff record");
-      }
-      const names = paths.map((path) => unescapePath(path, true));
-      records.update(JSON.stringify([header, ...names.map((path) => prefix + path)]) + "\n");
+      onRecord(data.subarray(start, end));
       start = end + 1;
     }
     pending = data.subarray(start);
@@ -490,7 +629,7 @@ function separateRawRecords(records: Hash, prefix?: string): Transform {
         offset = lineStart ? newline + 1 : chunk.length;
       }
       try {
-        hashRecords(chunk.subarray(0, offset));
+        readRecords(chunk.subarray(0, offset));
         if (inPatch && pending.length) throw new Error("Incomplete Git raw diff record");
         done(null, chunk.subarray(offset));
       } catch (error) {
@@ -515,18 +654,19 @@ async function collectGitDiff(
     signal,
     env,
     legacyFormat,
-    records,
-    recordPrefix,
+    onRawRecord,
+    gitOptions = [],
   }: {
     timeoutMs?: number;
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     legacyFormat?: boolean;
-    records?: Hash;
-    recordPrefix?: string | undefined;
+    onRawRecord?: (line: Buffer) => void;
+    gitOptions?: string[];
   } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
+    ...gitOptions,
     "-c",
     "diff.noprefix=false",
     "-c",
@@ -538,12 +678,13 @@ async function collectGitDiff(
     ...(legacyFormat ? [] : ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]),
     "--ignore-submodules=none",
     ...options,
+    ...(onRawRecord ? ["--raw", "--no-abbrev"] : []),
   ];
   const spawnOptions: GitDiffSpawnOptions = {
     maxBuffer: MAX_DIFF_OUTPUT_BYTES,
     stripFinalNewline: false,
   };
-  if (records) spawnOptions.stdout = { transform: separateRawRecords(records, recordPrefix) };
+  if (onRawRecord) spawnOptions.stdout = { transform: separateRawRecords(onRawRecord) };
   if (signal) spawnOptions.cancelSignal = signal;
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
@@ -571,7 +712,7 @@ async function collectGitDiff(
       const stdout = maxBufferError.data.stdout;
       // stderr can overflow before Git finishes the raw records. Only patch
       // output past the record filter proves that the preamble was complete.
-      if (records && (!options.includes("--patch") || !stdout)) {
+      if (onRawRecord && (!options.includes("--patch") || !stdout)) {
         throw new Error("Git staged change records are incomplete.");
       }
       return {
@@ -751,5 +892,10 @@ export function isDocFile(path: string): boolean {
 }
 
 export function isDocOnlyDiff(diff: DiffResult): boolean {
-  return diff.files.length > 0 && diff.files.every((file) => isDocFile(file.path));
+  return (
+    diff.files.length > 0 &&
+    diff.files.every(
+      (file) => isDocFile(file.path) && (file.status !== "renamed" || isDocFile(file.oldPath)),
+    )
+  );
 }
