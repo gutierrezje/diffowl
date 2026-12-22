@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
@@ -38,9 +38,11 @@ describe("Git patches in the default review context", () => {
     await git("update-index", "--add", "--cacheinfo", `100644,${blob},src/excluded.test.ts`);
     await git("commit", "-qm", "move out of scope");
 
+    const nested = join(root, "pkg");
+    await mkdir(nested);
     vi.stubEnv(setting, "1");
     const { diff } = await loadReviewSnapshot(
-      root,
+      nested,
       { kind: "last-commit" },
       DiffOwlConfigSchema.parse({}),
     );
@@ -170,7 +172,14 @@ describe("Git patches in the default review context", () => {
       );
       const config = DiffOwlConfigSchema.parse({});
       const indexBefore = await git("ls-files", "--stage", "-z");
+      const hooks = join(root, ".git", "hooks");
+      await mkdir(hooks, { recursive: true });
+      await git("config", "core.hooksPath", hooks);
+      await writeFile(join(hooks, "post-index-change"), "#!/bin/sh\necho changed > hook-ran\n", {
+        mode: 0o755,
+      });
       const snapshot = await loadReviewSnapshot(root, target, config);
+      await expect(readFile(join(root, "hook-ran"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git("ls-files", "--stage", "-z")).toEqual(indexBefore);
       expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
       const context = await buildReviewContextFromDiff(snapshot, config);

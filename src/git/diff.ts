@@ -223,14 +223,23 @@ async function readReviewDiff(
       ...git,
       input: "",
     });
-    await execa("git", ["-c", "core.splitIndex=false", "update-index", "--index-info"], {
+    // Even a temporary index can trigger repository hooks and the file monitor.
+    const gitOptions = [
+      "-c",
+      `core.hooksPath=${scratch}`,
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.splitIndex=false",
+    ];
+    await execa("git", [...gitOptions, "update-index", "--index-info"], {
       ...git,
       input: Buffer.concat(entries),
     });
     const deletions = await collectGitDiff(
       ["diff", "--cached", "-R", "--no-renames", "--patch", emptyTree],
       cwd,
-      { ...options, env },
+      { ...options, env, gitOptions },
     );
     const truncated = deletions.diagnostics.length > 0;
     const patches = parseDiffPatches(deletions.stdout, {
@@ -478,14 +487,17 @@ async function collectGitDiff(
     env,
     legacyFormat,
     onRawRecord,
+    gitOptions = [],
   }: {
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
     legacyFormat?: boolean;
     onRawRecord?: (line: Buffer) => void;
+    gitOptions?: string[];
   } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
+    ...gitOptions,
     "-c",
     "diff.noprefix=false",
     "-c",
