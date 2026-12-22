@@ -1,6 +1,7 @@
 import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
+import { mkdtempSync, rmSync } from "node:fs";
 import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
@@ -51,6 +52,7 @@ interface GitDiffSpawnOptions {
   stripFinalNewline: false;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  cancelSignal?: AbortSignal;
   timeout?: number;
   detached?: boolean;
 }
@@ -252,8 +254,20 @@ export async function openStagedIndex(root: string) {
 }
 
 async function copyIndex(original: string, parent: string) {
-  const scratch = await mkdtemp(join(parent, "diffowl-index-"));
-  const dispose = () => rm(scratch, { recursive: true, force: true });
+  const scratch = mkdtempSync(join(parent, "diffowl-index-"));
+  // A forced CLI exit cannot wait for the review's async finally block.
+  const onExit = () => {
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Preserve the interrupt exit code if cleanup fails.
+    }
+  };
+  process.once("exit", onExit);
+  const dispose = async () => {
+    await rm(scratch, { recursive: true, force: true });
+    process.off("exit", onExit);
+  };
   try {
     const copy = join(scratch, "index");
     await copyFile(original, copy).catch((error: NodeJS.ErrnoException) => {
@@ -292,7 +306,6 @@ async function outsideWorktrees(root: string, parent: string) {
 }
 
 export interface StagedDiffOptions {
-  env?: NodeJS.ProcessEnv;
   /**
    * Kills the git process and rejects after this many milliseconds. Off by default, because the
    * interactive review path should wait for whatever the repository's diff drivers need. Callers
@@ -304,6 +317,7 @@ export interface StagedDiffOptions {
 }
 
 const STAGED_DIFF = ["diff", "--staged", "--stat", "--patch"] as const;
+const STAGED_RECORDS = ["diff", "--staged", "--raw", "--no-abbrev"] as const;
 
 export async function getStagedDiff(
   cwd?: string,
@@ -311,6 +325,30 @@ export async function getStagedDiff(
 ): Promise<DiffResult> {
   const raw = await collectGitDiff(STAGED_DIFF, cwd, options);
   return parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+}
+
+// Capture the identity in the same Git invocation as the patch, before its
+// output limit. Index entries alone miss HEAD changes and intent-to-add flags.
+export async function getStagedComparison(root: string, indexFile?: string) {
+  const records = createHash("sha256");
+  const raw = await collectGitDiff([...STAGED_RECORDS, "--stat", "--patch"], root, {
+    records,
+    ...(indexFile && { env: { GIT_INDEX_FILE: indexFile } }),
+  });
+  return {
+    diff: parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId),
+    stagedDiffId: records.digest("hex"),
+  };
+}
+
+export async function currentStagedDiffId(root: string, signal: AbortSignal) {
+  const records = createHash("sha256");
+  await collectGitDiff([...STAGED_RECORDS, "--no-textconv"], root, {
+    records,
+    signal,
+    env: { GIT_NO_LAZY_FETCH: "1" },
+  });
+  return records.digest("hex");
 }
 
 export class StagedDiffChangedError extends Error {}
@@ -451,12 +489,14 @@ async function collectGitDiff(
   cwd?: string,
   {
     timeoutMs,
+    signal,
     env,
     legacyFormat,
     records,
     recordPrefix,
   }: {
     timeoutMs?: number;
+    signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     legacyFormat?: boolean;
     records?: Hash;
@@ -481,6 +521,7 @@ async function collectGitDiff(
     stripFinalNewline: false,
   };
   if (records) spawnOptions.stdout = { transform: separateRawRecords(records, recordPrefix) };
+  if (signal) spawnOptions.cancelSignal = signal;
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }

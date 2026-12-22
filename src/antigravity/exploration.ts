@@ -1,5 +1,6 @@
 import { execa } from "execa";
 import { z } from "zod";
+import { currentStagedDiffId } from "../git/diff.js";
 import { MAX_CONTEXT_FILE_BYTES, reviewFileFilter } from "../review/context.js";
 import { isCodePath } from "../review/ast/index.js";
 import { gitFileEntries, indexDigest, readGitModules } from "../review/context-source.js";
@@ -63,9 +64,12 @@ export async function prepareExploration(
   if (staged) {
     if (!source.indexFile) throw new Error("Antigravity requires a pinned Git index.");
     const pinned = await indexDigest(root, { signal, env });
-    if (pinned !== (await indexDigest(root, { signal, env: LOCAL_GIT })))
+    if (
+      pinned !== (await indexDigest(root, { signal, env: LOCAL_GIT })) ||
+      snapshot.stagedDiffId !== (await currentStagedDiffId(root, signal))
+    )
       throw new Error(
-        "The Git index changed while preparing the Antigravity review. Retry the review.",
+        "The staged diff changed while preparing the Antigravity review. Retry the review.",
       );
   }
   const shouldReviewFile = reviewFileFilter(review.config);

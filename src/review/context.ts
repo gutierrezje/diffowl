@@ -4,7 +4,7 @@ import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../
 import {
   getBranchDiff,
   getCommitComparison,
-  getStagedDiff,
+  getStagedComparison,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -65,6 +65,7 @@ export interface LoadedReviewSnapshot {
   mergeBaseCommit: string | null;
   targetCommit: string | null;
   diff: DiffResult;
+  stagedDiffId?: string;
   source: ReviewContextSource;
   /** Facts about the comparison the reviewer needs; never a coverage degradation. */
   notes?: string[];
@@ -101,7 +102,7 @@ export async function loadReviewSnapshot(
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff: await getStagedDiff(root, indexFile ? { env: { GIT_INDEX_FILE: indexFile } } : {}),
+        ...(await getStagedComparison(root, indexFile)),
         source: createGitContextSource(root, { kind: "staged", indexFile }),
       };
     case "commit":

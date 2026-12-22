@@ -171,19 +171,41 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     }
   }, 20_000);
 
-  it("rejects an index that changed between diff collection and review", async () => {
-    const setup = await repository();
-    const snapshot = await stagedSnapshot(setup.directory);
-    await writeFile(join(setup.directory, "sample.ts"), "later edit");
-    await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
-    expect(await snapshot.source.read("sample.ts", 100)).toEqual({
-      status: "loaded",
-      content: "export const value = 1;\n",
-    });
-    await expect(run(setup, "success", {}, { depth: "default", snapshot })).rejects.toThrow(
-      "index changed",
-    );
-  });
+  it.each(["restage", "commit", "intent-to-add"])(
+    "rejects a stale staged diff after %s",
+    async (change) => {
+      const setup = await repository();
+      const git = (...args: string[]) => execa("git", args, { cwd: setup.directory });
+      if (change === "intent-to-add") {
+        await writeFile(join(setup.directory, "empty.ts"), "");
+        await git("add", "-N", "empty.ts");
+      }
+      const snapshot = await stagedSnapshot(setup.directory);
+      if (change === "commit") {
+        await git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "commit",
+          "-qm",
+          "initial",
+        );
+      } else if (change === "intent-to-add") {
+        await git("add", "empty.ts");
+      } else {
+        await writeFile(join(setup.directory, "sample.ts"), "later edit");
+        await git("add", "sample.ts");
+      }
+      expect(await snapshot.source.read("sample.ts", 100)).toEqual({
+        status: "loaded",
+        content: "export const value = 1;\n",
+      });
+      await expect(run(setup, "success", {}, { depth: "default", snapshot })).rejects.toThrow(
+        "changed while preparing",
+      );
+    },
+  );
 
   it("requires an explicit final response and fits extra evidence around the complete diff", async () => {
     const setup = await repository();
