@@ -192,10 +192,17 @@ async function readReviewDiff(
   // snapshot as the patch. Only decoded names participate in policy matching.
   const entries: Buffer[] = [];
   let entryBytes = 0;
+  let includedRecords = 0;
   const raw = await collectGitDiff(command, cwd, {
     ...options,
     ...(includePath && {
       onRawRecord(line: Buffer) {
+        // The final field is the destination for a rename or copy, otherwise the changed path.
+        const path = unescapePath(line.toString("utf8", line.lastIndexOf("\t") + 1));
+        if (includePath(path)) {
+          includedRecords++;
+          return;
+        }
         if (entryBytes > MAX_DIFF_OUTPUT_BYTES) return;
         const entry = removedSourceEntry(line, includePath);
         if (!entry) return;
@@ -205,6 +212,17 @@ async function readReviewDiff(
     }),
   });
   const diff = parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+  // A textconv driver can render distinct blobs identically. Git still reports
+  // the change in --raw, but emits no patch for the reviewer.
+  if (
+    includePath &&
+    !raw.diagnostics.length &&
+    includedRecords > diff.files.filter((file) => includePath(file.path)).length
+  ) {
+    throw new Error(
+      "Git is missing a patch for an included change. Check the repository's textconv drivers.",
+    );
+  }
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
@@ -271,9 +289,7 @@ function removedSourceEntry(line: Buffer, includePath: IncludePath): Buffer | un
   const separator = line.indexOf("\t", headerEnd + 1);
   if (separator < 0) throw new Error("Missing destination in Git rename record");
   const source = line.subarray(headerEnd + 1, separator);
-  const destination = line.toString("utf8", separator + 1);
-  if (includePath(unescapePath(destination)) || !includePath(unescapePath(source.toString())))
-    return;
+  if (!includePath(unescapePath(source.toString()))) return;
   return Buffer.concat([Buffer.from(`${rename[1]} ${rename[2]}\t`), source, Buffer.from("\n")]);
 }
 

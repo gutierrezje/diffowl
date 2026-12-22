@@ -188,6 +188,24 @@ describe("review readiness", () => {
     });
   });
 
+  it("rejects an apparent exclusion when textconv hides an included change", async () => {
+    await mkdir(join(root, ".git", "info"), { recursive: true });
+    await writeFile(join(root, ".git", "info", "attributes"), "price.ts diff=constant\n");
+    await git("config", "diff.constant.textconv", "echo same; :");
+    await writeFile(join(root, "price.test.ts"), "export {};\n");
+    await git("add", "price.test.ts");
+    await git("commit", "-m", "add excluded test alongside price change");
+    const patch = await git("diff", "--patch", "main", "HEAD");
+    expect(patch).toContain("diff --git a/price.test.ts");
+    expect(patch).not.toContain("diff --git a/price.ts");
+
+    await expect(pipelineReview()).rejects.toThrow(/missing.*patch.*textconv/i);
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      coverage: { checkpoint_review_id: null },
+    });
+  });
+
   it("reviews the removal when a file moves out of scope", async () => {
     await git("config", "diff.renames", "true");
     await git("mv", "price.ts", "price.test.ts");
