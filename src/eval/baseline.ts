@@ -4,6 +4,7 @@ import type { ReviewTarget } from "../review/target.js";
 import { fence } from "../review/fence.js";
 import {
   renderTrustedProjectConfig,
+  reviewTargetInstruction,
   type ReviewAgentInstructions,
   type ReviewPromptPolicy,
 } from "../review/prompt.js";
@@ -57,14 +58,7 @@ export function buildBaselinePrompt(
   config: ReviewPromptPolicy,
   changedFiles?: readonly string[],
 ): string {
-  const modeInstruction =
-    target.kind === "staged"
-      ? "Review the currently staged changes."
-      : target.kind === "commit"
-        ? "Review the selected commit."
-        : "Review the last commit.";
-
-  let prompt = `${modeInstruction}
+  let prompt = `${reviewTargetInstruction(target)}
 
 Use the unified diff below as your primary source. You may use read/search tools when the diff alone is not enough.
 

@@ -139,16 +139,7 @@ export function buildReviewPrompt(
     changedFiles?: readonly string[];
   } = {},
 ): string {
-  const modeInstruction =
-    target.kind === "staged"
-      ? "Review the currently staged changes."
-      : target.kind === "commit"
-        ? "Review the selected commit."
-        : target.kind === "base"
-          ? "Review the committed branch changes since the merge base."
-          : "Review the last commit.";
-
-  let prompt = `${modeInstruction}
+  let prompt = `${reviewTargetInstruction(target)}
 
 DiffOwl has already collected the diff and likely-relevant local context below. Use this context first.
 
@@ -166,6 +157,17 @@ Then provide your review following the format in your instructions.`;
   }
 
   return prompt;
+}
+
+/** The opening line that tells the reviewer which changes the target covers. */
+export function reviewTargetInstruction(target: ReviewTarget): string {
+  return target.kind === "staged"
+    ? "Review the currently staged changes."
+    : target.kind === "commit"
+      ? "Review the selected commit."
+      : target.kind === "base"
+        ? "Review the committed branch changes since the merge base."
+        : "Review the last commit.";
 }
 
 /**

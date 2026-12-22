@@ -69,6 +69,19 @@ describe("renderBaselineDiff", () => {
 });
 
 describe("buildBaselinePrompt", () => {
+  it("describes a base target as every commit since the merge base", () => {
+    const prompt = buildBaselinePrompt({ kind: "base", ref: "main" }, "## Diff", {
+      include: ["**/*"],
+      exclude: [],
+      rules: [],
+      focus: [],
+    });
+
+    // A multi-step case hands over the cumulative diff, so the instruction must cover all of it.
+    expect(prompt).toContain("Review the committed branch changes since the merge base.");
+    expect(prompt).not.toContain("Review the last commit.");
+  });
+
   it("includes the diff context and target instruction without DiffOwl context framing", () => {
     const diffContext = renderBaselineDiff(makeSnapshot());
     const prompt = buildBaselinePrompt({ kind: "commit", ref: "HEAD" }, diffContext, {
