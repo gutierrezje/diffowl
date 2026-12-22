@@ -209,6 +209,38 @@ describe("review execution telemetry", () => {
     });
   });
 
+  it.each([
+    { observed: true, elapsedMs: 100, status: "active" },
+    { observed: true, elapsedMs: 1_200, status: "stalled" },
+    { observed: false, elapsedMs: 1_200, status: "silent" },
+  ])(
+    "keeps provider status stable across persistence ($status)",
+    ({ observed, elapsedMs, status }) => {
+      const time = createClock();
+      const telemetry = createReviewExecutionTelemetry({
+        clock: time.clock,
+        stallIntervalMs: 1_000,
+      });
+      telemetry.record({ type: "phase", phase: "turn-start", attempt: 1 });
+      if (observed) telemetry.record({ type: "activity", activity: "provider" });
+      time.advance(elapsedMs);
+      telemetry.record({ type: "phase", phase: "persistence" });
+      const persisted = telemetry.snapshot();
+      time.advance(2_000);
+      telemetry.record({ type: "phase", phase: "completion" });
+      telemetry.record({ type: "terminal", outcome: "completed" });
+      const live = telemetry.snapshot();
+      const recovered = finishPersistedReviewExecutionTelemetry(
+        persisted,
+        "completed",
+        live.updatedAt,
+      );
+
+      expect(live.activity.status).toBe(status);
+      expect(recovered.activity).toEqual(live.activity);
+    },
+  );
+
   it("counts a later attempt's pre-activity crash as queue wait", () => {
     const time = createClock();
     const telemetry = createReviewExecutionTelemetry({ clock: time.clock });

@@ -12,6 +12,7 @@ import {
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
+import * as repositoryGuard from "./repository-guard.js";
 import { readCodexRequestLog } from "./test-support.js";
 import {
   CodexRepositoryMutatedError,
@@ -40,6 +41,68 @@ const config: DiffOwlConfig = {
 };
 
 describe("executeCodexReview", () => {
+  it.each(["healthy", "cancelled"] as const)(
+    "respects the %s post-close scan budget",
+    async (scenario) => {
+      const now = performance.now.bind(performance);
+      let offset = 0;
+      let cleanupStarted = false;
+      let advancedScan = false;
+      const controller = new AbortController();
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + offset);
+      const capture = repositoryGuard.captureRepositoryState;
+      const scan = vi
+        .spyOn(repositoryGuard, "captureRepositoryState")
+        .mockImplementation(async (...args) => {
+          const snapshot = await capture(...args);
+          if (cleanupStarted) {
+            advancedScan = true;
+            // The final scan's deadline is armed before the scan starts.
+            vi.advanceTimersByTime(5_500);
+          }
+          return snapshot;
+        });
+      try {
+        const review = executeCodexReview({
+          ...makeInput(scenario === "healthy" ? "output-schema" : "cancel-active"),
+          timeoutMs: 10_000,
+          signal: controller.signal,
+          onProgress: (event) => {
+            if (scenario === "cancelled" && event.type === "output") controller.abort();
+          },
+          onTelemetry: (event) => {
+            if (event.type !== "cleanup") return;
+            cleanupStarted = true;
+            // Simulate a long shutdown after the close deadline has been measured.
+            queueMicrotask(() => {
+              offset = 20_000;
+              vi.useFakeTimers({
+                toFake: ["setTimeout", "clearTimeout"],
+                shouldClearNativeTimers: true,
+              });
+            });
+          },
+        });
+        if (scenario === "healthy") {
+          await expect(review).resolves.toMatchObject({
+            reviewResult: { report: { summary: "schema summary" } },
+          });
+        } else {
+          const error = await review.catch((cause: unknown) => cause);
+          expect(error).toBeInstanceOf(CodexReviewCancelledError);
+          expect(getCodexReviewFailureEvidence(error)).toMatchObject({
+            repositoryAfterCloseSha256: null,
+          });
+        }
+        expect(advancedScan).toBe(true);
+      } finally {
+        vi.useRealTimers();
+        clock.mockRestore();
+        scan.mockRestore();
+      }
+    },
+  );
+
   it("runs one native-schema review over the real App Server child", async () => {
     const events: ReviewProgressEvent[] = [];
     const telemetry: ReviewExecutionTelemetryEvent[] = [];

@@ -399,6 +399,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   const captureRepository = (
     phase: "repository-before-turn" | "repository-after-turn" | "repository-after-close",
     mode: "review" | "cleanup" = "review",
+    reviewDeadline = deadline,
   ): Promise<RepositoryState> => {
     const now = performance.now();
     // Healthy reviews may spend their remaining budget on large repositories.
@@ -409,8 +410,8 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       mode === "review" && (phase === "repository-before-turn" || !input.signal?.aborted);
     const repositoryDeadline =
       phase === "repository-before-turn"
-        ? deadline
-        : (cancellable ? Math.max(deadline, now) : now) + REPOSITORY_CHECK_TIMEOUT_MS;
+        ? reviewDeadline
+        : (cancellable ? Math.max(reviewDeadline, now) : now) + REPOSITORY_CHECK_TIMEOUT_MS;
     return withDeadline(
       (signal) =>
         captureRepositoryState(directory, {
@@ -785,7 +786,13 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       repositoryAfterClose = await timed("repository-after-close", async () => {
         if (failure === undefined && cancelled === undefined) {
           try {
-            return await captureRepository("repository-after-close");
+            // Shutdown has its own budget. Keep the review time remaining at close
+            // available for the final scan, while cleanup stays bounded on failure.
+            return await captureRepository(
+              "repository-after-close",
+              "review",
+              deadline + closeElapsedMs,
+            );
           } catch (error) {
             if (!(error instanceof ReviewCancelledError)) throw error;
             failure = error;

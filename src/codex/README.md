@@ -32,6 +32,10 @@ and the 45-second shutdown watchdog in Codex CLI 0.177.3. If the child is still
 running, DiffOwl sends SIGTERM, waits two seconds, then sends SIGKILL and waits
 up to two more seconds to confirm exit.
 
+After a clean exit, the final repository check can use the review time left
+when shutdown began, plus a five-second allowance. After cancellation or a
+failure, the check has only the five-second allowance.
+
 The execution journal enters `completion` while Codex shuts down. The CLI
 reports shutdown time separately from review time. Provider activity status
 and any earlier failure phase are preserved at shutdown, so a slow exit

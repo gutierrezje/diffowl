@@ -230,7 +230,7 @@ export function createReviewExecutionTelemetry(
   let latest = started;
   let activePhase: ReviewExecutionPhase | null = null;
   let pendingFailurePhase: ReviewExecutionPhase | null | undefined;
-  let cleanupStatus: ReviewExecutionTelemetry["activity"]["status"] | undefined;
+  let providerStatusAtClose: ReviewExecutionTelemetry["activity"]["status"] | undefined;
   let terminal: ReviewExecutionTelemetry["terminal"] = null;
   const transitions: MutableTransition[] = [];
   let activityCount = 0;
@@ -278,6 +278,13 @@ export function createReviewExecutionTelemetry(
     }
     if (previous !== undefined) {
       previous.durationMs = reading.elapsedMs - previous.elapsedMs;
+    }
+    if (phase === "persistence" || phase === "completion") {
+      providerStatusAtClose ??= providerActivityStatus(
+        lastActivity !== null,
+        reading.elapsedMs - (lastActivity?.elapsedMs ?? 0),
+        stallIntervalMs,
+      );
     }
     if (phase === "turn-start") {
       if (attempt === undefined) {
@@ -327,11 +334,6 @@ export function createReviewExecutionTelemetry(
         case "cleanup":
           // Keep the provider diagnosis at shutdown, even when the process takes time to exit.
           if (event.afterFailure) pendingFailurePhase = activePhase;
-          cleanupStatus = providerActivityStatus(
-            lastActivity !== null,
-            reading.elapsedMs - (lastActivity?.elapsedMs ?? 0),
-            stallIntervalMs,
-          );
           recordPhase("completion", undefined, reading);
           return;
         case "cleanup-failed":
@@ -400,7 +402,7 @@ export function createReviewExecutionTelemetry(
         transitions: snapshotTransitions,
         activity: {
           status:
-            cleanupStatus ??
+            providerStatusAtClose ??
             providerActivityStatus(lastActivity !== null, activityAgeMs, stallIntervalMs),
           count: activityCount,
           toolCount: toolActivityCount,
