@@ -73,7 +73,14 @@ evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
 persisted attempts do not establish coverage. Intentional policy exclusions
 must be distinguished from collection failures and truncated review inputs.
 
-Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
+Review policy version 11 adds supplemental excerpts from neighboring source
+files and build definitions. Text matches do not establish caller coverage.
+The review can still earn coverage if this optional search fails. A file
+without a registered parser gets diff and file context and can earn coverage.
+A registered parser that fails to load or run still blocks coverage. The
+TypeScript import index runs only when the review includes a TypeScript module.
+
+DiffOwl bounds supplemental context from related files, file copies and outlines, nearby lines, AST symbols
 (including shallow-depth symbol selection), and import-reference source
 excerpts. Their truncation/omission counts remain in the captured context
 manifest. A review's input must fit the 1,048,576-character provider input

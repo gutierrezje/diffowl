@@ -16,6 +16,40 @@ afterEach(async () => {
 });
 
 describe("ReviewContextSource.listModules", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps literal backslashes distinct from Git directory separators",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
+      tempDirs.push(root);
+      const git = async (...args: string[]) => (await execa("git", args, { cwd: root })).stdout;
+      await git("init", "-q");
+      await mkdir(join(root, "src"));
+      await writeFile(join(root, "src/caller.ts"), "import './nested.js';\n");
+      await writeFile(join(root, "src\\caller.ts"), "import './root.js';\n");
+      await git("add", ".");
+      await git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "base",
+      );
+      const sha = await git("rev-parse", "HEAD");
+      const expected = new Map([
+        ["src/caller.ts", await git("rev-parse", ":src/caller.ts")],
+        ["src\\caller.ts", await git("rev-parse", ":src\\caller.ts")],
+      ]);
+      for (const source of [
+        createGitContextSource(root, { kind: "staged" }),
+        createGitContextSource(root, { kind: "commit", sha }),
+        createFilesystemContextSource(root),
+      ])
+        expect(await source.listModules()).toEqual(expected);
+    },
+  );
+
   it("lists root-relative index modules across packages when started in a subdirectory", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
     tempDirs.push(root);

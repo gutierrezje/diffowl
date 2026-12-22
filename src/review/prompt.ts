@@ -27,7 +27,7 @@ const REVIEW_AGENT_MARKER_CONTRACT = `You MAY think step-by-step internally, but
   "findings": [
     {
       "severity": "error" | "warning" | "info",
-      "file": "relative/path/from/repo/root.ts",
+      "file": "path/relative/to/repository",
       "line": 123,
       "evidence": "Quote the exact 1-2 lines of code showing the concern",
       "title": "Short, specific issue title",
@@ -63,6 +63,7 @@ const REVIEW_AGENT_GUIDANCE = `Semantics and constraints:
   - "low" — You are speculating or extrapolating beyond the visible code.
 
 Review method:
+- Apply the semantics and conventions of each changed file’s language, runtime, or format. For configuration and schema changes, trace how consumers interpret the changed values.
 - Review the changed behavior, not the repository in general. Trace each changed condition, return value, and external callback through its direct callers or consumers, looking for contradictions with nearby contracts and tests.
 - Form concrete candidate failures tied to changed lines. Apply only the risk lenses implicated by the changed behavior: correctness, compatibility, error handling, state and concurrency, security and privacy, performance and boundedness, data loss, and meaningful test gaps.
 - Treat the supplied diff and local context as the primary evidence. Use a tool only to resolve a specific candidate through a directly affected caller, callee, contract, or test. Batch independent reads and searches when possible.
@@ -238,13 +239,13 @@ export function resolveReviewPrompts(options: {
 
 const REVIEW_FOCUS_GUIDANCE = {
   correctness:
-    "Trace changed conditions, return values, boundaries, and null or undefined handling against callers and tests.",
+    "Trace changed conditions, return values, boundaries, and handling of missing or invalid values against callers and tests.",
   compatibility:
     "Check public APIs, CLI flags, config keys, file formats, and persisted data for breaking changes or missing migrations.",
   "error-handling":
-    "Check that failures are caught, propagated, or reported; look for swallowed errors, missing cleanup, and partial state after a throw.",
+    "Check that failures reach the caller or are handled locally. Look for ignored errors, missing cleanup, and partial state after a failure.",
   concurrency:
-    "Check shared state, async ordering, missing awaits, check-then-act races, and re-entrancy.",
+    "Check shared state, synchronization, task ordering, cancellation, check-then-act races, and re-entrancy.",
   security:
     "Check untrusted input reaching queries, shells, paths, HTML, or deserialization; authorization at each write boundary; secret handling; and data exposed in logs or errors.",
   performance:
@@ -264,7 +265,7 @@ function reviewDepthInstruction(depth: "shallow" | "default"): string {
       return [
         "Review depth: shallow.",
         "This is a cheap, surface-level review from the provided context only.",
-        "Look for obvious local bugs such as off-by-one errors, inverted conditions, unsafe null handling, missing awaits, and implementation anti-patterns visible in the diff.",
+        "Look for obvious local bugs such as off-by-one errors, inverted conditions, missing values, unchecked failures, and resource leaks visible in the diff.",
         "Do not claim a field, branch, call path, or validation is missing or ignored unless the provided context directly proves it. If relevant snippets are truncated, either skip the finding or mark it low confidence.",
       ].join("\n");
     case "default":

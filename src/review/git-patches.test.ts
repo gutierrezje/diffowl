@@ -15,6 +15,188 @@ afterEach(async () => {
 });
 
 describe("Git patches in the default review context", () => {
+  it("matches whole filenames with spaces and Unicode in source and build paths", async () => {
+    const { root, git, put } = await createRepository();
+    await put("src/include.cpp", '#include "Price Rules.h"\n#include <lib/会計.h>\n');
+    await put(
+      "src/unrelated.cpp",
+      '#include "Old Price Rules.h"\n#include "前会計.h"\n#include "Price Rules.h.bak"\n',
+    );
+    await put("CMakeLists.txt", 'add_library(app "src/Price Rules.h" "src/会計.h")\n');
+    await put("Makefile", "app: src/会計.h\n");
+    await put(
+      "BUILD.bazel",
+      'cc_library(hdrs = ["//src:会計.h", "//src:Old Price Rules.h", ":Price Rules.h", "//other:Price Rules.h"])\n',
+    );
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("src/Price Rules.h", "int amount();\n");
+    await put("src/会計.h", "int total();\n");
+    await git("add", ".");
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+    expect(
+      Object.fromEntries(context.relatedFiles.map((file) => [file.path, file.reason])),
+    ).toEqual({
+      "src/include.cpp": "Mentions Price Rules.h, 会計.h",
+      "CMakeLists.txt": "Mentions Price Rules.h, 会計.h",
+      Makefile: "Mentions 会計.h",
+      "BUILD.bazel": "Mentions 会計.h",
+    });
+  });
+
+  it("matches a package-local Bazel label without accepting a longer target", async () => {
+    const { root, git, put } = await createRepository();
+    await put("BUILD", 'cc_library(srcs = [":widget.cc"])\n');
+    await put(
+      "BUILD.bazel",
+      'cc_library(srcs = [":old-widget.cc", "//other:widget.cc", "@vendor//:widget.cc"])\n',
+    );
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("widget.cc", "int version = 1;\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["BUILD"]);
+  });
+
+  it("resolves shorthand and explicit main-repository Bazel labels within their packages", async () => {
+    const { root, git, put } = await createRepository();
+    await put(
+      "BUILD",
+      'cc_library(srcs = ["@//lib:price.cc", "@@//lib:rules.cc"], deps = ["//src/widget"])\n',
+    );
+    await put(
+      "BUILD.bazel",
+      'cc_library(srcs = ["price.cc", "other/rules.cc"], deps = ["//vendor/widget", "@other//src/widget"])\n',
+    );
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    for (const source of ["lib/price.cc", "lib/rules.cc", "src/widget/widget.cc"]) {
+      await put(source, "int version = 1;\n");
+    }
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+      ["BUILD", "Mentions price.cc, rules.cc, widget"],
+    ]);
+  });
+
+  it.each([false, true])(
+    "uses staged workspace boundaries and wildcard directories (symlink marker: %s)",
+    async (linked) => {
+      const { root, git, put } = await createRepository();
+      const module = 'module(name = "tools")\n';
+      await put("tools/MODULE.bazel", linked ? "root.bazel" : module);
+      if (linked) await put("tools/root.bazel", module);
+      await put("tools/BUILD", 'cc_library(deps = ["//lib/widget"])\n');
+      await put("tools/lib/BUILD.bazel", 'cc_library(hdrs = glob(["*/config.h"]))\n');
+      await put("tools/lib/BUILD", 'cc_library(hdrs = glob(["vendor/*/config.h"]))\n');
+      await put("tools/BUILD.bazel", 'cc_library(hdrs = glob(["*/config.h"]))\n');
+      await put("tools/lib/linux/link.cc", "config.h");
+      await git("add", ".");
+      // Set Git modes directly so the fixture also works without OS symlink privileges.
+      for (const path of linked
+        ? ["tools/MODULE.bazel", "tools/lib/linux/link.cc"]
+        : ["tools/lib/linux/link.cc"]) {
+        const blob = await git("rev-parse", ":" + path);
+        await git("update-index", "--cacheinfo", "120000," + blob + "," + path);
+      }
+      await git("commit", "-qm", "base");
+      await put("tools/lib/widget/widget.cc", "int version = 1;\n");
+      await put("tools/lib/linux/config.h", "int platform();\n");
+      await git("add", "tools/lib/widget/widget.cc", "tools/lib/linux/config.h");
+      await rm(join(root, "tools/MODULE.bazel"));
+      const context = await buildReviewContextFromDiff(
+        await loadReviewSnapshot(root, { kind: "staged" }),
+        DiffOwlConfigSchema.parse({}),
+      );
+      expect(
+        Object.fromEntries(context.relatedFiles.map(({ path, reason }) => [path, reason])),
+      ).toEqual({
+        "tools/BUILD": "Mentions widget",
+        "tools/lib/BUILD.bazel": "Mentions config.h",
+      });
+    },
+  );
+
+  it("matches wildcard directories relative to a package with punctuation", async () => {
+    const { root, git, put } = await createRepository();
+    await put(
+      "c++/BUILD",
+      'cc_library(hdrs = glob(["**/linux-*/config.h", "**/version.h"]), srcs = glob(["@scope/*/main.cc"]))\n',
+    );
+    await put("c++/BUILD.bazel", 'cc_library(hdrs = glob(["**/win-*/config.h"]))\n');
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("c++/arch/linux-arm/config.h", "int platform();\n");
+    await put("c++/version.h", "int version();\n");
+    await put("c++/@scope/lib/main.cc", "int main() {}\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+      ["c++/BUILD", "Mentions config.h, version.h, main.cc"],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "matches a literal asterisk in a Bazel target",
+    async () => {
+      const { root, git, put } = await createRepository();
+      await put("pkg/BUILD", 'cc_library(srcs = [":a*b.cc"])\n');
+      await put("pkg/BUILD.bazel", 'cc_library(srcs = [":*.cc"])\n');
+      await git("add", ".");
+      await git("commit", "-qm", "base");
+      await put("pkg/a*b.cc", "int version = 1;\n");
+      await git("add", ".");
+      const context = await buildReviewContextFromDiff(
+        await loadReviewSnapshot(root, { kind: "staged" }),
+        DiffOwlConfigSchema.parse({}),
+      );
+      expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
+        ["pkg/BUILD", "Mentions a*b.cc"],
+      ]);
+    },
+  );
+
+  it("rejects a nonmatching directory with repeated wildcards", async () => {
+    const { root, git, put } = await createRepository();
+    await put("BUILD", 'cc_library(hdrs = glob(["' + "a*".repeat(14) + 'b/config.h"]))\n');
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("a".repeat(55) + "c/config.h", "int platform();\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("pairs tests with the literal Git path", async () => {
+    const { root, git, put } = await createRepository();
+    await put("src/price.test.cc", "unrelated\n");
+    await put("src\\price.test.cc", "related\n");
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("src\\price.cc", "int price();\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path }) => path)).toEqual(["src\\price.test.cc"]);
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {
@@ -213,6 +395,39 @@ describe("Git patches in the default review context", () => {
       }
     },
   );
+
+  it("anchors deletion-only edits to the destination of a copy with an ambiguous Git header", async () => {
+    const { root, git, put } = await createRepository();
+    await git("config", "diff.renames", "copies");
+    const original = [
+      "export function validate(value: number) {",
+      "  const normalized = value + 1;",
+      '  if (!normalized) throw new Error("invalid");',
+      "  return normalized;",
+      "}",
+      "",
+      "export function stable() {",
+      "  return 42;",
+      "}",
+      "",
+    ].join("\n");
+    await put("src/old b/part.ts", original);
+    await git("add", "-A");
+    await git("commit", "--quiet", "-m", "base");
+    await put("src/old b/part.ts", original + "// source changed\n");
+    await put(
+      "src/new b/part.ts",
+      original.replace('  if (!normalized) throw new Error("invalid");\n', ""),
+    );
+    await git("add", "-A");
+
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const context = await buildReviewContextFromDiff(snapshot, DiffOwlConfigSchema.parse({}));
+    const copy = context.changedFiles.find((file) => file.file.path === "src/new b/part.ts");
+    expect(copy?.file.status).toBe("copied");
+    expect(copy?.changedLines).toEqual([]);
+    expect(copy?.astSymbols.map((symbol) => symbol.name)).toEqual(["validate"]);
+  });
 
   it.skipIf(process.platform === "win32")("keeps both patches for a file type change", async () => {
     const { root, git } = await createRepository();

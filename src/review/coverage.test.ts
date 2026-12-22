@@ -9,42 +9,44 @@ import { removeTempDir } from "../test/helpers.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 
 describe("reviewPolicySha256", () => {
-  it("hashes version 6 without focus when focus is unset", () => {
+  it("includes the combined context version and focus in the policy hash", () => {
     const config = DiffOwlConfigSchema.parse({ rules: ["Flag hardcoded secrets."] });
-    const legacy = createHash("sha256")
+    const expected = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 6,
+          version: 13,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
           rules: config.rules,
           minConfidence: config.min_confidence,
           skipDocOnly: config.skip_doc_only,
+          focus: config.focus,
         }),
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).toBe(legacy);
+    expect(reviewPolicySha256(config, "default")).toBe(expected);
   });
 
-  it("does not reuse version 5 checkpoints, which could omit selected patches", () => {
+  it.each([5, 6, 10, 11])("does not reuse version %i checkpoints", (version) => {
     const config = DiffOwlConfigSchema.parse({});
-    const version5 = createHash("sha256")
+    const previous = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 5,
+          version,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
           rules: config.rules,
           minConfidence: config.min_confidence,
           skipDocOnly: config.skip_doc_only,
+          focus: config.focus,
         }),
       )
       .digest("hex");
 
-    expect(reviewPolicySha256(config, "default")).not.toBe(version5);
+    expect(reviewPolicySha256(config, "default")).not.toBe(previous);
   });
 });
 

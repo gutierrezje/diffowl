@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
-import type { DiffFile, DiffResult } from "../git/diff.js";
+import type { DiffResult } from "../git/diff.js";
 import { getSharedDiffOwlDir } from "../git/state-root.js";
 import {
   asBlobOid,
@@ -16,7 +16,6 @@ import {
   resolveSpecifier,
   type BlobOid,
   type ImportBinding,
-  type ImportClause,
   type ModuleBindings,
 } from "./ast/module-bindings.js";
 import { loadTypescript } from "./ast/load-typescript.js";
@@ -35,7 +34,7 @@ const REFERENCE_SNIPPET_RADIUS = 2;
 const MAX_REFERENCE_SNIPPET_CHARS = 1_200;
 const MAX_REFERENCE_SNIPPET_FILE_BYTES = 256 * 1024;
 const MAX_PARSE_FILE_BYTES = 512 * 1024;
-const IMPACT_SCHEMA_VERSION = 2;
+const IMPACT_SCHEMA_VERSION = 4;
 
 const BlobCacheRecordSchema = z.object({
   version: z.literal(IMPACT_SCHEMA_VERSION),
@@ -59,9 +58,11 @@ type ImpactSnapshot = {
   target: ReviewTarget;
   diff: DiffResult;
   source: ReviewContextSource;
+  include: (path: string) => boolean;
 };
 
 type ImpactGraph = {
+  importers: ReadonlyMap<string, BlobOid>;
   files: ReadonlyMap<string, BlobOid>;
   bindings: ReadonlyMap<BlobOid, ModuleBindings>;
 };
@@ -73,7 +74,6 @@ type QueryOverlay = {
 
 type ImportSiteHit = {
   importer: string;
-  target: string;
   binding: ImportBinding;
 };
 
@@ -84,8 +84,9 @@ type SnapshotKey =
 
 type ReferenceQuery = {
   term: string;
-  target: string;
-  symbol?: string;
+  changed?: boolean;
+  direct?: readonly ImportSiteHit[];
+  hits: readonly ImportSiteHit[];
 };
 
 type PendingReference = {
@@ -96,10 +97,11 @@ type PendingReference = {
 export async function buildReferenceContexts(
   snapshot: ImpactSnapshot,
   changedFiles: ChangedFileContext[],
-  skippedFiles: DiffFile[],
   diagnostics: string[],
   degradations: ReviewContextDegradation[] = [],
 ): Promise<ReferenceContext[]> {
+  if (!changedFiles.some(({ file }) => isTsModulePath(file.path))) return [];
+
   const typescript = loadTypescript();
   if (!typescript) {
     addDiagnostic(
@@ -133,7 +135,6 @@ export async function buildReferenceContexts(
       overlayFromDiff(snapshot.diff),
       snapshot.source,
       changedFiles,
-      skippedFiles,
     );
   } catch (error) {
     addDiagnostic(
@@ -178,10 +179,17 @@ async function openImpactGraph(
     await writeTreeFile(impactDir, key, files);
   }
 
+  // All paths participate in module resolution, including files that shadow
+  // other candidates. Only in-scope, unchanged files can supply caller context.
+  const changed = new Set(snapshot.diff.files.map((file) => file.path));
+  const importers = new Map<string, BlobOid>();
   const bindings = new Map<BlobOid, ModuleBindings>();
+  const graph = { files, importers, bindings };
   const checkedOids = new Set<BlobOid>();
   const uncached = new Map<string, BlobOid>();
   for (const [path, oid] of files) {
+    if (!snapshot.include(path)) continue;
+    if (!changed.has(path)) importers.set(path, oid);
     if (checkedOids.has(oid)) continue;
     checkedOids.add(oid);
     signal.throwIfAborted();
@@ -193,7 +201,7 @@ async function openImpactGraph(
     uncached.set(path, oid);
   }
 
-  if (uncached.size === 0) return { files, bindings };
+  if (uncached.size === 0) return graph;
 
   const processRead = async (result: ContextSourceModuleRead, oid: BlobOid): Promise<void> => {
     signal.throwIfAborted();
@@ -235,7 +243,7 @@ async function openImpactGraph(
     if (oid) await processRead(result, oid);
   }
 
-  return { files, bindings };
+  return graph;
 }
 
 function overlayFromDiff(diff: DiffResult): QueryOverlay {
@@ -271,7 +279,7 @@ function invertImports(
   const paths = resolutionPaths(graph, overlay);
   const inverted = new Map<string, ImportSiteHit[]>();
 
-  for (const [importer, oid] of graph.files) {
+  for (const [importer, oid] of graph.importers) {
     const bindings = graph.bindings.get(oid);
     if (!bindings) continue;
 
@@ -280,7 +288,7 @@ function invertImports(
       if (!resolved) continue;
       const target = overlay.aliases.get(resolved) ?? resolved;
       const hits = inverted.get(target) ?? [];
-      hits.push({ importer, target, binding });
+      hits.push({ importer, binding });
       inverted.set(target, hits);
     }
   }
@@ -293,25 +301,32 @@ async function referencesFromGraph(
   overlay: QueryOverlay,
   source: ReviewContextSource,
   changedFiles: ChangedFileContext[],
-  skippedFiles: DiffFile[],
 ): Promise<ReferenceContext[]> {
-  const ignoredPaths = new Set([
-    ...changedFiles.map((file) => file.file.path),
-    ...skippedFiles.map((file) => file.path),
-  ]);
-  const queries = referenceQueries(graph, changedFiles);
   const inverted = invertImports(graph, overlay);
-  const pending: PendingReference[] = [];
-  const seen = new Set<string>();
+  const terms = new Map<string, ReferenceQuery[]>();
+  for (const query of referenceQueries(graph, changedFiles, inverted)) {
+    if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
+    const group = terms.get(query.term) ?? [];
+    group.push(query);
+    terms.set(query.term, group);
+  }
 
-  for (const query of queries) {
-    for (const hit of inverted.get(query.target) ?? []) {
-      if (ignoredPaths.has(hit.importer)) continue;
-      if (query.symbol && !clauseMatchesSymbol(hit.binding.clause, query.symbol)) continue;
-      const key = [query.term, hit.importer, JSON.stringify(hit.binding)].join("\0");
+  // A module and one or more exports may share a term. Rank the whole group
+  // before deduplicating so the module cannot consume the caller excerpt slots.
+  const pending: PendingReference[] = [];
+  for (const [term, group] of terms) {
+    const seen = new Set<string>();
+    const changed = group.filter((query) => query.changed);
+    const other = group.filter((query) => !query.changed);
+    const ranked = [changed, other].flatMap((queries) => [
+      ...queries.flatMap((query) => query.direct ?? []),
+      ...queries.flatMap((query) => query.hits),
+    ]);
+    for (const hit of ranked) {
+      const key = [hit.importer, JSON.stringify(hit.binding)].join("\0");
       if (seen.has(key)) continue;
       seen.add(key);
-      pending.push({ term: query.term, hit });
+      pending.push({ term, hit });
     }
   }
 
@@ -325,77 +340,99 @@ async function referencesFromGraph(
     byTerm.set(reference.term, termMatches);
   }
 
-  const references: ReferenceContext[] = [];
-  for (const query of queries) {
-    if (references.some((reference) => reference.term === query.term)) continue;
-    const termMatches = byTerm.get(query.term);
-    if (termMatches && termMatches.length > 0) {
-      references.push({ term: query.term, matches: termMatches });
-    }
-  }
-  return references;
+  return Array.from(byTerm, ([term, matches]) => ({ term, matches }));
 }
 
 function referenceQueries(
   graph: ImpactGraph,
   changedFiles: ChangedFileContext[],
+  inverted: ReadonlyMap<string, readonly ImportSiteHit[]>,
 ): ReferenceQuery[] {
-  const terms = new Set<string>();
-  const queries: ReferenceQuery[] = [];
-  const queryKeys = new Set<string>();
-
-  const addQuery = (query: ReferenceQuery): void => {
-    if (!terms.has(query.term) && terms.size >= MAX_REFERENCE_TERMS) return;
-    const key = `${query.term}\0${query.target}\0${query.symbol ?? ""}`;
-    if (queryKeys.has(key)) return;
-    terms.add(query.term);
-    queryKeys.add(key);
-    queries.push(query);
-  };
-
+  // Prefer module locations across the diff, then changed exports, then other exports.
+  const modules: ReferenceQuery[] = [];
+  const changedExports: ReferenceQuery[] = [];
+  const fallback: ReferenceQuery[] = [];
   for (const changedFile of changedFiles) {
-    if (!isTsModulePath(changedFile.file.path)) continue;
-    const moduleTerm = basename(changedFile.file.path, extname(changedFile.file.path));
-    if (moduleTerm.length >= 3) {
-      addQuery({ term: moduleTerm, target: changedFile.file.path });
-    }
-
-    const oid = graph.files.get(changedFile.file.path);
+    const target = changedFile.file.path;
+    const hits = inverted.get(target);
+    if (!hits || !isTsModulePath(target)) continue;
+    // The graph resolves exact paths, including short names such as db.ts.
+    modules.push({ term: basename(target, extname(target)), hits });
+    const oid = graph.files.get(target);
     const bindings = oid ? graph.bindings.get(oid) : undefined;
     if (!bindings) continue;
-    const exportedNames = new Set(
-      bindings.exports.flatMap((binding) => {
-        if (binding.kind === "named") return [binding.name];
-        if (binding.kind === "default" && binding.name) return [binding.name];
-        return [];
-      }),
+    // A default declaration and a named export can share a display term.
+    // Rank their callers by public export name before grouping them for display.
+    const termsByExport = new Map<string, string>();
+    const changedLocals = new Set(changedFile.changedLocals ?? []);
+    const changed = new Set(changedFile.changedExports ?? []);
+    for (const binding of bindings.exports) {
+      if (binding.kind === "star") continue;
+      const name = binding.kind === "default" ? "default" : binding.name;
+      const localName = binding.kind === "default" ? binding.name : binding.localName;
+      termsByExport.set(name, binding.name ?? name);
+      if (localName && changedLocals.has(localName)) changed.add(name);
+    }
+    const sites = importSitesByName(hits);
+    const changedNames = [...changed].sort(
+      (left, right) => Number(sites.direct.has(right)) - Number(sites.direct.has(left)),
     );
-
-    for (const symbol of changedFile.symbols.slice(0, 4)) {
-      if (symbol.length < 3 || !exportedNames.has(symbol)) continue;
-      addQuery({ term: symbol, target: changedFile.file.path, symbol });
+    const candidates = new Set([...changedNames, ...termsByExport.keys()]);
+    const selected = new Set<string>();
+    for (const name of candidates) {
+      const direct = sites.direct.get(name) ?? [];
+      // A removed export can still have stale direct importers. Only use
+      // indirect evidence for bindings the module still exports.
+      const term = termsByExport.get(name) ?? name;
+      if (term.length < 3 || (selected.size >= 4 && !selected.has(term))) continue;
+      const indirect = !termsByExport.has(name)
+        ? []
+        : name === "default"
+          ? sites.namespace
+          : sites.namespace.concat(sites.stars);
+      if (!direct.length && !indirect.length) continue;
+      const edited = changed.has(name);
+      const queries = edited ? changedExports : fallback;
+      queries.push({ term, changed: edited, direct, hits: indirect });
+      selected.add(term);
     }
   }
-
-  return queries;
+  changedExports.sort(
+    (left, right) => Number(Boolean(right.direct?.length)) - Number(Boolean(left.direct?.length)),
+  );
+  return modules.concat(changedExports, fallback);
 }
 
-function clauseMatchesSymbol(clause: ImportClause, symbol: string): boolean {
-  switch (clause.kind) {
-    case "named":
-      return clause.names.includes(symbol);
-    case "default":
-      return clause.local === symbol;
-    case "namespace":
-    case "export-star":
-      return true;
-    case "side-effect":
-      return false;
-    default: {
-      const _exhaustive: never = clause;
-      return _exhaustive;
+function importSitesByName(hits: readonly ImportSiteHit[]) {
+  const direct = new Map<string, ImportSiteHit[]>();
+  const namespace: ImportSiteHit[] = [];
+  const stars: ImportSiteHit[] = [];
+  for (const hit of hits) {
+    const clause = hit.binding.clause;
+    switch (clause.kind) {
+      case "namespace":
+        namespace.push(hit);
+        break;
+      case "export-star":
+        stars.push(hit);
+        break;
+      case "named":
+      case "default":
+        for (const name of clause.kind === "default" ? ["default"] : clause.names) {
+          const sites = direct.get(name) ?? [];
+          sites.push(hit);
+          direct.set(name, sites);
+        }
+        break;
+      case "side-effect":
+        break;
+      default: {
+        const _exhaustive: never = clause;
+        return _exhaustive;
+      }
     }
   }
+  return { direct, namespace, stars };
 }
 
 function resolutionPaths(graph: ImpactGraph, overlay: QueryOverlay): ReadonlySet<string> {
