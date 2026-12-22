@@ -211,6 +211,8 @@ async function readReviewDiff(
       onRawRecord(line: Buffer) {
         records?.update(line).update("\n");
         if (!includePath) return;
+        // Unmerged paths (U) affect index identity but have no staged patch to review.
+        if (line[line.indexOf("\t") - 1] === "U".charCodeAt(0)) return;
         // The final field is the destination for a rename or copy, otherwise the changed path.
         const path = unescapePath(line.toString("utf8", line.lastIndexOf("\t") + 1));
         if (includePath(path)) {
