@@ -226,14 +226,7 @@ export async function buildReviewContextFromDiff(
     depth === "shallow"
       ? []
       : await buildReferenceContexts(
-          {
-            root,
-            target,
-            diff: diffResult,
-            source,
-            // Tests often outnumber production callers and would take their excerpts.
-            include: (path) => include(path) && !isTestFile(path),
-          },
+          { root, target, diff: diffResult, source, include },
           changedFiles,
           diagnostics,
           degradations,
@@ -378,7 +371,8 @@ async function buildRelatedFileContexts(
       source,
       files,
       changes,
-      (path) => !seen.has(path) && include(path),
+      // The matching tests are already above. Others would take the excerpts meant for source.
+      (path) => !seen.has(path) && include(path) && !isTestFile(path),
     );
     return { files: related.concat(supplemental.excerpts), omitted: supplemental.omitted };
   } catch {

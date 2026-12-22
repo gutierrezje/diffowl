@@ -780,6 +780,40 @@ describe("buildReviewContext", () => {
     ]);
   });
 
+  it("resolves callers of an export changed in a test module", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("fixtures.test.ts", "export const fixture = 1;\n");
+    await writeFile("total.ts", 'import { fixture } from "./fixtures.test.js";\nuse(fixture);\n');
+    await commitAll(root, "base");
+    await writeFile("fixtures.test.ts", "export const fixture = 2;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references).toContainEqual(
+      expect.objectContaining({
+        term: "fixture",
+        matches: [expect.objectContaining({ path: "total.ts" })],
+      }),
+    );
+  });
+
+  it("excerpts source instead of unchanged tests that mention a changed file", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.php", "<?php $price = 1;\n");
+    for (const name of ["a", "b", "c", "d"]) {
+      await writeFile(`${name}.test.php`, "<?php require 'price.php';\n");
+    }
+    await writeFile("total.php", "<?php require 'price.php';\n");
+    await commitAll(root, "base");
+    await writeFile("price.php", "<?php $price = 2;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["total.php"]);
+  });
+
   it("spends the shallow diff limit on source before tests", async () => {
     const root = await createGitRepository();
     process.chdir(root);

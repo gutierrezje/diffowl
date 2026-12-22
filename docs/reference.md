@@ -60,7 +60,7 @@ At the default depth, DiffOwl keeps the complete collected diff. For small edits
 
 For source files outside the TypeScript import index, DiffOwl also checks nearby code and build definitions in the Git snapshot. For example, a change to `Kernel.h` can bring in the lines that include it in `Kernel.cpp` and the target that builds it in `CMakeLists.txt`. A sibling file can also match on a changed declaration’s name or two distinct compound identifiers from edited lines. These text matches help the reviewer decide where to look. They don’t prove that one file calls another.
 
-DiffOwl checks up to 48 candidates, starting with build files and files that share the changed file’s base name. It skips files over 128 KiB. It includes up to four numbered excerpts of 1,600 characters each. These files follow your `include` and `exclude` rules. In large directories, some matches can fall outside the search limit.
+DiffOwl checks up to 48 candidates, starting with build files and files that share the changed file’s base name. It skips files over 128 KiB. It includes up to four numbered excerpts of 1,600 characters each. These files follow your `include` and `exclude` rules and leave out unchanged `.test` and `.spec` files. In large directories, some matches can fall outside the search limit.
 
 DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. Your [`exclude` list](#project-configuration) applies to related tests too.
 

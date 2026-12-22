@@ -26,6 +26,7 @@ import type {
   ReferenceMatch,
   ReviewContextDegradation,
 } from "./context-types.js";
+import { isTestFile } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
 const MAX_REFERENCE_SNIPPETS_PER_TERM = 8;
@@ -181,6 +182,7 @@ async function openImpactGraph(
 
   // All paths participate in module resolution, including files that shadow
   // other candidates. Only in-scope, unchanged files can supply caller context.
+  // Unchanged tests cannot, because they would take the excerpts of production callers.
   const changed = new Set(snapshot.diff.files.map((file) => file.path));
   const importers = new Map<string, BlobOid>();
   const bindings = new Map<BlobOid, ModuleBindings>();
@@ -189,7 +191,10 @@ async function openImpactGraph(
   const uncached = new Map<string, BlobOid>();
   for (const [path, oid] of files) {
     if (!snapshot.include(path)) continue;
-    if (!changed.has(path)) importers.set(path, oid);
+    if (!changed.has(path)) {
+      if (isTestFile(path)) continue;
+      importers.set(path, oid);
+    }
     if (checkedOids.has(oid)) continue;
     checkedOids.add(oid);
     signal.throwIfAborted();
