@@ -9,6 +9,36 @@ const catalog = [
 ].join("\n");
 
 describe("Antigravity model resolution", () => {
+  it("resolves the current Gemini lines and their advertised efforts", () => {
+    const current = [
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "gemini-4-carbon-low\tGemini Carbon (Low)",
+      "gemini-4-carbon-high\tGemini Carbon (High)",
+      "gemini-helium-high\tGemini Helium (High)",
+      "gemini-helium-low\tGemini Helium (Low)",
+      "gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)",
+      "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+    ].join("\n");
+    expect(resolveAntigravityModel("gemini-neon-high", current)).toBe("gemini-4-neon-high");
+    expect(resolveAntigravityModel("gemini-carbon", current, "low")).toBe("gemini-4-carbon-low");
+    expect(resolveAntigravityModel("gemini-helium", current, "high")).toBe("gemini-helium-high");
+    expect(resolveAntigravityModel("gemini-hydrogen-medium", current)).toBe(
+      "gemini-4-hydrogen-medium",
+    );
+    expect(resolveAntigravityModel("gemini-pro-orchestrator-neon", current)).toBe(
+      "gemini-pro-orchestrator-neon",
+    );
+    expect(resolveAntigravityModel("gemini-pro-orchestrator", current)).toBe(
+      "gemini-pro-orchestrator",
+    );
+    expect(() => resolveAntigravityModel("gemini-helium", current)).toThrow("ambiguous");
+    expect(() => resolveAntigravityModel("gemini-4-helium-high", current)).toThrow("unavailable");
+    expect(() => resolveAntigravityModel("gemini-helium-high", current, "low")).toThrow(
+      "does not match",
+    );
+  });
+
   it("keeps an explicit catalog ID and resolves floating lines within the same effort", () => {
     expect(resolveAntigravityModel("gemini-3-neon-high", catalog)).toBe("gemini-3-neon-high");
     expect(resolveAntigravityModel("gemini-neon-high", catalog)).toBe("gemini-4-neon-high");
@@ -19,6 +49,7 @@ describe("Antigravity model resolution", () => {
   it("prefers native names without silently changing their advertised effort", () => {
     const native = catalog + "\ngemini-neon-high\tNeon (High)\ncustom-id\tCustom";
     expect(resolveAntigravityModel("gemini-neon-high", native, "high")).toBe("gemini-neon-high");
+    expect(resolveAntigravityModel("gemini-neon", native, "high")).toBe("gemini-neon-high");
     expect(resolveAntigravityModel("custom-id", native)).toBe("custom-id");
     expect(() => resolveAntigravityModel("gemini-neon-high", native, "low")).toThrow(
       "does not match",

@@ -67,14 +67,16 @@ Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) an
 ```bash
 diffowl backend antigravity
 diffowl model gemini-4-neon-high
-diffowl review --staged --depth shallow
+diffowl review --staged
 ```
 
-For a single review, run `diffowl review --staged --depth shallow --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
+For a single review, run `diffowl review --staged --backend antigravity --model gemini-4-neon-high`. Use `--author gemini` or `DIFFOWL_AUTHOR=gemini` when Gemini wrote the change. For a Claude model in Antigravity, use `--author claude`.
 
-DiffOwl creates a temporary workspace outside the repository and trusts it for one session. A custom agent gets the review instructions and can use `finish` to submit the report. The diff arrives separately on stdin. DiffOwl checks which agent started and rejects other tool activity, unexpected workspace files and changes to the checkout. It compares metadata for ignored files, saved preferences and the automatic reviewer list without opening them. DiffOwl’s own review output and hook activity are excluded.
+At default depth, the reviewer can ask DiffOwl to search for literal text and read excerpts. DiffOwl reads tracked files from the Git index for staged reviews and from the reviewed commit for commit and branch reviews. Unstaged edits stay out of these results. The same rules apply to automatic reviews and hooks.
 
-Default depth requires read-only exploration and is unavailable with this backend. The same restriction applies to automatic reviews and hooks. Shallow reviews do not establish readiness coverage.
+Use `--depth shallow` for a context-only review. Shallow reviews do not establish readiness coverage.
+
+DiffOwl starts `agy` in a temporary workspace outside the repository. The agent can use only `finish` to request more context or submit the report. DiffOwl sends the diff and any excerpts on stdin. It rejects other tool activity, unexpected workspace files and changes to the checkout. It compares metadata for ignored files, saved preferences and the automatic reviewer list without opening them. DiffOwl’s own review output and hook activity are excluded.
 
 The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
 

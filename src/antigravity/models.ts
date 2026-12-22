@@ -24,19 +24,26 @@ export function resolveAntigravityModel(
   // A version and effort identify a pin. Never substitute a different catalog ID.
   const pinned = line?.version !== undefined && line.effort !== undefined;
   const effort = reasoning ?? line?.effort;
-  const selected = selectModelLine(requested, models, (id) => {
+  // A separately specified effort should resolve the same native ID as its suffix.
+  const native =
+    reasoning !== undefined && line && line.effort === undefined
+      ? models.find(({ id }) => id === `${requested}-${reasoning}`)
+      : undefined;
+  const selected = selectModelLine(native?.id ?? requested, models, (id) => {
     if (!line || pinned) return null;
     const candidate = parseModelLine(id);
     if (
-      !candidate?.version ||
-      !candidate.effort ||
+      !candidate?.effort ||
       candidate.family !== line.family ||
       candidate.line !== line.line ||
-      (line.version !== undefined && compareModelVersions(candidate.version, line.version) !== 0) ||
+      (line.version !== undefined &&
+        (candidate.version === undefined ||
+          compareModelVersions(candidate.version, line.version) !== 0)) ||
       (effort !== undefined && candidate.effort !== effort)
     )
       return null;
-    return candidate.version;
+    // Some catalog lines, such as Gemini Helium, have no numeric version.
+    return candidate.version ?? [];
   });
   if (reasoning !== undefined && line?.effort !== reasoning) {
     if (selected.kind === "selected" && selected.model === requested) {
