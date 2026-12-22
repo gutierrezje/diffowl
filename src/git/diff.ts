@@ -1,9 +1,20 @@
 import { execa } from "execa";
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, delimiter, extname, join } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { z } from "zod";
 import {
   emptyBlobIds,
@@ -47,6 +58,7 @@ interface GitDiffSpawnOptions {
   stripFinalNewline: false;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  cancelSignal?: AbortSignal;
   timeout?: number;
   detached?: boolean;
 }
@@ -186,7 +198,7 @@ async function readReviewDiff(
   command: readonly [string, ...string[]],
   cwd: string | undefined,
   includePath?: IncludePath,
-  options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  { env: sourceEnv, records }: { env?: NodeJS.ProcessEnv; records?: Hash } = {},
 ): Promise<DiffResult> {
   // Read the source modes, object IDs and exact path bytes from the same Git
   // snapshot as the patch. Only decoded names participate in policy matching.
@@ -194,9 +206,11 @@ async function readReviewDiff(
   let entryBytes = 0;
   let includedRecords = 0;
   const raw = await collectGitDiff(command, cwd, {
-    ...options,
-    ...(includePath && {
+    ...(sourceEnv && { env: sourceEnv }),
+    ...((includePath || records) && {
       onRawRecord(line: Buffer) {
+        records?.update(line).update("\n");
+        if (!includePath) return;
         // The final field is the destination for a rename or copy, otherwise the changed path.
         const path = unescapePath(line.toString("utf8", line.lastIndexOf("\t") + 1));
         if (includePath(path)) {
@@ -233,9 +247,9 @@ async function readReviewDiff(
 
   // An isolated index of just the old files gives Git a deletion-only diff
   // without pathspecs, argv size limits, or patches for unrelated removals.
-  const scratch = await mkdtemp(join(tmpdir(), "diffowl-rename-"));
+  const scratch = await openPrivateIndex(cwd ?? process.cwd());
   try {
-    const env = { ...options.env, GIT_INDEX_FILE: join(scratch, "index") };
+    const env = { ...sourceEnv, GIT_INDEX_FILE: scratch.path };
     const git = { cwd: cwd ?? process.cwd(), env };
     const { stdout: emptyTree } = await execa("git", ["hash-object", "-t", "tree", "--stdin"], {
       ...git,
@@ -244,7 +258,7 @@ async function readReviewDiff(
     // Even a temporary index can trigger repository hooks and the file monitor.
     const gitOptions = [
       "-c",
-      `core.hooksPath=${scratch}`,
+      `core.hooksPath=${dirname(scratch.path)}`,
       "-c",
       "core.fsmonitor=false",
       "-c",
@@ -257,7 +271,7 @@ async function readReviewDiff(
     const deletions = await collectGitDiff(
       ["diff", "--cached", "-R", "--no-renames", "--patch", emptyTree],
       cwd,
-      { ...options, env, gitOptions },
+      { env, gitOptions },
     );
     const truncated = deletions.diagnostics.length > 0;
     const patches = parseDiffPatches(deletions.stdout, {
@@ -274,7 +288,7 @@ async function readReviewDiff(
       diagnostics: [...(diff.diagnostics ?? []), ...deletions.diagnostics],
     };
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await scratch.dispose();
   }
 }
 
@@ -346,8 +360,84 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
   return stdout.trim().split(/\s+/).slice(1);
 }
 
+/** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
+export async function openStagedIndex(root: string) {
+  const { stdout: index } = await execa("git", ["rev-parse", "--git-path", "index"], { cwd: root });
+  return openPrivateIndex(root, resolve(root, index));
+}
+
+async function openPrivateIndex(root: string, original?: string) {
+  const { stdout: gitDir } = await execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root });
+  const metadata = await realpath(gitDir);
+  if (await outsideWorktrees(root, metadata)) {
+    try {
+      return await createIndex(metadata, original);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
+      if (!["EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(String(error.code)))
+        throw error;
+    }
+  }
+  const temp = await realpath(tmpdir());
+  if (!(await outsideWorktrees(root, temp)))
+    throw new Error("Set TMPDIR to a directory outside any Git worktree.");
+  return createIndex(temp, original);
+}
+
+async function createIndex(parent: string, original?: string) {
+  const scratch = mkdtempSync(join(parent, "diffowl-index-"));
+  // A forced CLI exit cannot wait for the review's async finally block.
+  const onExit = () => {
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Preserve the interrupt exit code if cleanup fails.
+    }
+  };
+  process.once("exit", onExit);
+  const dispose = async () => {
+    await rm(scratch, { recursive: true, force: true });
+    process.off("exit", onExit);
+  };
+  try {
+    const copy = join(scratch, "index");
+    if (original)
+      await copyFile(original, copy).catch((error: NodeJS.ErrnoException) => {
+        // Git treats an absent index in a new repository as empty.
+        if (error.code !== "ENOENT") throw error;
+      });
+    return { path: copy, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
+
+// A concurrent git add must never collect the private index. Separate Git
+// directories and temporary directories can both lie inside other checkouts.
+async function outsideWorktrees(root: string, parent: string) {
+  for (let dir = parent; ; dir = dirname(dir)) {
+    const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (marker) return false;
+    // A linked checkout can itself live under another repository's .git.
+    if (basename(dir) === ".git" || dir === dirname(dir)) break;
+  }
+  // An explicit worktree can lack a .git marker.
+  const { stdout: bare } = await execa("git", ["rev-parse", "--is-bare-repository"], { cwd: root });
+  if (bare === "true") return true;
+  const { stdout } = await execa("git", ["rev-parse", "--show-toplevel"], { cwd: root });
+  const path = relative(await realpath(stdout), parent);
+  return (
+    path === ".." ||
+    path.startsWith(`..${sep}`) ||
+    isAbsolute(path) ||
+    path.split(sep).includes(".git")
+  );
+}
+
 export interface StagedDiffOptions {
-  includePath?: IncludePath | undefined;
   /**
    * Kills the git process and rejects after this many milliseconds. Off by default, because the
    * interactive review path should wait for whatever the repository's diff drivers need. Callers
@@ -362,9 +452,40 @@ const STAGED_DIFF = ["diff", "--staged", "--stat", "--patch"] as const;
 
 export async function getStagedDiff(
   cwd?: string,
-  { includePath, ...options }: StagedDiffOptions = {},
+  options: StagedDiffOptions = {},
 ): Promise<DiffResult> {
-  return readReviewDiff(STAGED_DIFF, cwd, includePath, options);
+  const raw = await collectGitDiff(STAGED_DIFF, cwd, options);
+  return parseDiff(raw.stdout, raw.diagnostics, raw.confirmedEmptyId);
+}
+
+// Capture the identity in the same Git invocation as the patch, before its
+// output limit. Index entries alone miss HEAD changes and intent-to-add flags.
+export async function getStagedComparison(
+  root: string,
+  indexFile?: string,
+  includePath?: IncludePath,
+) {
+  const records = createHash("sha256");
+  const diff = await readReviewDiff(STAGED_DIFF, root, includePath, {
+    records,
+    ...(indexFile && { env: { GIT_INDEX_FILE: indexFile } }),
+  });
+  return {
+    diff,
+    stagedDiffId: records.digest("hex"),
+  };
+}
+
+export async function currentStagedDiffId(root: string, signal: AbortSignal) {
+  const records = createHash("sha256");
+  await collectGitDiff(["diff", "--staged", "--no-textconv"], root, {
+    onRawRecord(line) {
+      records.update(line).update("\n");
+    },
+    signal,
+    env: { GIT_NO_LAZY_FETCH: "1" },
+  });
+  return records.digest("hex");
 }
 
 export class StagedDiffChangedError extends Error {}
@@ -500,12 +621,14 @@ async function collectGitDiff(
   cwd?: string,
   {
     timeoutMs,
+    signal,
     env,
     legacyFormat,
     onRawRecord,
     gitOptions = [],
   }: {
     timeoutMs?: number;
+    signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     legacyFormat?: boolean;
     onRawRecord?: (line: Buffer) => void;
@@ -532,6 +655,7 @@ async function collectGitDiff(
     stripFinalNewline: false,
   };
   if (onRawRecord) spawnOptions.stdout = { transform: separateRawRecords(onRawRecord) };
+  if (signal) spawnOptions.cancelSignal = signal;
   if (cwd !== undefined) {
     spawnOptions.cwd = cwd;
   }
@@ -556,6 +680,11 @@ async function collectGitDiff(
     const maxBufferError = MaxBufferErrorSchema.safeParse(err);
     if (maxBufferError.success) {
       const stdout = maxBufferError.data.stdout;
+      // stderr can overflow before Git finishes the raw records. Only patch
+      // output past the record filter proves that the preamble was complete.
+      if (onRawRecord && (!options.includes("--patch") || !stdout)) {
+        throw new Error("Git staged change records are incomplete.");
+      }
       return {
         stdout,
         confirmedEmptyId:

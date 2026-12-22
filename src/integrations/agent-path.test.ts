@@ -119,6 +119,10 @@ describe("enableAgentPath", () => {
     expect(markdown).toContain(AGENT_PATH_INSTRUCTION_START);
     expect(markdown).toContain("`diffowl readiness --base <base-ref> --format json`");
     expect(markdown).toContain("`blocking_findings`");
+    expect(markdown).toContain(
+      "verify-pre-existing <id> --base <base-ref> --evidence <path> --actor agent",
+    );
+    expect(markdown).toContain("Pass the same `--depth` override to verification");
     expect(markdown).toContain("`diffowl findings show <id> --format json`");
     expect(markdown).toContain("`acknowledge-policy-change`");
     expect(markdown).toContain("Never change or loosen review policy");

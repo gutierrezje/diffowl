@@ -1,11 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
 import { DiffOwlConfigSchema } from "../config.js";
+import { openStagedIndex } from "../git/diff.js";
+import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewOptions } from "../review/types.js";
@@ -14,6 +16,12 @@ import { getInstalledAntigravityVersion } from "./runtime.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
+async function stagedSnapshot(root: string) {
+  const index = await openStagedIndex(root);
+  onTestFinished(index.dispose);
+  return loadReviewSnapshot(root, { kind: "staged" }, { indexFile: index.path });
+}
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   vi.unstubAllEnvs();
@@ -101,12 +109,130 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await expect(stat(request.cwd)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("refuses default depth before accessing a repository or starting the CLI", async () => {
+  it("searches and reads only eligible Git blobs, preserving the evidence through repair", async () => {
     const setup = await repository();
-    await expect(
-      run(setup, "success", {}, { depth: "default", directory: "/missing/repository" }),
-    ).rejects.toThrow("--depth shallow");
-  });
+    const { root, directory } = setup;
+    const git = (...args: string[]) => execa("git", args, { cwd: directory });
+    const put = (path: string, content: string) => writeFile(join(directory, path), content);
+    const forbidden = "PRICE_CONTRACT forbidden";
+    await put("../outside.ts", forbidden);
+    await symlink("../outside.ts", join(directory, "link.ts"));
+    await put(".gitignore", "ignored.ts\n");
+    await put("ignored.ts", forbidden);
+    await put(".env", forbidden);
+    await put("AGENTS.md", forbidden);
+    await put("excluded.test.ts", forbidden);
+    await put("credentials.json", forbidden);
+    await put("secrets.ts", forbidden);
+    await put("oversized.ts", forbidden.padEnd(600_000, "x"));
+    await put("binary.ts", forbidden + "\0");
+    await writeFile(
+      join(directory, "invalid.ts"),
+      Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
+    );
+    await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "initial",
+    );
+    const { stdout: sha } = await git("rev-parse", "HEAD");
+    await git("rm", "-q", "contract-base.ts");
+    await put("contract-new.ts", "PRICE_CONTRACT\nproof=staged");
+    await git("add", "contract-new.ts");
+    await put("contract-new.ts", forbidden);
+    await put("untracked.ts", forbidden);
+    const evidence = join(root, "request.json");
+    for (const [snapshot, expected] of [
+      [await stagedSnapshot(directory), "staged"],
+      [await loadReviewSnapshot(directory, { kind: "commit", ref: sha }), "committed"],
+    ] as const) {
+      const result = await run(
+        setup,
+        "explore",
+        { MOCK_AGY_EVIDENCE: evidence },
+        { depth: "default", snapshot },
+      );
+      expect(result.review.report.summary).toBe(expected);
+      const request = JSON.parse(await readFile(evidence, "utf8"));
+      expect(request.prompt.message.content).not.toContain("forbidden");
+      expect(request.prompt.message.content).not.toContain("outside.ts:1");
+      expect(request.prompt.message.content).toContain("Previous review document:");
+      expect(request.instructions).toContain("tools: [finish]");
+      expect(request.instructions).not.toContain("proof=");
+      expect(
+        JSON.parse(request.args[request.args.indexOf("--settings") + 1]).permissions.deny,
+      ).toContain("read_file(*)");
+    }
+  }, 20_000);
+
+  it.each(["restage", "commit", "intent-to-add"])(
+    "rejects a stale staged diff after %s",
+    async (change) => {
+      const setup = await repository();
+      const git = (...args: string[]) => execa("git", args, { cwd: setup.directory });
+      if (change === "intent-to-add") {
+        await writeFile(join(setup.directory, "empty.ts"), "");
+        await git("add", "-N", "empty.ts");
+      }
+      const snapshot = await stagedSnapshot(setup.directory);
+      if (change === "commit") {
+        await git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "commit",
+          "-qm",
+          "initial",
+        );
+      } else if (change === "intent-to-add") {
+        await git("add", "empty.ts");
+      } else {
+        await writeFile(join(setup.directory, "sample.ts"), "later edit");
+        await git("add", "sample.ts");
+      }
+      expect(await snapshot.source.read("sample.ts", 100)).toEqual({
+        status: "loaded",
+        content: "export const value = 1;\n",
+      });
+      await expect(run(setup, "success", {}, { depth: "default", snapshot })).rejects.toThrow(
+        "changed while preparing",
+      );
+    },
+  );
+
+  it("requires an explicit final response and fits extra evidence around the complete diff", async () => {
+    const setup = await repository();
+    await writeFile(join(setup.directory, "sample.ts"), "start-of-excerpt" + "x".repeat(12_000));
+    await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
+    const snapshot = await stagedSnapshot(setup.directory);
+    const options = { depth: "default", snapshot } as const;
+    const repaired = await run(setup, "missing-requests", {}, options);
+    expect(repaired.review.report.summary).toBe("Repaired review");
+    const evidence = join(setup.root, "bounded.json");
+    const userPrompt = "Complete diff".padEnd(REVIEW_INPUT_LIMIT_CHARS - 400, "x");
+    await run(setup, "bounded", { MOCK_AGY_EVIDENCE: evidence }, { ...options, userPrompt });
+    const { prompt } = JSON.parse(await readFile(evidence, "utf8"));
+    expect(prompt.message.content.startsWith(userPrompt)).toBe(true);
+    expect(prompt.message.content).toContain("start-of-excerpt");
+    expect(prompt.message.content).toContain("truncated");
+    expect(prompt.message.content.length).toBeLessThanOrEqual(REVIEW_INPUT_LIMIT_CHARS);
+  }, 15_000);
+
+  it("never publishes an unfinished request loop as an empty review", async () => {
+    const setup = await repository();
+    const snapshot = await stagedSnapshot(setup.directory);
+    await expect(run(setup, "endless", {}, { depth: "default", snapshot })).rejects.toThrow(
+      "exploration limit",
+    );
+    await expect(run(setup, "endless")).rejects.toThrow("after 3 attempts");
+  }, 15_000);
 
   it("refuses global hooks, plugins, or MCP configuration without reading or changing it", async () => {
     const setup = await repository();
@@ -156,6 +282,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     ["wrong-workspace", "ENOENT"],
     ["unsafe-permissions", "unrecognized stream event"],
     ["tool", "disallowed activity"],
+    ["denied", "unrecognized stream event"],
     ["bad-json", "unrecognized stream event"],
     ["error-before-init", "did not complete"],
     ["failed-result", "did not complete"],
@@ -199,15 +326,15 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
 
   it("checks existing ignored files before and after a successful review", async () => {
     const setup = await repository();
-    const ignored = join(setup.directory, "ignored.txt");
-    await writeFile(join(setup.directory, ".gitignore"), "ignored.txt\n");
+    const ignored = join(setup.directory, "ignored.ts");
+    await writeFile(join(setup.directory, ".gitignore"), "ignored.ts\n");
     await writeFile(ignored, "original\n");
 
     await expect(run(setup, "success")).resolves.toMatchObject({
       review: { report: { summary: "Synthetic review" } },
     });
     await expect(run(setup, "mutation", { MOCK_AGY_EVIDENCE: ignored })).rejects.toThrow(
-      "Repository changed during Antigravity review: ignored.txt.",
+      "Repository changed during Antigravity review: ignored.ts.",
     );
     expect(await readFile(ignored, "utf8")).toBe("changed\n");
   });
@@ -373,14 +500,14 @@ function run(
     reasoningVariant?: string;
     depth?: ReviewOptions["depth"];
     userPrompt?: string;
-    directory?: string;
+    snapshot?: LoadedReviewSnapshot;
     signal?: AbortSignal;
     timeout?: number;
   } = {},
 ) {
   const review: ReviewOptions = {
-    target: { kind: "staged" },
-    directory: options.directory ?? setup.directory,
+    target: options.snapshot?.target ?? { kind: "staged" },
+    directory: setup.directory,
     config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? 5 },
     depth: options.depth ?? "shallow",
     localContext: "Synthetic local context",
@@ -395,5 +522,8 @@ function run(
       prefixArgs: [fixture],
       env: { HOME: setup.home, USERPROFILE: setup.home, MOCK_AGY_MODE: mode, ...env },
     },
-  }).execute({ review });
+  }).execute({
+    review,
+    ...(options.snapshot && { snapshot: options.snapshot }),
+  });
 }

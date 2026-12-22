@@ -4,8 +4,13 @@ import { dirname, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { getStagedDiff, parseDiff } from "../git/diff.js";
-import { buildReviewContextFromDiff, loadReviewSnapshot, renderReviewContext } from "./context.js";
+import { currentStagedDiffId, getStagedDiff, parseDiff } from "../git/diff.js";
+import {
+  buildReviewContextFromDiff,
+  loadReviewSnapshot,
+  renderReviewContext,
+  reviewFileFilter,
+} from "./context.js";
 import { createGitContextSource } from "./context-source.js";
 
 const roots: string[] = [];
@@ -44,7 +49,7 @@ describe("Git patches in the default review context", () => {
     const { diff } = await loadReviewSnapshot(
       nested,
       { kind: "last-commit" },
-      DiffOwlConfigSchema.parse({}),
+      { includePath: reviewFileFilter(DiffOwlConfigSchema.parse({})) },
     );
     expect(
       diff.files
@@ -85,7 +90,11 @@ describe("Git patches in the default review context", () => {
       await git("update-index", "--add", "--cacheinfo", `100644,${second},dist/second.ts`);
       await git("commit", "-qm", "move out of scope");
       const config = DiffOwlConfigSchema.parse({});
-      const snapshot = await loadReviewSnapshot(root, { kind: "base", ref: "HEAD~" }, config);
+      const snapshot = await loadReviewSnapshot(
+        root,
+        { kind: "base", ref: "HEAD~" },
+        { includePath: reviewFileFilter(config) },
+      );
       const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
       const rendered = renderReviewContext(context);
       expect(rendered).toContain("-export const removed = true;");
@@ -113,7 +122,11 @@ describe("Git patches in the default review context", () => {
       await git("commit", "-qm", "move out of scope");
 
       const config = DiffOwlConfigSchema.parse({});
-      const snapshot = await loadReviewSnapshot(root, { kind: "last-commit" }, config);
+      const snapshot = await loadReviewSnapshot(
+        root,
+        { kind: "last-commit" },
+        { includePath: reviewFileFilter(config) },
+      );
       const context = await buildReviewContextFromDiff(snapshot, config, "shallow");
       expect(context.changedFiles.map(({ file }) => file.path)).toEqual([source]);
       if (large === "unrelated") expect(snapshot.diff.diagnostics).toEqual([]);
@@ -138,7 +151,11 @@ describe("Git patches in the default review context", () => {
     await git("commit", "-qm", "move to dist");
 
     const config = DiffOwlConfigSchema.parse({});
-    const { diff } = await loadReviewSnapshot(root, { kind: "base", ref: "HEAD~" }, config);
+    const { diff } = await loadReviewSnapshot(
+      root,
+      { kind: "base", ref: "HEAD~" },
+      { includePath: reviewFileFilter(config) },
+    );
     const deleted = diff.files.filter((file) => file.status === "deleted");
     expect(deleted.map((file) => file.path).sort()).toEqual(
       names.map((name) => `src/${name}`).sort(),
@@ -178,9 +195,15 @@ describe("Git patches in the default review context", () => {
       await writeFile(join(hooks, "post-index-change"), "#!/bin/sh\necho changed > hook-ran\n", {
         mode: 0o755,
       });
-      const snapshot = await loadReviewSnapshot(root, target, config);
+      const snapshot = await loadReviewSnapshot(root, target, {
+        includePath: reviewFileFilter(config),
+      });
       await expect(readFile(join(root, "hook-ran"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git("ls-files", "--stage", "-z")).toEqual(indexBefore);
+      if (kind === "staged") {
+        const id = await currentStagedDiffId(root, new AbortController().signal);
+        expect(snapshot.stagedDiffId).toBe(id);
+      }
       expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
       const context = await buildReviewContextFromDiff(snapshot, config);
       expect(context.changedFiles.map(({ file }) => file.path).sort()).toEqual([

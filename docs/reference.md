@@ -77,13 +77,13 @@ In those cases, use the `fnd_` ID printed beside the finding.
 
 ### States
 
-| State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness |
-| ----------- | --------------------------------------------- | --------------------------- | ---------------- |
-| `open`      | Reported and not yet handled                  | Yes                         | Yes              |
-| `regressed` | Marked fixed, then reported again             | Yes                         | Yes              |
-| `deferred`  | Postponed with a reason                       | No                          | Yes              |
-| `dismissed` | Rejected with a reason                        | No                          | No               |
-| `fixed`     | Fixed, with at least one verification command | No                          | No               |
+| State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness                                    |
+| ----------- | --------------------------------------------- | --------------------------- | --------------------------------------------------- |
+| `open`      | Reported and not yet handled                  | Yes                         | Yes, unless verified pre-existing for this snapshot |
+| `regressed` | Marked fixed, then reported again             | Yes                         | Yes                                                 |
+| `deferred`  | Postponed with a reason                       | No                          | Yes, unless verified pre-existing for this snapshot |
+| `dismissed` | Rejected with a reason                        | No                          | No                                                  |
+| `fixed`     | Fixed, with at least one verification command | No                          | No                                                  |
 
 When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the report. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
 
@@ -106,9 +106,53 @@ Check each one. If the change left the file wrong, fix it in the same branch.
 | `diffowl findings defer <id> --reason <text>`                     | `open`, `regressed` | `deferred`  |
 | `diffowl findings reopen <id> --reason <text>`                    | `fixed`, `deferred` | `open`      |
 
-A deferred finding blocks readiness until you reopen it and then fix or dismiss it.
+A deferred finding blocks readiness unless it has a matching pre-existing
+verification. To fix or dismiss it, reopen it first.
 
 `--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
+
+### Verify a pre-existing finding
+
+`diffowl findings verify-pre-existing <id> --base <ref> --evidence <path>` records
+an operator's attestation for an open or deferred actionable finding. Use the
+full finding ID. The checkout must be clean. The command accepts
+`--depth default|shallow`, `--actor user|agent`, and `--format json|text`.
+
+The operator reproduces the same failure on the merge base and `HEAD`, checks
+the expected result, and tracks the issue separately. DiffOwl reads the evidence
+file without running commands or fetching the issue. Store the file outside the
+checkout to keep it clean. For example, replace the IDs, URL, and observations
+in this attestation with actual values.
+
+```json
+{
+  "finding_id": "fnd_00000000-0000-0000-0000-000000000001",
+  "review_id": "rev_00000000-0000-0000-0000-000000000002",
+  "issue": "https://github.com/example/project/issues/123",
+  "verified_by": "Run the minimal reproduction in both checkouts",
+  "expected": "The operation succeeds",
+  "baseline": {
+    "commit": "1111111111111111111111111111111111111111",
+    "observed": "The operation fails with the same error"
+  },
+  "head": {
+    "commit": "2222222222222222222222222222222222222222",
+    "observed": "The operation fails with the same error"
+  }
+}
+```
+
+Use the full `merge_base_commit` and `head_commit` from readiness. Set `review_id`
+to the `review_id` in the matching `blocking_findings` entry. The observation
+shown by `findings show` can belong to another branch. All strings must be
+nonempty. The issue must be an absolute HTTP or HTTPS URL. The two observations
+must match and differ from the expected result.
+
+The record applies only to the resolved base, merge base, `HEAD`, review policy,
+and matching review observation and lifecycle state. A change to that scope
+requires fresh verification. The finding retains its status and history.
+After saving, DiffOwl checks that readiness still recognizes the same record.
+If the finding or checkout changed during verification, query readiness again.
 
 ## Readiness
 
@@ -124,7 +168,7 @@ Dirty files and unhandled actionable findings block readiness. A later review do
 
 If the branch's `.diffowl.yml` produces a different review policy than it did at the merge base (where the branch split from its base), an otherwise ready branch reports `policy-changed-on-branch` until a person runs `diffowl policy accept` in a terminal. The command shows what changed and asks for confirmation; it refuses when stdin or stdout is not a terminal. Any further policy edit needs a new acknowledgement. The readiness diagnostic prints the exact command, including `--base` and, when used, `--depth`.
 
-The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. Use `blocking_findings` for the IDs and statuses of this branch’s blockers, including deferred findings. Untracked blockers have no ID. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
+The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. Use `blocking_findings` for the IDs and statuses of this branch’s blockers, including deferred findings. Untracked blockers have no ID. The optional `pre_existing_findings` array lists verified findings and their evidence for this snapshot. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
 
 ## Project configuration
 
@@ -243,7 +287,7 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
 - **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
-- **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. The adapter supports [shallow reviews](how-to.md#antigravity).
+- **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. Other catalog examples include `gemini-4-carbon-high` and `gemini-helium-high`. You can also pair `gemini-helium` with `diffowl reasoning high`.
 
 If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a failed selection through a different reviewer. Upgrade older hook installations before saving a new backend or alias.
 
@@ -258,6 +302,10 @@ When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl p
 DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for migration and prints a warning that names the exact cleanup. DiffOwl no longer writes that key.
 
 ## Backend tool policies
+
+[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 lines or 12,000 characters. A search returns up to 16 matching lines. Shallow reviews skip these requests.
+
+In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
 
 The OpenCode backend allows only the read, grep, and glob tools at the default depth, and no tools at the shallow depth. DiffOwl rejects every OpenCode permission request.
 

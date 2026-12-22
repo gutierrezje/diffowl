@@ -4,7 +4,8 @@ import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../
 import {
   getBranchDiff,
   getCommitComparison,
-  getStagedDiff,
+  getStagedComparison,
+  openStagedIndex,
   parseDiffPatches,
   type DiffFile,
   type DiffResult,
@@ -41,7 +42,7 @@ const MAX_FILE_CHARS = 12_000;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
 const MAX_INLINE_FILE_LINES = 80;
-const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
+export const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 const MIN_CHANGED_RATIO_FOR_INLINE_CONTENT = 0.4;
 
 const LOCKFILE_EXCLUDES = new Set([
@@ -64,6 +65,7 @@ export interface LoadedReviewSnapshot {
   mergeBaseCommit: string | null;
   targetCommit: string | null;
   diff: DiffResult;
+  stagedDiffId?: string;
   source: ReviewContextSource;
   /** Facts about the comparison the reviewer needs; never a coverage degradation. */
   notes?: string[];
@@ -74,11 +76,17 @@ export async function buildReviewContext(
   config: DiffOwlConfig,
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
-  return buildReviewContextFromDiff(
-    await loadReviewSnapshot(getProjectRoot(), target, config),
-    config,
-    depth,
-  );
+  const root = getProjectRoot();
+  const index = target.kind === "staged" ? await openStagedIndex(root) : undefined;
+  try {
+    const snapshot = await loadReviewSnapshot(root, target, {
+      includePath: reviewFileFilter(config),
+      indexFile: index?.path,
+    });
+    return await buildReviewContextFromDiff(snapshot, config, depth);
+  } finally {
+    await index?.dispose();
+  }
 }
 
 const MERGE_SCOPE_NOTE =
@@ -87,9 +95,11 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
-  config?: DiffOwlConfig,
+  {
+    includePath,
+    indexFile,
+  }: { includePath?: (path: string) => boolean; indexFile?: string | undefined } = {},
 ): Promise<LoadedReviewSnapshot> {
-  const includePath = config && ((path: string) => shouldReviewFile(path, config));
   switch (target.kind) {
     case "staged":
       return {
@@ -98,8 +108,8 @@ export async function loadReviewSnapshot(
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff: await getStagedDiff(root, { includePath }),
-        source: createGitContextSource(root, { kind: "staged" }),
+        ...(await getStagedComparison(root, indexFile, includePath)),
+        source: createGitContextSource(root, { kind: "staged", indexFile }),
       };
     case "commit":
     case "last-commit": {
@@ -147,8 +157,9 @@ export async function buildReviewContextFromDiff(
 ): Promise<ReviewContext> {
   const { root, target, diff: diffResult } = snapshot;
   const source = snapshot.source ?? createFilesystemContextSource(root);
-  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
-  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
+  const shouldReviewFile = reviewFileFilter(config);
+  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path));
+  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path));
   const patches =
     diffResult.patches ??
     parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
@@ -352,15 +363,11 @@ async function buildRelatedFileContexts(
   return related;
 }
 
-export function shouldReviewFile(path: string, config: DiffOwlConfig): boolean {
-  if (LOCKFILE_EXCLUDES.has(basename(path))) return false;
-
-  const include = config.include.length > 0 ? config.include : ["**/*"];
-  if (!include.some((pattern) => picomatch.isMatch(path, pattern))) {
-    return false;
-  }
-
-  return !config.exclude.some((pattern) => picomatch.isMatch(path, pattern));
+export function reviewFileFilter(config: DiffOwlConfig) {
+  const include = picomatch(config.include.length ? config.include : ["**/*"]);
+  const exclude = picomatch(config.exclude);
+  return (path: string) =>
+    !LOCKFILE_EXCLUDES.has(basename(path)) && include(path) && !exclude(path);
 }
 
 async function readTextFile(

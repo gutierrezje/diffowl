@@ -1,5 +1,5 @@
 import type { DiffOwlConfig, ReviewContextDepth } from "../config.js";
-import { isDocOnlyDiff, resolveCommitRef } from "../git/diff.js";
+import { isDocOnlyDiff, openStagedIndex, resolveCommitRef } from "../git/diff.js";
 import type {
   AssignedReviewExecutor,
   ReviewExecutorOptions,
@@ -39,7 +39,7 @@ import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
   renderReviewContextDocument,
-  shouldReviewFile,
+  reviewFileFilter,
   type LoadedReviewSnapshot,
 } from "./context.js";
 import type { ReviewTarget } from "./target.js";
@@ -127,6 +127,7 @@ export interface ReviewPipelineInput {
 }
 
 export interface ReviewPipelineDeps {
+  openStagedIndex: typeof openStagedIndex;
   openReviewCheckout: typeof openReviewCheckout;
   readReviewCheckout: typeof readReviewCheckout;
   loadReviewSnapshot: typeof loadReviewSnapshot;
@@ -152,6 +153,7 @@ export interface ReviewPipelineDeps {
 }
 
 export const defaultReviewPipelineDeps: ReviewPipelineDeps = {
+  openStagedIndex,
   openReviewCheckout,
   readReviewCheckout,
   buildReviewContextFromDiff,
@@ -180,21 +182,31 @@ export async function runReviewPipeline(
   input: ReviewPipelineInput,
   deps: ReviewPipelineDeps = defaultReviewPipelineDeps,
 ): Promise<ReviewPipelineOutcome> {
-  const outcome = await runReviewSkipChecks(input, deps);
-  if (outcome.kind !== "continue") {
-    return outcome;
-  }
-
-  const checkoutStart = performance.now();
-  const checkout = await deps.openReviewCheckout(input.projectRoot, outcome.snapshot.targetCommit, {
-    signal: input.signal,
-    onWarning: input.onWarning,
-  });
-  recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
+  const index =
+    input.target.kind === "staged" ? await deps.openStagedIndex(input.projectRoot) : undefined;
   try {
-    return await runReviewInCheckout(input, deps, outcome, checkout);
+    const outcome = await runReviewSkipChecks(input, deps, index?.path);
+    if (outcome.kind !== "continue") {
+      return outcome;
+    }
+
+    const checkoutStart = performance.now();
+    const checkout = await deps.openReviewCheckout(
+      input.projectRoot,
+      outcome.snapshot.targetCommit,
+      {
+        signal: input.signal,
+        onWarning: input.onWarning,
+      },
+    );
+    recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
+    try {
+      return await runReviewInCheckout(input, deps, outcome, checkout);
+    } finally {
+      await checkout.dispose();
+    }
   } finally {
-    await checkout.dispose();
+    await index?.dispose();
   }
 }
 
@@ -270,6 +282,7 @@ async function runReviewInCheckout(
   executionJournal.record({ type: "phase", phase: "protocol-check" });
 
   const executorOptions: ReviewExecutorOptions = {
+    snapshot,
     review: {
       target: snapshot.target,
       directory,
@@ -533,9 +546,14 @@ function formatTelemetryDuration(ms: number): string {
 export async function runReviewSkipChecks(
   input: ReviewPipelineInput,
   deps: ReviewPipelineDeps = defaultReviewPipelineDeps,
+  indexFile?: string,
 ): Promise<ReviewSkipCheckOutcome> {
   const timings = [...input.timings];
-  const snapshot = await deps.loadReviewSnapshot(input.projectRoot, input.target, input.config);
+  const shouldReviewFile = reviewFileFilter(input.config);
+  const snapshot = await deps.loadReviewSnapshot(input.projectRoot, input.target, {
+    includePath: shouldReviewFile,
+    indexFile,
+  });
   const { diff } = snapshot;
   const reviewInput = createReviewInputIdentity({
     targetKind: snapshot.target.kind,
@@ -593,7 +611,7 @@ export async function runReviewSkipChecks(
   }
 
   const allExcluded =
-    diff.files.length > 0 && diff.files.every((file) => !shouldReviewFile(file.path, input.config));
+    diff.files.length > 0 && diff.files.every((file) => !shouldReviewFile(file.path));
   if (!allExcluded && !(input.config.skip_doc_only && isDocOnlyDiff(diff))) {
     return { kind: "continue", snapshot, timings, operation };
   }
