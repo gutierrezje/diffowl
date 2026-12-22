@@ -53,6 +53,6 @@ export function extractAstSymbols(
   return { symbols: [] };
 }
 
-function isCodePath(path: string): boolean {
+export function isCodePath(path: string): boolean {
   return CODE_EXTENSIONS.has(extname(path).toLowerCase());
 }

@@ -693,7 +693,7 @@ describe("diffowl CLI", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "previews and runs a shallow Antigravity alias through the CLI and the hook queue",
+    "previews and runs a default-depth Antigravity alias through the CLI and the hook queue",
     async () => {
       const repo = await createRepo("diffowl-cli-agy-");
       const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
@@ -711,7 +711,7 @@ describe("diffowl CLI", () => {
       };
       const run = (...args: string[]) =>
         execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
-      await writeFile(join(repo, ".diffowl.yml"), "context:\n  depth: shallow\n");
+      await writeFile(join(repo, ".diffowl.yml"), "{}\n");
       await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
       await stageCodeChange(repo);
       await commitAll(repo, "initial");
@@ -742,7 +742,9 @@ describe("diffowl CLI", () => {
         effective_model: null,
         session_id: "agy-fixture-conversation",
       });
-      expect(JSON.parse(await readFile(evidence, "utf8")).args).toContain("gemini-4-neon-high");
+      const { args } = JSON.parse(await readFile(evidence, "utf8"));
+      expect(args).toContain("gemini-4-neon-high");
+      expect(JSON.parse(args[args.indexOf("--json-schema") + 1]).properties.requests).toBeDefined();
       const lock = join(dir, "hook-review.lock");
       await writeFile(lock, String(process.pid));
       await run("hook-run");
@@ -1524,32 +1526,60 @@ describe("diffowl CLI", () => {
     30_000,
   );
 
-  it.skipIf(process.platform === "win32")(
-    "persists a cancelled Codex execution before exiting on Ctrl+C",
-    async () => {
-      const repo = await createRepo("diffowl-cli-codex-cancel-");
+  it.skipIf(process.platform === "win32").each([
+    ["codex", "gpt-5-codex"],
+    ["antigravity", "gemini-neon-high"],
+  ] as const)(
+    "persists a cancelled %s execution before exiting on Ctrl+C",
+    async (backend, model) => {
+      const repo = await createRepo(`diffowl-cli-${backend}-cancel-`);
       await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
       await mkdir(join(repo, "src"));
       await writeFile(join(repo, "src/app.ts"), "export const value = 1;\n", "utf8");
       await commitAll(repo, "initial");
       await writeFile(join(repo, "src/app.ts"), "export const value = 2;\n", "utf8");
       await commitAll(repo, "change");
-      const executable = await createMockCodexExecutable();
-      const activeTurnFile = join(dirname(executable), "active-turn");
+      const home = await mkdtemp(join(tmpdir(), "diffowl-cancel-"));
+      tempDirs.push(home);
+      const activeTurnFile = join(home, "active-turn");
+      if (backend === "antigravity") {
+        // Interrupt a Git subprocess between agent turns, while Execa has its own signal handler.
+        await writeFile(
+          join(home, "git"),
+          `#!/bin/sh
+case " $* " in
+  *" cat-file --batch-check "*) touch "$MOCK_ACTIVE_TURN_FILE"; exec sleep 20 ;;
+esac
+PATH="$ORIGINAL_PATH" exec git "$@"
+`,
+          { mode: 0o755 },
+        );
+      }
+      const env = {
+        HOME: home,
+        USERPROFILE: home,
+        MOCK_ACTIVE_TURN_FILE: activeTurnFile,
+        ...(backend === "codex"
+          ? {
+              DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+              MOCK_APP_SERVER_MODE: "spike-cancel-active",
+              MOCK_APP_SERVER_MODEL: model,
+              MOCK_INTERRUPT_DELAY_MS: "1200",
+            }
+          : {
+              ORIGINAL_PATH: process.env["PATH"],
+              PATH: `${home}:${process.env["PATH"]}`,
+              DIFFOWL_ANTIGRAVITY_EXECUTABLE: join(
+                projectRoot,
+                "src/antigravity/fixtures/mock-agy.mjs",
+              ),
+              MOCK_AGY_MODE: "explore",
+            }),
+      };
       const review = execa(
         process.execPath,
-        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex", "--format", "json"],
-        {
-          cwd: repo,
-          env: {
-            DIFFOWL_CODEX_EXECUTABLE: executable,
-            MOCK_ACTIVE_TURN_FILE: activeTurnFile,
-            MOCK_APP_SERVER_MODE: "spike-cancel-active",
-            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
-            MOCK_INTERRUPT_DELAY_MS: "1200",
-          },
-          reject: false,
-        },
+        [cliPath, "review", "--backend", backend, "--model", model, "--format", "json"],
+        { cwd: repo, env, reject: false },
       );
 
       try {
