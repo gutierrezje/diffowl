@@ -74,6 +74,12 @@ suite drains mixed authors twice to check retry behavior.
 - Stage a synthetic change. With a clean profile already signed in to `agy`,
   select a model from `agy models` and run `diffowl review --staged --depth shallow --backend antigravity --model <slug> --format json`.
   Check the requested slug, a null `effective_model`, the report, SQLite and unchanged Git state.
-- Repeat at default depth. Expect an actionable error and no published review.
-  If global customizations block the shallow run, record the refusal. Leave
-  the user's profile and authentication untouched.
+- For default depth, commit a separate source file with a unique search term on
+  one line and a random code on another. Replace the code in the working tree
+  only. Stage a related change. Add a project rule asking the reviewer to search
+  for the term, read the matching file and include the code in its summary.
+  Run the review without `--depth shallow`. Verify the report and SQLite contain
+  the committed code and the fixture stayed unchanged, including ignored files.
+- Test global hooks, MCP and plugins in disposable profiles. Check that each
+  blocks startup without publishing a review. Leave the user's profile and
+  authentication untouched.

@@ -14,6 +14,7 @@ import type { SqliteDatabase } from "./sqlite.js";
 export async function readStateSnapshot<T>(
   directory: string,
   read: (db: SqliteDatabase) => T,
+  readRelatedFiles?: (snapshot: T) => Promise<void>,
 ): Promise<T | undefined> {
   const path = getStateDbPath(directory);
   const database = await readOptionalFile(path);
@@ -43,6 +44,8 @@ export async function readStateSnapshot<T>(
     } finally {
       closeStateDatabase(state, { checkpoint: false });
     }
+    // Related files can affect the verdict. Include their reads in the same stability check.
+    await readRelatedFiles?.(result);
     if (
       !database.equals(await readFile(path)) ||
       !equalOptionalBytes(wal, await readOptionalFile(`${path}-wal`))

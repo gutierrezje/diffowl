@@ -67,7 +67,7 @@ export function createOpenCodeReviewExecutor(
         if (reviewServer?.protocol !== "v2") {
           if (options.review.signal?.aborted)
             throw new ReviewCancelledError(`Review cancelled by user.${warning}`, { cause: error });
-          if (timeout.aborted)
+          if (timeout.aborted && !(error instanceof ReviewTimeoutError))
             throw new ReviewTimeoutError(`OpenCode review timed out.${warning}`, { cause: error });
         }
         if (warning) {

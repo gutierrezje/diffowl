@@ -4,6 +4,7 @@ import { Command } from "commander";
 import chalk from "chalk";
 import ora from "ora";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import {
   authorFamily,
@@ -149,7 +150,12 @@ import { createSingleReviewAssignment } from "./review/provenance.js";
 import type { ReviewTarget } from "./review/target.js";
 import { inspectReviewRuntimes } from "./review/runtime.js";
 import { getReviewBackendFailureGuidance } from "./review/guidance.js";
-import { getReadiness, type ReadinessOptions } from "./review/readiness.js";
+import {
+  getReadiness,
+  verifyPreExistingFinding,
+  type ReadinessOptions,
+} from "./review/readiness.js";
+import { PreExistingComparisonSchema } from "./state/pre-existing.js";
 import { renderReadiness } from "./output/readiness.js";
 import {
   acceptPolicyChange,
@@ -445,32 +451,26 @@ program
     let interruptExitCode: number | undefined;
     let interruptForceExit: ReturnType<typeof setTimeout> | undefined;
     let interruptMessage: string | undefined;
-    // Register signal handlers immediately after spinner starts so they
-    // cover the entire review lifecycle (context build, server connect, SSE).
-    // discardStdin: false above ensures the terminal delivers SIGINT natively
-    // instead of routing through stdin-discarder's raw-mode byte conversion.
-    process.once("SIGINT", () => {
-      interruptExitCode = 130;
-      interruptMessage = "Review cancelled by user (Ctrl+C).";
-      interruptForceExit = handleReviewInterrupt({
-        cancelController,
-        spinner,
-        jsonMode,
-        message: interruptMessage,
-        forceExitCode: options.hook ? 0 : interruptExitCode,
-      });
-    });
-    process.once("SIGTSTP", () => {
-      interruptExitCode = 146;
-      interruptMessage = "Review cancelled by user (Ctrl+Z).";
-      interruptForceExit = handleReviewInterrupt({
-        cancelController,
-        spinner,
-        jsonMode,
-        message: interruptMessage,
-        forceExitCode: options.hook ? 0 : interruptExitCode,
-      });
-    });
+    // Execa's signal-exit listener re-sends a signal if no other listener remains.
+    // Keep ours registered through this dispatch so we can journal cancellation.
+    for (const [signal, key, code] of [
+      ["SIGINT", "C", 130],
+      ["SIGTSTP", "Z", 146],
+    ] as const) {
+      const interrupt = () => {
+        process.nextTick(() => process.off(signal, interrupt));
+        interruptExitCode = code;
+        interruptMessage = `Review cancelled by user (Ctrl+${key}).`;
+        interruptForceExit = handleReviewInterrupt({
+          cancelController,
+          spinner,
+          jsonMode,
+          message: interruptMessage,
+          forceExitCode: options.hook ? 0 : code,
+        });
+      };
+      process.on(signal, interrupt);
+    }
 
     try {
       const executor = createSelectedReviewExecutor(
@@ -1793,6 +1793,51 @@ findingsCmd
       ),
     );
   });
+
+findingsCmd
+  .command("verify-pre-existing")
+  .description("Record the same failure on the merge base and HEAD without closing the finding")
+  .argument("<id>", "Full finding ID")
+  .requiredOption("--base <ref>", "Base ref used for readiness")
+  .requiredOption(
+    "--evidence <path>",
+    "JSON comparison with the tracking issue and reproduction results",
+  )
+  .option("--depth <depth>", "Expected review context depth: shallow or default")
+  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--format <format>", "Output format: text or json", "json")
+  .action(
+    async (
+      id: string,
+      options: { base: string; evidence: string; depth?: string; actor: string; format: string },
+    ) => {
+      const format = resolveReviewOutputFormat(options.format);
+      try {
+        const request: ReadinessOptions = {
+          projectRoot: getProjectRoot(),
+          cwd: process.cwd(),
+          base: options.base,
+        };
+        if (options.depth !== undefined) request.depth = parseReviewContextDepth(options.depth);
+        const evidence = PreExistingComparisonSchema.parse(
+          JSON.parse(await readFile(options.evidence, "utf8")),
+        );
+        const verified = await verifyPreExistingFinding(
+          request,
+          id,
+          evidence,
+          parseFindingActor(options.actor),
+        );
+        console.log(
+          format === "json"
+            ? JSON.stringify(verified)
+            : `Verified pre-existing: ${verified.id} ${verified.issue}`,
+        );
+      } catch (err) {
+        failFindingsCommand(format, CliErrorSchema.parse(err));
+      }
+    },
+  );
 
 findingsCmd
   .command("fix")
