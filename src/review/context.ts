@@ -30,7 +30,7 @@ import type {
 import { buildReferenceContexts } from "./impact.js";
 import { nearbyLines } from "./nearby.js";
 import { findRelatedExcerpts } from "./related-context.js";
-import { isTestFile, testCandidates } from "./related-tests.js";
+import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
@@ -371,8 +371,7 @@ async function buildRelatedFileContexts(
       source,
       files,
       changes,
-      // The matching tests are already above. Others would take the excerpts meant for source.
-      (path) => !seen.has(path) && include(path) && !isTestFile(path),
+      (path) => !seen.has(path) && include(path),
     );
     return { files: related.concat(supplemental.excerpts), omitted: supplemental.omitted };
   } catch {

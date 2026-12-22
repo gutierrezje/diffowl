@@ -2695,6 +2695,17 @@ describe("buildReviewContext", () => {
     },
   );
 
+  it("finds source that still includes a renamed test header", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("Kernel.test.h", "int run_fixture();\n");
+    await writeFile("Kernel.cpp", '#include "Kernel.test.h"\n');
+    await commitAll(root, "base");
+    await execa("git", ["mv", "Kernel.test.h", "Api.test.h"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["Kernel.cpp"]);
+  });
+
   it("collects source excerpts and import references in SHA-256 repositories", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-sha256-"));
     tempDirs.push(root);

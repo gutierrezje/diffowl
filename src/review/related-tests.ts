@@ -16,7 +16,7 @@ export function testCandidates(path: string): string[] {
   const base = posix.basename(filename, ext);
   const dir = posix.dirname(path);
   if (!ext || parts.slice(0, -1).some((part) => TEST_DIRECTORIES.has(part))) return [];
-  if (/\.(?:test|spec)(?:-d)?$/.test(base)) return [];
+  if (isTestFile(path) || /\.(?:test|spec)-d$/.test(base)) return [];
 
   switch (languageForPath(path)) {
     case "python": {

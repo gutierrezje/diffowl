@@ -65,6 +65,7 @@ describe("testCandidates", () => {
     "src/widget.test.ts",
     "src/widget_test.ts",
     "src/widget.test-d.ts",
+    "src/__snapshots__/widget.test.ts.snap",
     "src/__tests__/widget.spec.ts",
     "src/acme/test_widget.py",
     "src/acme/widget_test.py",
