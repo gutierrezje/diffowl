@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
@@ -381,20 +381,28 @@ describe("buildReviewContext", () => {
     ]);
   });
 
-  it("reads staged changed-file content from the index", async () => {
+  it("keeps the staged patch and excerpts consistent across same-size edits in one clock tick", async () => {
     const root = await createGitRepository();
+    const file = join(root, "src/example.ts");
     await mkdir(join(root, "src"));
-    await writeFile(join(root, "src/example.ts"), "export const value = 1;\n", "utf-8");
+    await writeFile(file, "export const value = 1;\n");
     await commitAll(root, "initial");
 
-    await writeFile(join(root, "src/example.ts"), "export const value = 2;\n", "utf-8");
+    // Model a coarse filesystem clock without depending on how quickly Git runs.
+    const tick = 1_700_000_000;
+    await execa("git", ["config", "core.trustctime", "false"], { cwd: root });
+    await writeFile(file, "export const value = 2;\n");
+    await utimes(file, tick, tick);
     await execa("git", ["add", "src/example.ts"], { cwd: root });
-    await writeFile(join(root, "src/example.ts"), "export const value = 3;\n", "utf-8");
+    await utimes(join(root, ".git/index"), tick, tick);
+    await writeFile(file, "export const value = 3;\n");
+    await utimes(file, tick, tick);
 
     process.chdir(root);
     const context = await buildReviewContext({ kind: "staged" }, config, "shallow");
     const rendered = renderReviewContext(context);
 
+    expect(context.diff.raw).toContain("+export const value = 2;");
     expect(rendered).toContain("value = 2");
     expect(rendered).not.toContain("value = 3");
   });
