@@ -254,7 +254,7 @@ async function listTrackedPaths(root: string, signal?: AbortSignal): Promise<str
     ["ls-files", "-z", "--cached", "--"],
     gitListOptions(root, signal),
   );
-  return stdout.split("\0").filter(Boolean).map(toPosixGitPath);
+  return stdout.split("\0").filter(Boolean);
 }
 
 type GitReadOptions = { signal?: AbortSignal | undefined; env?: NodeJS.ProcessEnv };
@@ -323,9 +323,9 @@ export async function* gitFileEntries(
 
 async function parseModuleList(listing: ReturnType<typeof gitFileEntries>) {
   const modules = new Map<string, string>();
-  for await (const entry of listing) {
-    const path = toPosixGitPath(entry.path);
-    if (entry.mode !== "160000" && isTsModulePath(path)) modules.set(path, entry.oid);
+  // Git already uses "/" as the separator. A backslash is a literal filename character.
+  for await (const { mode, path, oid } of listing) {
+    if (mode !== "160000" && isTsModulePath(path)) modules.set(path, oid);
   }
   return modules;
 }

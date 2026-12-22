@@ -350,13 +350,15 @@ async function buildRelatedFileContexts(
   includeTest: (path: string) => boolean,
   diagnostics: string[],
 ): Promise<{ files: RelatedFileContext[]; omitted: number }> {
-  const seen = new Set(files.map(({ file }) => toPosixGitPath(file.path)));
+  const gitPath = (path: string) =>
+    source.kind === "worktree" && process.platform === "win32" ? toPosixGitPath(path) : path;
+  const seen = new Set(files.map(({ file }) => gitPath(file.path)));
   const related: RelatedFileContext[] = [];
 
   for (const { file } of files) {
     if (file.status === "deleted") continue;
 
-    for (const candidate of testCandidates(toPosixGitPath(file.path))) {
+    for (const candidate of testCandidates(gitPath(file.path))) {
       if (seen.has(candidate) || !includeTest(candidate)) continue;
       seen.add(candidate);
 

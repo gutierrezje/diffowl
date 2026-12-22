@@ -182,6 +182,21 @@ describe("Git patches in the default review context", () => {
     expect(context.relatedFiles).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")("pairs tests with the literal Git path", async () => {
+    const { root, git, put } = await createRepository();
+    await put("src/price.test.cc", "unrelated\n");
+    await put("src\\price.test.cc", "related\n");
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("src\\price.cc", "int price();\n");
+    await git("add", ".");
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(context.relatedFiles.map(({ path }) => path)).toEqual(["src\\price.test.cc"]);
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {
