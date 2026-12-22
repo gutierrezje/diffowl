@@ -12,6 +12,7 @@ import {
   validateReviewDocument,
 } from "../review/document.js";
 import { REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
+import { isTestFile } from "../review/related-tests.js";
 import type { ReviewExecutorOptions } from "../review/types.js";
 
 // An exploration request must never download missing objects in a partial clone.
@@ -152,7 +153,11 @@ export async function prepareExploration(
       }
       if (!wanted.size && (!search || candidates.size + entries.size >= MAX_SEARCH_FILES)) break;
     }
-    for (const [path, oid] of candidates) {
+    // Searches stop at a match limit, so look through the implementation before its tests.
+    const searchable = [...candidates].sort(
+      ([a], [b]) => Number(isTestFile(a)) - Number(isTestFile(b)),
+    );
+    for (const [path, oid] of searchable) {
       if (entries.size >= MAX_SEARCH_FILES) break;
       entries.set(path, oid);
     }

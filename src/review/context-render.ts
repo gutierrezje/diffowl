@@ -2,6 +2,7 @@ import { MAX_AST_SYMBOL_CHARS, truncateText } from "./context-excerpts.js";
 import { languageForPath } from "./language.js";
 import { parseDiffPatches } from "../git/diff.js";
 import { fence } from "./fence.js";
+import { isTestFile } from "./related-tests.js";
 import type {
   RenderedReviewContext,
   RenderReviewContextOptions,
@@ -76,6 +77,10 @@ export function renderReviewContextDocument(
     context.diff.patches ??
     parseDiffPatches(context.diff.raw, { truncated: !!context.diff.diagnostics?.length })
   ).filter((patch) => includedPaths.has(patch.file.path));
+  // Paths sort a.test.ts before a.ts. Cut tests, not the source, when the diff is truncated.
+  if (shallow) {
+    patches.sort((a, b) => Number(isTestFile(a.file.path)) - Number(isTestFile(b.file.path)));
+  }
   const renderedPaths = new Set(patches.map((patch) => patch.file.path));
   const missingPaths = [...includedPaths].filter((path) => !renderedPaths.has(path));
   if (missingPaths.length > 0) {

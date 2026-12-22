@@ -3,6 +3,11 @@ import { languageForPath } from "./language.js";
 
 const TEST_DIRECTORIES = new Set(["__tests__", "test", "tests", "spec", "specs"]);
 
+/** Whether a filename uses the `.test.` or `.spec.` convention. */
+export function isTestFile(path: string): boolean {
+  return /\.(?:test|spec)\.[^/]*$/.test(path);
+}
+
 /** Return a small set of conventional test paths for a repo-relative Git path. */
 export function testCandidates(path: string): string[] {
   const parts = path.split("/");

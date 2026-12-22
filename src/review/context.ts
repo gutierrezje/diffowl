@@ -1,11 +1,6 @@
 import { basename } from "node:path";
 import picomatch from "picomatch";
-import {
-  relatedTestExcludes,
-  getProjectRoot,
-  type DiffOwlConfig,
-  type ReviewContextDepth,
-} from "../config.js";
+import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
 import {
   getBranchDiff,
   getCommitComparison,
@@ -35,7 +30,7 @@ import type {
 import { buildReferenceContexts } from "./impact.js";
 import { nearbyLines } from "./nearby.js";
 import { findRelatedExcerpts } from "./related-context.js";
-import { testCandidates } from "./related-tests.js";
+import { isTestFile, testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
@@ -220,17 +215,7 @@ export async function buildReviewContextFromDiff(
   const related =
     depth === "shallow"
       ? { files: [], omitted: 0 }
-      : await buildRelatedFileContexts(
-          source,
-          changedFiles,
-          changes,
-          include,
-          reviewFileFilter({
-            include: config.include,
-            exclude: relatedTestExcludes(config.exclude),
-          }),
-          diagnostics,
-        );
+      : await buildRelatedFileContexts(source, changedFiles, changes, include, diagnostics);
   const relatedFiles = related.files;
   const truncatedRelatedFiles =
     relatedFiles.filter((file) => file.truncated).length + related.omitted;
@@ -241,7 +226,14 @@ export async function buildReviewContextFromDiff(
     depth === "shallow"
       ? []
       : await buildReferenceContexts(
-          { root, target, diff: diffResult, source, include },
+          {
+            root,
+            target,
+            diff: diffResult,
+            source,
+            // Tests often outnumber production callers and would take their excerpts.
+            include: (path) => include(path) && !isTestFile(path),
+          },
           changedFiles,
           diagnostics,
           degradations,
@@ -354,7 +346,6 @@ async function buildRelatedFileContexts(
   files: ChangedFileContext[],
   changes: Map<string, ChangedLines>,
   include: (path: string) => boolean,
-  includeTest: (path: string) => boolean,
   diagnostics: string[],
 ): Promise<{ files: RelatedFileContext[]; omitted: number }> {
   const gitPath = (path: string) =>
@@ -366,7 +357,7 @@ async function buildRelatedFileContexts(
     if (file.status === "deleted") continue;
 
     for (const candidate of testCandidates(gitPath(file.path))) {
-      if (seen.has(candidate) || !includeTest(candidate)) continue;
+      if (seen.has(candidate) || !include(candidate)) continue;
       seen.add(candidate);
 
       const result = await readTextFile(source, candidate);

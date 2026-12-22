@@ -83,6 +83,11 @@ Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so
 readiness requires a new checkpoint after the upgrade.
 
+Review policy version 15 reviews test files by default. DiffOwl reads the
+`exclude` list that earlier versions generated as the current default, both in
+the working tree and at the merge base, so removing that list is not a policy
+change. Coverage recorded while tests were excluded no longer applies.
+
 Review policy version 11 adds supplemental excerpts from neighboring source
 files and build definitions. Text matches do not establish caller coverage.
 The review can still earn coverage if this optional search fails. A file

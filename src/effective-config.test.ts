@@ -81,6 +81,18 @@ describe("effective config", () => {
     );
   });
 
+  it("says that a generated exclude list no longer skips tests, and how to keep skipping them", async () => {
+    const root = await createRoot("diffowl-effective-generated-excludes-");
+    process.chdir(root);
+    const selection = { backend: "codex", model: "astra" } as const;
+    const { config } = await loadEffectiveReviewConfig(selection, {});
+    const exclude = ["**/*.test.*", "**/*.spec.*", ...config.exclude];
+    await writeFile(join(root, ".diffowl.yml"), JSON.stringify({ exclude }));
+
+    const { warnings } = await loadEffectiveReviewConfig(selection, {});
+    expect(warnings).toEqual([expect.stringContaining("now reviews test files")]);
+  });
+
   it("explains how to remove legacy Cursor reasoning without saving an unsupported override", async () => {
     const root = await createRoot("diffowl-effective-cursor-legacy-");
     await writeFile(join(root, ".diffowl.yml"), "reasoning:\n  effort: high\n");

@@ -13,6 +13,7 @@ import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
   renderReviewContext,
+  renderReviewContextDocument,
 } from "./context.js";
 import type { ReviewContextSource } from "./context-source.js";
 import type { DiffOwlConfig } from "../config.js";
@@ -753,6 +754,43 @@ describe("buildReviewContext", () => {
     expect(renderReviewContext(unfiltered)).toContain("outsideSetup(connect)");
     const repeated = await buildReviewContextFromDiff(snapshot, policy);
     expect(repeated.references).toEqual(context.references);
+  });
+
+  it("lists production callers instead of unchanged tests that import the change", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.ts", "export const price = 1;\n");
+    for (let index = 0; index < 9; index++) {
+      await writeFile(`a${index}.test.ts`, 'import { price } from "./price.js";\nexpect(price);\n');
+    }
+    await writeFile(
+      "total.ts",
+      'import { price } from "./price.js";\nexport const total = price;\n',
+    );
+    await commitAll(root, "base");
+    await writeFile("price.ts", "export const price = 2;\n");
+    await execa("git", ["add", "price.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((reference) => reference.term === "price")?.matches).toEqual([
+      expect.objectContaining({
+        path: "total.ts",
+        snippet: expect.stringContaining("total = price"),
+      }),
+    ]);
+  });
+
+  it("spends the shallow diff limit on source before tests", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.test.ts", "// case\n".repeat(2_000));
+    await writeFile("price.ts", "export const price = 1;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config, "shallow");
+    const { text, degradations } = renderReviewContextDocument(context, { depth: "shallow" });
+    expect(text).toContain("+export const price = 1;");
+    expect(degradations).toContainEqual({ code: "render-diff-truncated", count: 1 });
   });
 
   it("keeps excluded modules in resolution so their callers are not reassigned", async () => {

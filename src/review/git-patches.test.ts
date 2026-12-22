@@ -40,7 +40,7 @@ describe("Git patches in the default review context", () => {
     });
     await git("commit", "-qm", "base");
     await git("read-tree", "--empty");
-    await git("update-index", "--add", "--cacheinfo", `100644,${blob},src/excluded.test.ts`);
+    await git("update-index", "--add", "--cacheinfo", `100644,${blob},src/excluded.lock`);
     await git("commit", "-qm", "move out of scope");
 
     const nested = join(root, "pkg");
@@ -110,14 +110,14 @@ describe("Git patches in the default review context", () => {
       const { root, git, put } = await createRepository();
       await git("config", "diff.renames", "true");
       const oversized = ("x".repeat(220) + "\n").repeat(10_000);
-      if (large === "unrelated") await put("0.test.ts", oversized);
+      if (large === "unrelated") await put("0.lock", oversized);
       const source = large === "unrelated" ? "a\uFFFD.ts" : "a.ts";
       await put(source, large === "deletion" ? oversized : "export const value = 1;\n");
       await git("add", "-A");
       await git("commit", "-qm", "base");
-      await git("mv", source, "a.test.ts");
-      if (large === "unrelated") await git("mv", "0.test.ts", "1.test.ts");
-      await put("z.test.ts", large === "original" ? oversized : "export {};\n");
+      await git("mv", source, "a.lock");
+      if (large === "unrelated") await git("mv", "0.lock", "1.lock");
+      await put("z.lock", large === "original" ? oversized : "export {};\n");
       await git("add", "-A");
       await git("commit", "-qm", "move out of scope");
 
@@ -177,9 +177,9 @@ describe("Git patches in the default review context", () => {
       await put("src/ordinary.ts", "export const ordinary = true;\n");
       await git("add", "-A");
       await git("commit", "-qm", "base");
-      await git("mv", "src/old [1].ts", "src/new.test.ts");
+      await git("mv", "src/old [1].ts", "src/new.lock");
       await git("rm", "src/ordinary.ts");
-      await put("src/new.test.ts", original + "export const excluded = true;\n");
+      await put("src/new.lock", original + "export const excluded = true;\n");
       await git("add", "-A");
       if (kind === "commit") await git("commit", "-qm", "rename with edits");
       const target = kind === "commit" ? ({ kind, ref: "HEAD" } as const) : ({ kind } as const);

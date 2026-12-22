@@ -121,7 +121,10 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await put("ignored.ts", forbidden);
     await put(".env", forbidden);
     await put("AGENTS.md", forbidden);
-    await put("excluded.test.ts", forbidden);
+    await mkdir(join(directory, "dist"));
+    await put("dist/excluded.ts", forbidden);
+    // Enough matches to fill a search. The implementation must still be listed.
+    await put("a.test.ts", "PRICE_CONTRACT case\n".repeat(20));
     await put("component.svelte", forbidden);
     await put("interface.pyi", forbidden);
     await put("view.vue", forbidden);

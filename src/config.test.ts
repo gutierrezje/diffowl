@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getProjectRoot, loadConfig, loadConfigWithDiagnostics, saveConfig } from "./config.js";
+import { reviewPolicySha256 } from "./review/coverage.js";
 
 const originalCwd = process.cwd();
 let tempDirs: string[] = [];
@@ -145,6 +146,36 @@ describe("config", () => {
     expect(config.gate).toEqual({ fail_on_findings: false });
     expect(config.skip_doc_only).toBe(false);
     expect(config.verbose).toBe(false);
+  });
+
+  it("reviews test files when the exclude list is the one DiffOwl used to write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-config-"));
+    tempDirs.push(root);
+    process.chdir(root);
+    const defaults = await loadConfig();
+    expect(defaults.exclude).not.toContain("**/*.test.*");
+    const generated = ["**/*.test.*", "**/*.spec.*", ...defaults.exclude];
+    const load = async (exclude: string[]) => {
+      await writeFile(join(root, ".diffowl.yml"), JSON.stringify({ exclude }));
+      return loadConfigWithDiagnostics();
+    };
+
+    const upgraded = await load(generated);
+    expect(upgraded.diagnostics).toEqual([{ kind: "generated-test-excludes" }]);
+    // The same policy hash as the defaults, so dropping the old list is not a policy change.
+    expect(reviewPolicySha256(upgraded.config, "default")).toBe(
+      reviewPolicySha256(defaults, "default"),
+    );
+    upgraded.config.exclude.push("mutated");
+    expect((await load(generated)).config.exclude).toEqual(defaults.exclude);
+
+    for (const chosen of [
+      [...defaults.exclude, "**/*.test.*", "**/*.spec.*"],
+      [...generated, "**/generated/**"],
+      ["**/*.test.*"],
+    ]) {
+      expect(await load(chosen)).toMatchObject({ config: { exclude: chosen }, diagnostics: [] });
+    }
   });
 
   it("returns independent nested defaults when no config file exists", async () => {
