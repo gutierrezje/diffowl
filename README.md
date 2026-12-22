@@ -19,6 +19,10 @@ The agent that wrote a change should not be its only reviewer. When you ask it t
 
 DiffOwl starts every review from a clean prompt and context that it builds itself from the diff. The review runs through a backend you already use: OpenCode, the Codex CLI, the Claude Code CLI, the Cursor SDK, or the Antigravity CLI. The reviewer can be the same model that wrote the code. What makes the review independent is the fresh context, not different model weights.
 
+### Context for each language
+
+DiffOwl reviews any text diff. At the default depth, it looks for [nearby code, related tests, and build settings](docs/reference.md#review-context) even when it has no parser for the language. It also extracts changed declarations and imports for Python, Go, Rust, Java, JavaScript, and TypeScript.
+
 ### Findings that remember what you decided
 
 A review comment is easy to lose. A DiffOwl finding is a record in `.diffowl/state.db` with a stable ID that starts with `fnd_`. DiffOwl recognizes a finding again when a later review quotes the same code in the same file. The finding stays open until someone records an outcome:
@@ -42,7 +46,6 @@ The review loop and its state live in your checkout. Reports and findings are fi
 - It does not post pull-request comments or replace a hosted review platform.
 - It does not change your code. The optional `diffowl-resolve` skill lets a coding agent fix findings, and that agent records each outcome.
 - It does not claim to find more bugs than the same model would find with the diff alone. DiffOwl's value is the workflow around the review.
-- TypeScript changes get extra structured context: changed symbols, related tests, and import references. Other languages get a diff-centered review, and the reviewer can explore the repository with read-only tools.
 
 ## Run your first review
 

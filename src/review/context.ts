@@ -1,6 +1,11 @@
-import { basename, posix } from "node:path";
+import { basename } from "node:path";
 import picomatch from "picomatch";
-import { getProjectRoot, type DiffOwlConfig, type ReviewContextDepth } from "../config.js";
+import {
+  relatedTestExcludes,
+  getProjectRoot,
+  type DiffOwlConfig,
+  type ReviewContextDepth,
+} from "../config.js";
 import {
   getBranchDiff,
   getCommitComparison,
@@ -8,22 +13,29 @@ import {
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
+  type DiffPatch,
   type DiffResult,
 } from "../git/diff.js";
-import { extractAstSymbols } from "./ast/index.js";
+import { analyzeSource, type ParentEdits } from "./ast/index.js";
+import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
   toPosixGitPath,
   type ReviewContextSource,
+  type ContextSourceRead,
 } from "./context-source.js";
 import type {
+  ChangedFileContent,
   ChangedFileContext,
   RelatedFileContext,
   ReviewContext,
   ReviewContextDegradation,
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
+import { nearbyLines } from "./nearby.js";
+import { findRelatedExcerpts } from "./related-context.js";
+import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
 export { renderReviewContext, renderReviewContextDocument } from "./context-render.js";
@@ -39,10 +51,10 @@ export type {
 export type { ReviewTarget } from "./target.js";
 
 const MAX_FILE_CHARS = 12_000;
+const NEARBY_LINE_RADIUS = 10;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
 const MAX_INLINE_FILE_LINES = 80;
-export const MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 const MIN_CHANGED_RATIO_FOR_INLINE_CONTENT = 0.4;
 
 const LOCKFILE_EXCLUDES = new Set([
@@ -51,10 +63,6 @@ const LOCKFILE_EXCLUDES = new Set([
   "yarn.lock",
   "bun.lockb",
 ]);
-
-type TextFileResult =
-  | { status: "loaded"; content: string; fullContent: string; truncated: boolean }
-  | { status: "skipped"; reason: string };
 
 export interface LoadedReviewSnapshot {
   root: string;
@@ -154,13 +162,13 @@ export async function buildReviewContextFromDiff(
 ): Promise<ReviewContext> {
   const { root, target, diff: diffResult } = snapshot;
   const source = snapshot.source ?? createFilesystemContextSource(root);
-  const shouldReviewFile = reviewFileFilter(config);
-  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path));
-  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path));
+  const include = reviewFileFilter(config);
+  const reviewableFiles = diffResult.files.filter((file) => include(file.path));
+  const skippedFiles = diffResult.files.filter((file) => !include(file.path));
   const patches =
     diffResult.patches ??
     parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
-  const changedLines = new Map<string, number[]>();
+  const changes = getChangedLinesByFile(patches);
   const gitlinks = new Set<string>();
   const modeLessMoves = new Set<string>();
   for (const patch of patches) {
@@ -171,11 +179,6 @@ export async function buildReviewContextFromDiff(
     ) {
       modeLessMoves.add(patch.file.path);
     }
-    const previous = changedLines.get(patch.file.path);
-    changedLines.set(
-      patch.file.path,
-      previous ? previous.concat(patch.changedLines) : patch.changedLines,
-    );
   }
   // Pure renames and copies have no index mode in the patch. Resolve their modes together
   // against the same Git source as the diff before reading any file contents.
@@ -187,14 +190,14 @@ export async function buildReviewContextFromDiff(
       ? await source.fileModes(movePaths).catch(() => new Map<string, string>())
       : new Map<string, string>();
   const changedFileResults = await Promise.all(
-    reviewableFiles.map(async (file) => {
+    reviewableFiles.map((file) => {
       const mode =
         gitlinks.has(file.path) || modes.get(file.path) === "160000"
           ? "gitlink"
           : source.kind !== "worktree" && modeLessMoves.has(file.path) && !modes.has(file.path)
             ? "unavailable"
             : "file";
-      return buildChangedFileContext(source, file, changedLines.get(file.path) ?? [], mode);
+      return buildChangedFileContext(source, file, changes.get(file.path), depth, mode);
     }),
   );
   const changedFiles = changedFileResults.map((result) => result.fileContext);
@@ -211,9 +214,23 @@ export async function buildReviewContextFromDiff(
     diagnostics,
     changedFileResults.flatMap((result) => result.diagnostics),
   );
-  const relatedFiles =
-    depth === "shallow" ? [] : await buildRelatedFileContexts(source, reviewableFiles);
-  const truncatedRelatedFiles = relatedFiles.filter((file) => file.truncated).length;
+  const related =
+    depth === "shallow"
+      ? { files: [], omitted: 0 }
+      : await buildRelatedFileContexts(
+          source,
+          changedFiles,
+          changes,
+          include,
+          reviewFileFilter({
+            include: config.include,
+            exclude: relatedTestExcludes(config.exclude),
+          }),
+          diagnostics,
+        );
+  const relatedFiles = related.files;
+  const truncatedRelatedFiles =
+    relatedFiles.filter((file) => file.truncated).length + related.omitted;
   if (truncatedRelatedFiles > 0) {
     degradations.push({ code: "related-file-truncated", count: truncatedRelatedFiles });
   }
@@ -221,9 +238,8 @@ export async function buildReviewContextFromDiff(
     depth === "shallow"
       ? []
       : await buildReferenceContexts(
-          { root, target, diff: diffResult, source },
+          { root, target, diff: diffResult, source, include },
           changedFiles,
-          skippedFiles,
           diagnostics,
           degradations,
         );
@@ -243,13 +259,15 @@ export async function buildReviewContextFromDiff(
 async function buildChangedFileContext(
   source: ReviewContextSource,
   file: DiffFile,
-  changedLines: number[],
+  lines: ChangedLines | undefined,
+  depth: ReviewContextDepth,
   mode: "file" | "gitlink" | "unavailable",
 ): Promise<{
   fileContext: ChangedFileContext;
   diagnostics: string[];
   degradations: ReviewContextDegradation[];
 }> {
+  const changedLines = lines?.added ?? [];
   if (file.status === "deleted" || mode !== "file") {
     return {
       fileContext: {
@@ -270,12 +288,15 @@ async function buildChangedFileContext(
         },
       },
       diagnostics: [],
-      degradations: mode === "unavailable" ? [{ code: "changed-file-unavailable", count: 1 }] : [],
+      degradations:
+        file.status !== "deleted" && mode === "unavailable"
+          ? [{ code: "changed-file-unavailable", count: 1 }]
+          : [],
     };
   }
 
-  const contentResult = await readTextFile(source, file.path, MAX_FILE_CHARS);
-  if (contentResult.status === "skipped") {
+  const loaded = await readTextFile(source, file.path);
+  if (loaded.status === "skipped") {
     return {
       fileContext: {
         file,
@@ -283,131 +304,137 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: { status: "skipped", reason: contentResult.reason },
+        content: loaded,
       },
       diagnostics: [],
       degradations: [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
 
-  const analysisContent = contentResult.fullContent;
-  const astResult = extractAstSymbols(file.path, analysisContent, changedLines);
-  const degradations: ReviewContextDegradation[] = [];
-  const render =
-    astResult.symbols.length > 0
-      ? "ast-symbols"
-      : shouldRenderFullFileContent(file, analysisContent)
-        ? "full"
-        : "diff-only";
-  if (contentResult.truncated && render === "full") {
+  const anchors = lines?.anchors ?? [];
+  const analysis = await analyzeSource(
+    file.path,
+    loaded.content,
+    changedLines,
+    lines?.removed,
+    lines?.parents,
+  );
+  const content = changedFileContent(
+    file,
+    loaded.content,
+    anchors,
+    analysis.astSymbols.length,
+    depth,
+  );
+  const degradations = analysis.degradations;
+  if (content.truncated && (content.render === "full" || content.render === "nearby")) {
     degradations.push({ code: "changed-file-truncated", count: 1 });
-  }
-  const truncatedSymbols = astResult.symbols.filter((symbol) => symbol.truncated).length;
-  if (truncatedSymbols > 0) {
-    degradations.push({ code: "ast-symbol-truncated", count: truncatedSymbols });
-  }
-  if (astResult.degradationCode !== undefined) {
-    degradations.push({ code: astResult.degradationCode, count: 1 });
   }
   return {
     fileContext: {
       file,
-      imports: extractImports(analysisContent),
-      symbols: mergeSymbols(
-        extractSymbols(analysisContent),
-        astResult.symbols.map((symbol) => symbol.name),
-      ),
+      imports: analysis.imports,
+      symbols: analysis.symbols,
       changedLines,
-      astSymbols: astResult.symbols,
-      content: {
-        status: "loaded",
-        text: contentResult.content,
-        truncated: contentResult.truncated,
-        render,
-      },
+      ...(analysis.changedExports && { changedExports: analysis.changedExports }),
+      ...(analysis.changedLocals && { changedLocals: analysis.changedLocals }),
+      astSymbols: analysis.astSymbols,
+      content,
     },
-    diagnostics: astResult.diagnostics ?? [],
+    diagnostics: analysis.diagnostics ?? [],
     degradations,
   };
 }
 
 async function buildRelatedFileContexts(
   source: ReviewContextSource,
-  files: DiffFile[],
-): Promise<RelatedFileContext[]> {
-  const seen = new Set<string>();
+  files: ChangedFileContext[],
+  changes: Map<string, ChangedLines>,
+  include: (path: string) => boolean,
+  includeTest: (path: string) => boolean,
+  diagnostics: string[],
+): Promise<{ files: RelatedFileContext[]; omitted: number }> {
+  const gitPath = (path: string) =>
+    source.kind === "worktree" && process.platform === "win32" ? toPosixGitPath(path) : path;
+  const seen = new Set(files.map(({ file }) => gitPath(file.path)));
   const related: RelatedFileContext[] = [];
 
-  for (const file of files) {
+  for (const { file } of files) {
     if (file.status === "deleted") continue;
 
-    for (const candidate of testCandidates(file.path)) {
-      if (seen.has(candidate)) continue;
+    for (const candidate of testCandidates(gitPath(file.path))) {
+      if (seen.has(candidate) || !includeTest(candidate)) continue;
       seen.add(candidate);
 
-      const result = await readTextFile(source, candidate, MAX_RELATED_FILE_CHARS);
+      const result = await readTextFile(source, candidate);
       if (result.status === "skipped") continue;
 
+      const excerpt = truncateText(result.content, MAX_RELATED_FILE_CHARS);
       related.push({
         path: candidate,
         reason: `Likely test file for ${file.path}`,
-        content: result.content,
-        truncated: result.truncated,
+        content: excerpt.text,
+        truncated: excerpt.truncated,
       });
     }
   }
 
-  return related;
+  try {
+    const supplemental = await findRelatedExcerpts(
+      source,
+      files,
+      changes,
+      (path) => !seen.has(path) && include(path),
+    );
+    return { files: related.concat(supplemental.excerpts), omitted: supplemental.omitted };
+  } catch {
+    diagnostics.push(
+      "Could not collect supplemental related files. Review continued with the available context.",
+    );
+  }
+  return { files: related, omitted: 0 };
 }
 
-export function reviewFileFilter(config: DiffOwlConfig) {
-  const include = picomatch(config.include.length ? config.include : ["**/*"]);
-  const exclude = picomatch(config.exclude);
+export function reviewFileFilter(config: Pick<DiffOwlConfig, "include" | "exclude">) {
+  const included = picomatch(config.include.length ? config.include : ["**/*"]);
+  const excluded = picomatch(config.exclude);
   return (path: string) =>
-    !LOCKFILE_EXCLUDES.has(basename(path)) && include(path) && !exclude(path);
+    !LOCKFILE_EXCLUDES.has(basename(path)) && included(path) && !excluded(path);
 }
 
-async function readTextFile(
-  source: ReviewContextSource,
-  path: string,
-  maxChars: number,
-): Promise<TextFileResult> {
+async function readTextFile(source: ReviewContextSource, path: string): Promise<ContextSourceRead> {
   const raw = await source.read(path, MAX_CONTEXT_FILE_BYTES);
   if (raw.status === "skipped") return raw;
   if (raw.content.includes("\0")) return { status: "skipped", reason: "binary file" };
 
-  const result = truncateText(raw.content, maxChars);
-  return {
-    status: "loaded",
-    content: result.text,
-    fullContent: raw.content,
-    truncated: result.truncated,
-  };
+  return raw;
 }
 
-function extractImports(content: string): string[] {
-  return content
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("import ") || /^export\s+.*\sfrom\s+/.test(line))
-    .slice(0, 30);
-}
-
-function extractSymbols(content: string): string[] {
-  const symbols = new Set<string>();
-  const patterns = [
-    /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:export\s+)?(?:class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=/gm,
-  ];
-
-  for (const pattern of patterns) {
-    for (const match of content.matchAll(pattern)) {
-      symbols.add(match[1]!);
-    }
+function changedFileContent(
+  file: DiffFile,
+  content: string,
+  anchors: number[],
+  symbolCount: number,
+  depth: ReviewContextDepth,
+): Extract<ChangedFileContent, { status: "loaded" }> {
+  const copy = truncateText(content, MAX_FILE_CHARS);
+  if (symbolCount > 0) return { status: "loaded", render: "ast-symbols", ...copy };
+  if (shouldRenderFullFileContent(file, content))
+    return { status: "loaded", render: "full", ...copy };
+  if (
+    depth === "shallow" ||
+    file.status === "added" ||
+    file.status === "copied" ||
+    !anchors.length
+  ) {
+    return { status: "loaded", render: "diff-only", ...copy };
   }
 
-  return [...symbols].slice(0, 30);
+  return {
+    status: "loaded",
+    render: "nearby",
+    ...nearbyLines(content, anchors, MAX_FILE_CHARS, NEARBY_LINE_RADIUS),
+  };
 }
 
 function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
@@ -427,37 +454,89 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
   return changedLineCount / totalLines >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
 }
 
-function mergeSymbols(...groups: string[][]): string[] {
-  const symbols = new Set<string>();
-  for (const group of groups) {
-    for (const symbol of group) {
-      symbols.add(symbol);
+interface ChangedLines {
+  added: number[];
+  removed: Map<number, string[]>;
+  parents?: ParentEdits[];
+  edits: string[];
+  /** Post-image lines for excerpts, including the surviving line at each deletion. */
+  anchors: number[];
+}
+
+/** Add deletion anchors and edited text to the paths and added lines resolved by Git's patch parser. */
+function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, ChangedLines> {
+  const changed = new Map<string, ChangedLines>();
+  for (const patch of patches) {
+    const lines: ChangedLines = {
+      added: patch.changedLines,
+      anchors: [],
+      edits: [],
+      removed: new Map(),
+    };
+    let newLine: number | undefined;
+    let combinedParentCount: number | undefined;
+    for (const rawLine of patch.raw.split("\n")) {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line.startsWith("diff --")) {
+        newLine = undefined;
+        combinedParentCount = undefined;
+        continue;
+      }
+      const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+      if (hunk) {
+        // An empty range identifies the line immediately before the deletion.
+        newLine = Number(hunk[1]) + (hunk[2] === "0" ? 1 : 0);
+        combinedParentCount = undefined;
+        continue;
+      }
+      const combinedHunk = line.match(/^(@{3,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? \1/);
+      if (combinedHunk) {
+        newLine = Number(combinedHunk[2]) + (combinedHunk[3] === "0" ? 1 : 0);
+        combinedParentCount = combinedHunk[1]!.length - 1;
+        // Keep anchors on octopus merges without parsing an unbounded number of parents.
+        lines.parents ??=
+          combinedParentCount === 2
+            ? Array.from({ length: 2 }, () => ({
+                added: new Set<number>(),
+                removed: new Map<number, string[]>(),
+              }))
+            : [];
+        continue;
+      }
+      if (newLine === undefined) continue;
+      const width = combinedParentCount ?? 1;
+      const prefix = line.slice(0, width);
+      if (prefix.length !== width || !/^[ +-]+$/.test(prefix)) {
+        // Git can omit the context prefix on empty lines.
+        if (line === "" && !combinedParentCount) newLine++;
+        continue;
+      }
+      if (prefix.includes("+") || prefix.includes("-")) {
+        const text = line.slice(width);
+        lines.edits.push(text);
+        if (lines.anchors.at(-1) !== newLine) lines.anchors.push(newLine);
+        if (combinedParentCount) {
+          // A minus row belongs only to the parents marked with a minus.
+          for (const [index, parent] of (lines.parents ?? []).entries()) {
+            if (prefix[index] === "+") parent.added.add(newLine);
+            if (prefix[index] === "-") addRemoval(parent.removed, newLine, text);
+          }
+          if (prefix.includes("-")) lines.removed.set(newLine, []);
+        } else if (prefix === "-") {
+          addRemoval(lines.removed, newLine, text);
+        }
+      }
+      if (prefix.includes("+") || !prefix.includes("-")) newLine++;
     }
+    changed.set(patch.file.path, lines);
   }
-  return [...symbols].slice(0, 30);
+  return changed;
 }
 
-function testCandidates(path: string): string[] {
-  const normalized = toPosixGitPath(path);
-  const dir = posix.dirname(normalized);
-  const ext = posix.extname(normalized);
-  const base = posix.basename(normalized, ext);
-  return [
-    posix.join(dir, `${base}.test${ext}`),
-    posix.join(dir, `${base}.spec${ext}`),
-    posix.join(dir, "__tests__", `${base}.test${ext}`),
-    posix.join(dir, "__tests__", `${base}.spec${ext}`),
-  ];
-}
-
-function truncateText(text: string, maxChars: number) {
-  if (text.length <= maxChars) {
-    return { text, truncated: false };
-  }
-  return {
-    text: `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`,
-    truncated: true,
-  };
+function addRemoval(removed: Map<number, string[]>, anchor: number, text: string) {
+  const deleted = removed.get(anchor) ?? [];
+  deleted.push(text);
+  removed.set(anchor, deleted);
 }
 
 function addUniqueDiagnostics(target: string[], diagnostics: string[]): void {

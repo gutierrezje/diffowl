@@ -2,7 +2,7 @@ import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import { mkdtempSync, rmSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, realpath, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
   basename,
@@ -290,10 +290,15 @@ async function copyIndex(original: string, parent: string) {
   };
   try {
     const copy = join(scratch, "index");
-    await copyFile(original, copy).catch((error: NodeJS.ErrnoException) => {
-      // Git treats an absent index in a new repository as empty.
-      if (error.code !== "ENOENT") throw error;
-    });
+    await copyFile(original, copy).then(
+      // A fresh index timestamp lets Git reuse unstaged bytes for same-tick, same-size
+      // edits. Keep its racy-file check active on the private copy (zero disables it).
+      () => utimes(copy, 1, 1),
+      (error: NodeJS.ErrnoException) => {
+        // Git treats an absent index in a new repository as empty.
+        if (error.code !== "ENOENT") throw error;
+      },
+    );
     return { path: copy, dispose };
   } catch (error) {
     await dispose();

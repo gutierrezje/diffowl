@@ -136,7 +136,14 @@ function aggregateDegradations(
   const counts = new Map<z.output<typeof ReviewContextDegradationCodeSchema>, number>();
   for (const degradation of degradations) {
     if (degradation.count <= 0) continue;
-    counts.set(degradation.code, (counts.get(degradation.code) ?? 0) + degradation.count);
+    // Shared state is also read by older v1 clients with a closed code enum.
+    const code =
+      degradation.code === "file-outline-truncated"
+        ? "render-file-truncated"
+        : degradation.code === "ast-symbol-omitted"
+          ? "render-ast-symbol-omitted"
+          : degradation.code;
+    counts.set(code, (counts.get(code) ?? 0) + degradation.count);
   }
   return [...counts]
     .sort(([left], [right]) => left.localeCompare(right))

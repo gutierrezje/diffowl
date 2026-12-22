@@ -1,10 +1,11 @@
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, utimes, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
 import typescript from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openStagedIndex } from "../git/diff.js";
+import { openStagedIndex, parseDiff } from "../git/diff.js";
 import { resetSharedDiffOwlDirForTests } from "../git/state-root.js";
 import * as moduleBindings from "./ast/module-bindings.js";
 import {
@@ -210,16 +211,22 @@ describe("buildReviewContext", () => {
   it("renders synthetic diff --combined sections", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
     tempDirs.push(root);
-    await writeFile(join(root, "example.ts"), 'export const value = "resolved";\n', "utf-8");
+    const reexport = 'export { price } from "./fees.js";';
+    await writeFile(
+      join(root, "example.ts"),
+      `export const value = "resolved";\n${reexport}\n`,
+      "utf-8",
+    );
     const raw = [
       "diff --combined example.ts",
       "index 1111111,2222222..3333333",
       "--- a/example.ts",
       "+++ b/example.ts",
-      "@@@ -1,1 -1,1 +1,1 @@@",
+      "@@@ -1,1 -1,1 +1,2 @@@",
       '- export const value = "main";',
       ' -export const value = "side";',
       '++export const value = "resolved";',
+      `++${reexport}`,
     ].join("\n");
 
     const context = await buildReviewContextFromDiff(
@@ -228,8 +235,8 @@ describe("buildReviewContext", () => {
         target: { kind: "commit", ref: "HEAD" },
         diff: {
           raw,
-          summary: "~ example.ts (+1/-2)",
-          files: [{ path: "example.ts", status: "modified", additions: 1, deletions: 2 }],
+          summary: "~ example.ts (+2/-2)",
+          files: [{ path: "example.ts", status: "modified", additions: 2, deletions: 2 }],
         },
       },
       config,
@@ -237,25 +244,165 @@ describe("buildReviewContext", () => {
     );
     const rendered = renderReviewContext(context);
 
-    expect(context.changedFiles[0]!.changedLines).toEqual([1]);
+    expect(context.changedFiles[0]!.changedLines).toEqual([1, 2]);
+    expect(context.changedFiles[0]!.changedExports).toContain("price");
     expect(rendered).toContain("diff --combined example.ts");
     expect(rendered).toContain('++export const value = "resolved";');
   });
 
-  it("reads staged changed-file content from the index", async () => {
+  it.each([
+    { previous: "const", expected: ["value"] },
+    { previous: "let", expected: ["value", "untouched"] },
+  ])(
+    "attributes a shared $previous prefix to the right declaration in a merge",
+    async ({ previous, expected }) => {
+      const root = await createGitRepository();
+      await writeFile(join(root, "api.ts"), "export const value = 3,\n  untouched = 0;\n");
+      const raw = [
+        "diff --cc api.ts",
+        "index 5eb16d5,ae139e9..a75ee88",
+        "--- a/api.ts",
+        "+++ b/api.ts",
+        "@@@ -1,3 -1,2 +1,2 @@@",
+        "- export const obsolete = 0;",
+        `- export ${previous} value = 1,`,
+        ` -export ${previous} value = 2,`,
+        "++export const value = 3,",
+        "    untouched = 0;",
+      ].join("\n");
+      const context = await buildReviewContextFromDiff(
+        { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+        config,
+        "shallow",
+      );
+      expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(expected);
+    },
+  );
+
+  it.each(["const value = 3,", "export\nconst value = 3,"])(
+    "keeps a shared prefix inherited from one parent in an insertion-only hunk (%s)",
+    async (statement) => {
+      const root = await createGitRepository();
+      await writeFile(join(root, "api.ts"), `${statement}\n  untouched = 0;\n// merged\n`);
+      const inherited = statement.split("\n").map((line) => " +" + line);
+      const raw = [
+        "diff --cc api.ts",
+        "--- a/api.ts",
+        "+++ b/api.ts",
+        `@@@ -1,${inherited.length + 1} -1,1 +1,${inherited.length + 2} @@@`,
+        ...inherited,
+        "    untouched = 0;",
+        "++// merged",
+      ].join("\n");
+      const context = await buildReviewContextFromDiff(
+        { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+        config,
+        "shallow",
+      );
+      expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual(["value"]);
+    },
+  );
+
+  it("prioritizes only new re-exports when a merge rewrites both parents' lists", async () => {
     const root = await createGitRepository();
+    const git = (...args: string[]) => execa("git", args, { cwd: root });
+    const writeExports = (names: string) =>
+      writeFile(
+        join(root, "api.ts"),
+        `export { alpha, beta, delta, epsilon, ${names} } from "./lib";\n`,
+      );
+    await writeExports("base");
+    await writeFile(
+      join(root, "early.ts"),
+      'import { alpha, beta, delta, epsilon } from "./api.js";\n',
+    );
+    for (let i = 0; i < 8; i++) {
+      await writeFile(join(root, `barrel${i}.ts`), 'export * from "./api.js";\n');
+    }
+    await writeFile(
+      join(root, "z-caller.ts"),
+      'import { price } from "./api.js";\ncharge(price);\n',
+    );
+    await commitAll(root, "base");
+    const { stdout: baseBranch } = await git("branch", "--show-current");
+    await git("switch", "-c", "side");
+    await writeExports("side");
+    await commitAll(root, "side");
+    await git("switch", baseBranch);
+    await writeExports("main");
+    await commitAll(root, "main");
+    await expect(git("merge", "side")).rejects.toThrow();
+    await writeExports("main, side, price");
+    await commitAll(root, "resolve");
+
+    const { stdout: raw } = await git("show", "--format=", "--cc", "--no-ext-diff", "HEAD");
+    expect(raw).toContain("diff --cc api.ts");
+    const context = await buildReviewContextFromDiff(
+      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+      config,
+    );
+    expect(context.changedFiles[0]?.changedExports).toEqual(["price"]);
+    expect(renderReviewContext(context)).toContain("charge(price);");
+  });
+
+  it("anchors deletion-only combined hunks to the enclosing declaration", async () => {
+    const root = await createGitRepository();
+    const git = (...args: string[]) => execa("git", args, { cwd: root });
+    const path = join(root, "guard.py");
+    const source =
+      "def calculate(value):\n    audit(value)\n    return value\n\ndef finish(value):\n    save(value)\n\n    # record completion\n    audit(value)\n";
+    await writeFile(path, source);
+    await commitAll(root, "base");
+    const { stdout: baseBranch } = await git("branch", "--show-current");
+    await git("switch", "-c", "side");
+    await writeFile(path, source.replaceAll("audit(value)", "verify_side(value)"));
+    await commitAll(root, "side");
+    await git("switch", baseBranch);
+    await writeFile(path, source.replaceAll("audit(value)", "verify_main(value)"));
+    await commitAll(root, "main");
+    await expect(git("merge", "side")).rejects.toThrow();
+    await writeFile(path, source.replaceAll("    audit(value)\n", ""));
+    await commitAll(root, "resolve");
+
+    const { stdout: raw } = await git("show", "--format=", "--cc", "--no-ext-diff", "HEAD");
+    expect(raw).toContain("diff --cc guard.py");
+    expect(raw).toMatch(/^- .*verify_main/m);
+    expect(raw).toMatch(/^ -.*verify_side/m);
+    expect(raw).not.toMatch(/^\+\+[^+]/m);
+    const context = await buildReviewContextFromDiff(
+      { root, target: { kind: "commit", ref: "HEAD" }, diff: parseDiff(raw) },
+      config,
+    );
+
+    expect(context.changedFiles[0]?.changedLines).toEqual([]);
+    expect(context.changedFiles[0]?.astSymbols.map((symbol) => symbol.name)).toEqual([
+      "calculate",
+      "finish",
+    ]);
+  });
+
+  it("keeps the staged patch and excerpts consistent across same-size edits in one clock tick", async () => {
+    const root = await createGitRepository();
+    const file = join(root, "src/example.ts");
     await mkdir(join(root, "src"));
-    await writeFile(join(root, "src/example.ts"), "export const value = 1;\n", "utf-8");
+    await writeFile(file, "export const value = 1;\n");
     await commitAll(root, "initial");
 
-    await writeFile(join(root, "src/example.ts"), "export const value = 2;\n", "utf-8");
+    // Model a coarse filesystem clock without depending on how quickly Git runs.
+    const tick = 1_700_000_000;
+    await execa("git", ["config", "core.trustctime", "false"], { cwd: root });
+    await writeFile(file, "export const value = 2;\n");
+    await utimes(file, tick, tick);
     await execa("git", ["add", "src/example.ts"], { cwd: root });
-    await writeFile(join(root, "src/example.ts"), "export const value = 3;\n", "utf-8");
+    await utimes(join(root, ".git/index"), tick, tick);
+    await writeFile(file, "export const value = 3;\n");
+    await utimes(file, tick, tick);
 
     process.chdir(root);
     const context = await buildReviewContext({ kind: "staged" }, config, "shallow");
     const rendered = renderReviewContext(context);
 
+    expect(context.diff.raw).toContain("+export const value = 2;");
     expect(rendered).toContain("value = 2");
     expect(rendered).not.toContain("value = 3");
   });
@@ -465,6 +612,213 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("Context diagnostics");
   });
 
+  it("prioritizes changed module exports beyond the AST excerpt limit", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      ...Array.from({ length: 25 }, (_, index) => `function helper${index}() { return 1; }`),
+      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
+      "export function quote() { return 1; }",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replaceAll("return 1;", "return 2;"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")?.matches ?? []).toContainEqual(
+      expect.objectContaining({
+        path: "z-caller.ts",
+        snippet: expect.stringContaining("charge(quote());"),
+      }),
+    );
+  });
+
+  it("does not prioritize an unrelated export for a same-name nested method edit", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;",
+      "export class Worker { quote() { return 1; } }",
+      "export function quote() { return 1; }",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("quote() { return 1; }", "quote() { return 2; }"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")).toBeUndefined();
+  });
+
+  it("prioritizes stale callers when inserted comments hide the last export", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "export function quote() { return 1; }\n";
+    await writeFile("api.ts", source);
+    for (let index = 0; index < 8; index++) {
+      await writeFile(`barrel${index}.ts`, 'export * from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { quote } from "./api.js";\ncharge(quote());\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", `/*\n${source}*/\n`);
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "quote")?.matches ?? []).toContainEqual(
+      expect.objectContaining({
+        path: "z-caller.ts",
+        snippet: expect.stringContaining("charge(quote());"),
+      }),
+    );
+  });
+
+  it("finds later module and changed export callers before spending terms on barrel exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const barrel = 'export { apple, berry, cherry, date } from "./fruit.js";\n';
+    const other = 'export { red, blue, green, yellow } from "./colors.js";\n';
+    await writeFile("alpha.ts", barrel);
+    await writeFile("beta.ts", other);
+    await writeFile("orders.ts", "export function order() { return 1; }\n");
+    await writeFile("db.ts", "export function connect() { return 1; }\n");
+    await writeFile(
+      "caller.ts",
+      [
+        'import * as fruit from "./alpha.js";',
+        'import * as colors from "./beta.js";',
+        'import "./orders.js";',
+        'import { connect } from "./db.js";',
+        "",
+      ].join("\n"),
+    );
+    await commitAll(root, "base");
+    await writeFile("alpha.ts", barrel.replace("fruit", "a"));
+    await writeFile("beta.ts", other.replace("colors", "b"));
+    await writeFile("orders.ts", "export function order() { return 2; }\n");
+    await writeFile("db.ts", "export function connect() { return 2; }\n");
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`unused${i}.ts`, "export const unused = 1;\n");
+    }
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.map((ref) => ref.term)).toEqual(
+      expect.arrayContaining(["orders", "connect"]),
+    );
+  });
+
+  it("filters unchanged importers before selecting caller locations and excerpts", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("src");
+    await writeFile("src/db.ts", "export const connect = 1;\n");
+    await writeFile("src/secret.ts", 'import "./db.js";\nprivateSetup();\n');
+    await writeFile(
+      "outside.ts",
+      'import { connect } from "./src/db.js";\noutsideSetup(connect);\n',
+    );
+    for (const name of ["excluded", "public"]) {
+      await writeFile("src/" + name + ".ts", 'import "./db.js";\nsetup();\n');
+    }
+    await commitAll(root, "base");
+    await writeFile("src/db.ts", "export const connect = 2;\n");
+    await execa("git", ["add", "src/db.ts"]);
+
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const policy = { ...config, include: ["src/**"], exclude: ["**/secret.ts", "**/excluded.ts"] };
+    const context = await buildReviewContextFromDiff(snapshot, policy);
+    expect(context.references).toMatchObject([
+      {
+        term: "db",
+        matches: [{ path: "src/public.ts", snippet: expect.stringContaining("setup();") }],
+      },
+    ]);
+    expect(renderReviewContext(context)).not.toMatch(
+      /secret\.ts|excluded\.ts|outside\.ts|privateSetup|outsideSetup/,
+    );
+    const unfiltered = await buildReviewContextFromDiff(snapshot, config);
+    expect(renderReviewContext(unfiltered)).toContain("privateSetup()");
+    expect(renderReviewContext(unfiltered)).toContain("outsideSetup(connect)");
+    const repeated = await buildReviewContextFromDiff(snapshot, policy);
+    expect(repeated.references).toEqual(context.references);
+  });
+
+  it("keeps excluded modules in resolution so their callers are not reassigned", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("db.ts", "export const active = true;\n");
+    await writeFile("caller.ts", 'import "./db.js";\n');
+    await commitAll(root, "base");
+    await writeFile("db.tsx", "export const view = 1;\n");
+    await execa("git", ["add", "db.tsx"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, { ...config, exclude: ["db.ts"] });
+    expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["db.tsx"]);
+    expect(context.references).toEqual([]);
+    expect(context.degradations).toEqual([]);
+  });
+
+  it("finds the only imported export of a short module after four unused exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = ["host", "port", "user", "pool", "connect"]
+      .map((name) => `export const ${name} = 1;\n`)
+      .join("");
+    await writeFile("db.ts", source);
+    await writeFile("caller.ts", 'import { connect } from "./db.js";\n');
+    await writeFile("setup.ts", 'import "./db.js";\n');
+    await commitAll(root, "base");
+    await writeFile("db.ts", source.replaceAll("= 1", "= 2"));
+    await execa("git", ["add", "db.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "connect")?.matches).toMatchObject([
+      { path: "caller.ts" },
+    ]);
+    expect(context.references.find((ref) => ref.term === "db")?.matches).toContainEqual(
+      expect.objectContaining({ path: "setup.ts" }),
+    );
+  });
+
+  it("keeps importers of exported functions beyond the display limit for class methods", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const methods = Array.from({ length: 35 }, (_, i) => `  method${i}() { return 1; }`);
+    const source = [
+      "export class Cache {",
+      ...methods,
+      "}",
+      "export const host = 'localhost';",
+      "export const port = 5432;",
+      "export const user = 'app';",
+      "export function connect() {",
+      "  return 1;",
+      "}",
+      "",
+    ].join("\n");
+    await writeFile("db.ts", source);
+    await writeFile("caller.ts", 'import { connect } from "./db.js";\nconnect();\n');
+    await commitAll(root, "base");
+    await writeFile("db.ts", source.replaceAll("return 1", "return 2"));
+    await execa("git", ["add", "db.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "connect")?.matches).toContainEqual(
+      expect.objectContaining({ path: "caller.ts" }),
+    );
+  });
+
   it("does not match User when an importer only names Username", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src"));
@@ -588,6 +942,203 @@ describe("buildReviewContext", () => {
       context.references.find((reference) => reference.term === "createTotal")?.matches,
     ).toContainEqual(expect.objectContaining({ path: "src/consumer.ts" }));
   });
+
+  it.each([
+    { declaration: "export { calculate as quote };", term: "quote", clause: "{ quote }" },
+    {
+      declaration: "export { calculate as quote, limit };",
+      definition: "const limit = 4,\n  calculate = () => { return 1; };",
+      term: "quote",
+      clause: "{ quote }",
+    },
+    { declaration: "export { calculate as default };", term: "default", clause: "quote" },
+    { declaration: "export default calculate;", term: "calculate", clause: "quote" },
+  ])(
+    "prioritizes direct callers for $declaration under excerpt pressure",
+    async ({ declaration, definition, term, clause }) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const source = [
+        "export const alpha = 1;",
+        "export const bravo = 1;",
+        "export const charlie = 1;",
+        "export const delta = 1;",
+        definition ?? "function calculate() { return 1; }",
+        declaration,
+        "",
+      ].join("\n");
+      await writeFile("quote.ts", source);
+      for (let index = 0; index < 8; index++) {
+        await writeFile(`barrel${index}.ts`, 'export * from "./quote.js";\n');
+      }
+      await writeFile("z-caller.ts", `import ${clause} from "./quote.js";\ncharge(quote());\n`);
+      await commitAll(root, "base");
+      await writeFile("quote.ts", source.replace("return 1", "return 2"));
+      await execa("git", ["add", "quote.ts"]);
+
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      const quote = context.references.find((reference) => reference.term === term);
+      expect(quote?.matches).toContainEqual(
+        expect.objectContaining({
+          path: "z-caller.ts",
+          snippet: expect.stringContaining("charge(quote());"),
+        }),
+      );
+      expect(renderReviewContext(context)).toContain("charge(quote());");
+    },
+  );
+
+  it.each([
+    ["source", 'export { price } from "./fees.js";', 'export { price } from "./costs.js";'],
+    ["removed declaration", "export function price() { return 1; }", ""],
+    ["removed modifier", "export function price() { return 1; }", "function price() { return 1; }"],
+    [
+      "require alias",
+      'import price = require("./fees.cjs");\nexport { price };',
+      'import price = require("./costs.cjs");\nexport { price };',
+    ],
+    [
+      "removed public name",
+      'export { price } from "./fees.js";',
+      'export { price as cost } from "./fees.js";',
+    ],
+    [
+      "changed import",
+      'export { local as price };\nimport { price as local } from "./fees.js";',
+      'export { local as price };\nimport { price as local } from "./costs.js";',
+    ],
+    [
+      "live default",
+      "let price = 1;\nexport default price;\nprice++;",
+      "let price = 1;\nexport { price as default };\nprice++;",
+    ],
+    [
+      "deleted alias",
+      'export { alpha, bravo, charlie, delta,\n  oldName as\n  price\n} from "./fees.js";',
+      'export { alpha, bravo, charlie, delta,\n  price\n} from "./fees.js";',
+    ],
+    [
+      "alias on the source line",
+      'export { alpha, bravo, charlie, delta,\n oldName as price } from "./fees.js";',
+      'export { alpha, bravo, charlie, delta,\n cost as price } from "./fees.js";',
+    ],
+  ])(
+    "prioritizes a changed re-export over earlier exports in a barrel (%s)",
+    async (kind, before, after) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const prefix = before.includes("alpha")
+        ? ""
+        : "export const alpha = 1, bravo = 2, charlie = 3, delta = 4;\n";
+      const path = kind === "require alias" ? "api.cts" : "api.ts";
+      const module = path === "api.cts" ? "./api.cjs" : "./api.js";
+      await writeFile(path, prefix + before + "\n");
+      await writeFile(
+        "fees.ts",
+        "export const price = 1, oldName = 2, cost = 3, alpha = 1, bravo = 2, charlie = 3, delta = 4;\n",
+      );
+      await writeFile("costs.ts", "export const price = 2;\n");
+      await writeFile("early.ts", `import { alpha, bravo, charlie, delta } from "${module}";\n`);
+      for (let i = 0; i < 8; i++) {
+        await writeFile(`barrel${i}.ts`, `export * from "${module}";\n`);
+      }
+      const clause = kind === "live default" ? "price" : "{ price }";
+      await writeFile("z-caller.ts", `import ${clause} from "${module}";\ncharge(price);\n`);
+      await commitAll(root, "base");
+      await writeFile(path, prefix + after + "\n");
+      await execa("git", ["add", path]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(renderReviewContext(context)).toContain("charge(price);");
+    },
+  );
+
+  it("retains namespace users when a default export becomes anonymous", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "const handler = () => 1;\nexport default handler;\n";
+    await writeFile("api.ts", source);
+    await writeFile("caller.ts", 'import * as api from "./api.js";\napi.default();\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("default handler", "default () => handler()"));
+    await execa("git", ["add", "api.ts"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((ref) => ref.term === "default")?.matches).toContainEqual(
+      expect.objectContaining({
+        path: "caller.ts",
+        snippet: expect.stringContaining("api.default();"),
+      }),
+    );
+  });
+
+  it("prioritizes a changed named export even when the default has the same display name", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = [
+      "function price() { return 0; }",
+      "export default price;",
+      "function quote() { return 1; }",
+      "export { quote as price };",
+      "",
+    ].join("\n");
+    await writeFile("api.ts", source);
+    for (let i = 0; i < 8; i++) {
+      await writeFile(`default${i}.ts`, 'import price from "./api.js";\n');
+    }
+    await writeFile("z-caller.ts", 'import { price } from "./api.js";\ncharge(price());\n');
+    await writeFile("z-barrel.ts", 'export * from "./api.js";\n// public prices\n');
+    await commitAll(root, "base");
+    await writeFile("api.ts", source.replace("return 1", "return 2"));
+    await execa("git", ["add", "api.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(renderReviewContext(context)).toContain("charge(price());");
+    expect(renderReviewContext(context)).toContain("// public prices");
+  });
+
+  it("separates aliased default imports from named exports and star re-exports", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const source = "export default function Widget() { return 1; }\nexport const View = 1;\n";
+    await writeFile("widget.ts", source);
+    await writeFile("alias.ts", 'import View from "./widget.js";\n');
+    await writeFile("named.ts", 'import { default as View } from "./widget.js";\n');
+    await writeFile("barrel.ts", 'export * from "./widget.js";\n');
+    await commitAll(root, "base");
+    await writeFile("widget.ts", source.replaceAll("1", "2"));
+    await execa("git", ["add", "widget.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    const callers = (term: string) =>
+      context.references
+        .find((ref) => ref.term === term)
+        ?.matches.map((match) => match.path)
+        .sort();
+    expect(callers("Widget")).toEqual(["alias.ts", "named.ts"]);
+    expect(callers("View")).toEqual(["barrel.ts"]);
+  });
+
+  it.each(["price", "prices"])(
+    "prioritizes direct callers of price in %s.ts across all import sites",
+    async (module) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      const path = module + ".ts";
+      await writeFile(path, "export const price = 1;\nexport const other = 2;\n");
+      for (let i = 0; i < 8; i++) {
+        await writeFile(`barrel${i}.ts`, `export * from "./${module}.js";\n`);
+        await writeFile(`another${i}.ts`, `import { other } from "./${module}.js";\n`);
+      }
+      await writeFile("caller.ts", `import { price } from "./${module}.js";\ncharge(price);\n`);
+      await commitAll(root, "base");
+      await writeFile(path, "export const price = 2;\nexport const other = 2;\n");
+      await execa("git", ["add", path]);
+
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      const rendered = renderReviewContext(context);
+      expect(rendered).toContain("charge(price);");
+      expect(rendered).toContain("barrel7.ts:1:");
+    },
+  );
 
   it("keeps later changed files when an earlier module has hundreds of importers", async () => {
     const root = await createGitRepository();
@@ -788,6 +1339,40 @@ describe("buildReviewContext", () => {
     }
   });
 
+  it("uses the pinned index for related source and caller excerpts after restaging", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("kernel.cpp", '#include "kernel.h"\nint earlier();\n');
+    await writeFile("caller.ts", 'import "./db.js";\nearlier();\n');
+    await commitAll(root, "base");
+    await writeFile("kernel.h", "int version();\n");
+    await writeFile("db.ts", "export const version = 2;\n");
+    await execa("git", ["add", "."]);
+    const index = await openStagedIndex(root);
+    try {
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+      await writeFile("kernel.cpp", '#include "kernel.h"\nint later();\n');
+      await writeFile("caller.ts", "later();\n");
+      await execa("git", ["add", "."]);
+      const context = await buildReviewContextFromDiff(snapshot, config);
+      expect(context.relatedFiles).toContainEqual(
+        expect.objectContaining({
+          path: "kernel.cpp",
+          content: expect.stringContaining("int earlier();"),
+        }),
+      );
+      expect(context.references).toMatchObject([
+        {
+          term: "db",
+          matches: [{ path: "caller.ts", snippet: expect.stringContaining("earlier();") }],
+        },
+      ]);
+      expect(renderReviewContext(context)).not.toContain("later()");
+    } finally {
+      await index.dispose();
+    }
+  });
+
   it("keeps a private index out of a linked worktree nested under .git", async () => {
     const main = await createGitRepository();
     await execa("git", ["commit", "--allow-empty", "-m", "base"], { cwd: main });
@@ -912,7 +1497,7 @@ describe("buildReviewContext", () => {
     await writeFile(
       blobPath,
       `${JSON.stringify({
-        version: 2,
+        version: 4,
         parserVersion: "0.0.0-mismatch",
         oid,
         exports: [],
@@ -1132,24 +1717,154 @@ describe("buildReviewContext", () => {
     expect(rendered).toContain("File content skipped: file too large for context");
   });
 
-  it("does not count an unused shortened file copy as missing review input", async () => {
+  it("counts shortened or missing outline entries and omitted changed declarations", async () => {
     const root = await createGitRepository();
     process.chdir(root);
-    await writeFile("README.md", `# Original\n${"Unchanged documentation.\n".repeat(800)}`);
+    const imports = Array.from({ length: 30 }, (_, i) => "import lib" + i);
+    const functions = Array.from({ length: 31 }, (_, i) => "def fn" + i + "(): pass");
+    await writeFile(
+      "app.py",
+      ["import " + "a".repeat(510), ...imports, ...functions, ""].join("\n"),
+    );
     await execa("git", ["add", "."]);
-    await execa("git", ["commit", "-m", "documentation"]);
-    await writeFile("README.md", `# Updated\n${"Unchanged documentation.\n".repeat(800)}`);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.degradations).toEqual(
+      expect.arrayContaining([
+        { code: "file-outline-truncated", count: 3 },
+        { code: "ast-symbol-omitted", count: 11 },
+      ]),
+    );
+  });
+
+  it("counts truncated nearby lines only when the review depth includes them", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const prefix = "unchanged\n".repeat(200) + "x".repeat(13_000) + "\n";
+    await writeFile("deploy.custom", prefix + "old\n");
+    await commitAll(root, "base");
+    await writeFile("deploy.custom", prefix + "new\n");
+    await execa("git", ["add", "."]);
+
+    const staged = { kind: "staged" } as const;
+    const full = await buildReviewContext(staged, config);
+    expect(full.degradations).toContainEqual({ code: "changed-file-truncated", count: 1 });
+    const shallow = await buildReviewContext(staged, config, "shallow");
+    expect(shallow.degradations).toEqual([]);
+    expect(shallow.changedFiles[0]?.content).toMatchObject({ render: "diff-only" });
+  });
+
+  it("shows nearby lines for a small change beyond the file prefix in any language", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const lines = Array.from({ length: 800 }, (_, i) => "Unchanged directive " + (i + 1));
+    await writeFile("deploy.custom", lines.join("\n"));
+    await commitAll(root, "base");
+    lines[700] = "first change";
+    lines[705] = "second change";
+    lines[750] = "third change";
+    await writeFile("deploy.custom", lines.join("\n"));
     await execa("git", ["add", "."]);
 
     const context = await buildReviewContext({ kind: "staged" }, config);
-    expect(context.changedFiles[0]!.content).toMatchObject({
-      status: "loaded",
-      render: "diff-only",
-      truncated: true,
-    });
-    expect(renderReviewContext(context)).toContain("+# Updated");
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("+first change");
+    expect(rendered).toContain("694: Unchanged directive 694");
+    expect(rendered.match(/709: Unchanged directive 709/g)).toHaveLength(1);
+    expect(rendered).toContain("760: Unchanged directive 760");
+    expect(rendered).not.toContain("Unchanged directive 101");
+    expect(renderReviewContext(context, { depth: "shallow" })).not.toContain(
+      "Unchanged directive 694",
+    );
     expect(context.degradations).not.toContainEqual({ code: "changed-file-truncated", count: 1 });
   });
+
+  it("anchors deletion-only edits without reporting unchanged post-image lines as additions", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const body = "    # before the check\n".repeat(120);
+    await writeFile(
+      "guard.py",
+      "def validate(value):\n" + body + "    assert value\n    return value\n",
+    );
+    const settings = Array.from({ length: 180 }, (_, i) => "Setting " + (i + 1)).join("\n") + "\n";
+    await writeFile("rules.conf", settings + "deny all\n");
+    await commitAll(root, "base");
+    await writeFile("guard.py", "def validate(value):\n" + body + "    return value\n");
+    await writeFile("rules.conf", settings);
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.changedFiles.flatMap((file) => file.changedLines)).toEqual([]);
+    const rendered = renderReviewContext(context);
+    expect(rendered).toContain("function validate (1-122)");
+    expect(rendered).toContain("173: Setting 173");
+    expect(rendered).not.toContain("181: ");
+    expect(rendered).not.toContain("Changed lines:");
+  });
+
+  it.each([
+    ["api.ts", "export", "function calculate() { return 1; }", ""],
+    ["api.py", "@cached", "def calculate(): return 1", ""],
+    ["api.py", "@cached", "def calculate(): return 1", "# caching disabled\n"],
+  ])(
+    "keeps the declaration when removing its prefix in %s",
+    async (path, prefix, body, replacement) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await writeFile(path, `\n${prefix}\n${body}\n`);
+      await commitAll(root, "base");
+      await writeFile(path, `\n${replacement}${body}\n`);
+      await execa("git", ["add", path]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(context.changedFiles[0]?.astSymbols).toMatchObject([
+        { name: "calculate", startLine: replacement ? 3 : 2 },
+      ]);
+    },
+  );
+
+  it.each([
+    [0, ""],
+    [3, ""],
+    [3, "\n"],
+  ] as const)(
+    "retains the owner of a deleted final return with diff.context=%i and gap %j",
+    async (radius, gap) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await execa("git", ["config", "diff.context", String(radius)]);
+      const first = "def calculate():\n    prepare()\n" + gap;
+      const next = "def unchanged():\n    return 1\n";
+      await writeFile("api.py", first + "    return 2\n" + next);
+      await writeFile("caller.py", "calculate()\n");
+      await commitAll(root, "base");
+      await writeFile("api.py", first + next);
+      await execa("git", ["add", "api.py"]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      if (!radius) expect(context.diff.raw).toContain("+2,0 @@");
+      expect(context.changedFiles[0]?.astSymbols.map((s) => s.name)).toEqual(["calculate"]);
+      expect(context.relatedFiles.map((file) => file.path)).toEqual(["caller.py"]);
+    },
+  );
+
+  it.each([0, 3])(
+    "keeps neighboring declarations unchanged for a whole deletion with diff.context=%i",
+    async (radius) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await execa("git", ["config", "diff.context", String(radius)]);
+      const previous = "def previous():\n    return 3\n";
+      const survivor = "def untouched():\n    return 1\n" + "# padding\n".repeat(110);
+      await writeFile("api.py", previous + "def removed():\n    return 0\n" + survivor);
+      await writeFile("caller.py", "untouched()\n");
+      await commitAll(root, "base");
+      await writeFile("api.py", previous + survivor);
+      await execa("git", ["add", "api.py"]);
+      const context = await buildReviewContext({ kind: "staged" }, config);
+      expect(context.changedFiles[0]?.astSymbols).toEqual([]);
+      expect(context.relatedFiles).toEqual([]);
+      expect(renderReviewContext(context)).toContain("3: def untouched():");
+    },
+  );
 
   it("keeps empty changed files as successfully loaded content", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
@@ -1495,7 +2210,7 @@ describe("buildReviewContext", () => {
     expect(context.references).toHaveLength(0);
     expect(rendered).toContain("Review depth: shallow");
     expect(rendered).toContain("Changed AST symbols");
-    expect(rendered).not.toContain("Related Test Files");
+    expect(rendered).not.toContain("Related Files");
     expect(rendered).not.toContain("Import references");
   });
 
@@ -1533,7 +2248,7 @@ describe("buildReviewContext", () => {
     expect(rendered).not.toContain("Changed lines: 1, 2, 3");
   });
 
-  it("omits large non-TypeScript file content when a small part changed", async () => {
+  it("keeps supplemental context local to the changed section of a large document", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
     tempDirs.push(root);
     process.chdir(root);
@@ -1567,8 +2282,8 @@ describe("buildReviewContext", () => {
     const rendered = renderReviewContext(context);
 
     expect(rendered).toContain("Updated documentation line 80");
-    expect(rendered).toContain("Full file content omitted because the diff already shows");
-    expect(rendered).not.toContain("Stable documentation line 1\nStable documentation line 2");
+    expect(rendered).toContain("Stable documentation line 70");
+    expect(rendered).not.toContain("Stable documentation line 1\n");
   });
 
   it("does not list block-scoped const declarations as file symbols", async () => {
@@ -1675,6 +2390,7 @@ describe("buildReviewContext", () => {
       truncated: true,
       text: expect.not.stringContaining("afterContextLimit"),
     });
+    expect(context.changedFiles[0]!.symbols).toContain("afterContextLimit");
     expect(context.changedFiles[0]!.astSymbols).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "afterContextLimit", startLine: functionLine }),
@@ -1730,57 +2446,369 @@ describe("buildReviewContext", () => {
     ).toEqual(expect.arrayContaining(files.map(([, name]) => name)));
   });
 
-  it("diagnoses unsupported code ASTs without warning for documentation files", async () => {
-    const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
+  it("uses each language's declarations, imports and tests from the staged snapshot", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const cases = [
+      {
+        path: "prices.py",
+        test: "tests/test_prices.py",
+        language: "python",
+        prelude: "from decimal import Decimal",
+        name: "price",
+        kind: "function",
+        before: "@cached\nasync def price(value):",
+        body: "    return value + 1",
+        after: "\ndef other(): pass",
+      },
+      {
+        path: "balance.go",
+        test: "balance_test.go",
+        language: "go",
+        prelude: 'package bank\nimport (\n  "math"\n)',
+        name: "Balance",
+        kind: "method",
+        before: "func (a Account) Balance(value int) int {",
+        body: "  return value + 1",
+        after: "}",
+      },
+      {
+        path: "src/fees.rs",
+        test: "tests/fees.rs",
+        language: "rust",
+        prelude: "use std::io;",
+        name: "fee",
+        kind: "function",
+        before: "pub fn fee(value: i32) -> i32 {",
+        body: "    value + 1",
+        after: "}",
+      },
+      {
+        path: "src/main/java/shop/Cart.java",
+        test: "src/test/java/shop/CartTest.java",
+        language: "java",
+        prelude: "import java.util.List;",
+        name: "total",
+        kind: "method",
+        before: "class Cart {\n  public int total(int value) {",
+        body: "    return value + 1;",
+        after: "  }\n}",
+      },
+    ];
+    for (const item of cases) {
+      for (const path of [item.path, item.test]) await mkdir(dirname(path), { recursive: true });
+      await writeFile(item.path, [item.prelude, item.before, item.body, item.after, ""].join("\n"));
+      await writeFile(item.test, "TEST_IN_INDEX");
+    }
+    await commitAll(root, "base");
+    for (const item of cases) {
+      await writeFile(
+        item.path,
+        [item.prelude, item.before, item.body.replace("+ 1", "+ 2"), item.after, ""].join("\n"),
+      );
+      await writeFile(item.test, "UNSTAGED_TEST");
+      await execa("git", ["add", item.path]);
+      await writeFile(item.path, "UNSTAGED_SOURCE");
+    }
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    const rendered = renderReviewContext(context);
+    for (const item of cases) {
+      const file = context.changedFiles.find(({ file }) => file.path === item.path)!;
+      expect(file.symbols).toContain(item.name);
+      expect(file.imports).toEqual([item.prelude.replace("package bank\n", "")]);
+      const symbol = file.astSymbols.find((symbol) => symbol.name === item.name)!;
+      expect(symbol.kind).toBe(item.kind);
+      expect(symbol.text).toContain("value + 2");
+      expect(symbol.text).not.toContain("def other");
+      expect(rendered).toContain("```" + item.language + "\n");
+      expect(context.relatedFiles).toContainEqual(
+        expect.objectContaining({ path: item.test, content: "TEST_IN_INDEX" }),
+      );
+    }
+    expect(
+      context.changedFiles.find(({ file }) => file.path === "prices.py")!.astSymbols,
+    ).toMatchObject([
+      { name: "price", startLine: 2, endLine: 4, text: expect.stringContaining("@cached") },
+    ]);
+    expect(rendered).not.toContain("UNSTAGED");
+    expect(context.degradations).toEqual([]);
+    expect(existsSync(join(root, ".diffowl/impact"))).toBe(false);
+  });
+
+  it("shows staged implementation and build evidence without reading excluded or untracked files", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("lib");
+    await writeFile("lib/Kernel.h", "int run();\n");
+    await writeFile("lib/Kernel.cpp", '#include "Kernel.h"\nint run() { return 7; }\n');
+    await writeFile("lib/Kernel.cxx", '#include "Kernel.h"\nlong run() { return 8; }\n');
+    await writeFile("lib/secret.cpp", '#include "Kernel.h"\nEXCLUDED\n');
+    await writeFile("lib/Kernel.test.h", "EXCLUDED_TEST");
+    await writeFile("lib/other.cpp", '#include "MyKernel.h"\n');
+    await writeFile("lib/binary.cpp", 'BINARY\0"Kernel.h"');
+    await writeFile("lib/link.cpp", "Kernel.h");
+    await writeFile("CMakeLists.txt", "add_library(app lib/Kernel.h lib/Kernel.cpp)\n");
+    await execa("git", ["add", "."]);
+    // Use a real index symlink without requiring Windows symlink privileges.
+    const { stdout: link } = await execa("git", ["rev-parse", ":lib/link.cpp"]);
+    await execa("git", ["update-index", "--cacheinfo", "120000," + link + ",lib/link.cpp"]);
+    await execa("git", ["commit", "-qm", "base"]);
+    await writeFile("lib/Kernel.h", "long run();\n");
+    await execa("git", ["add", "lib/Kernel.h"]);
+    await writeFile("lib/Kernel.cpp", "UNSTAGED");
+    await writeFile("lib/extra.cpp", '#include "Kernel.h"\nUNTRACKED');
+
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const policy = { ...config, exclude: ["**/secret.cpp", "**/*.test.*"] };
+    const context = await buildReviewContextFromDiff(snapshot, policy);
+    const rendered = renderReviewContext(context);
+    expect(context.relatedFiles.map((file) => file.path).sort()).toEqual([
+      "CMakeLists.txt",
+      "lib/Kernel.cpp",
+      "lib/Kernel.cxx",
+    ]);
+    expect(rendered).toContain("2: int run() { return 7; }");
+    expect(rendered).toContain("1: add_library(app lib/Kernel.h lib/Kernel.cpp)");
+    expect(rendered).not.toMatch(/UNSTAGED|EXCLUDED|UNTRACKED|BINARY/);
+    expect(context.references).toEqual([]);
+    expect(context.degradations).toEqual([]);
+    expect((await buildReviewContextFromDiff(snapshot, policy, "shallow")).relatedFiles).toEqual(
+      [],
+    );
+    const scoped = await buildReviewContextFromDiff(snapshot, { ...policy, include: ["lib/**"] });
+    expect(scoped.relatedFiles.map((file) => file.path)).toEqual([
+      "lib/Kernel.cpp",
+      "lib/Kernel.cxx",
+    ]);
+  });
+
+  it.each(["deleted", "renamed"] as const)(
+    "finds stale includes for a %s header in the old directory",
+    async (status) => {
+      const root = await createGitRepository();
+      process.chdir(root);
+      await mkdir("lib");
+      await writeFile("lib/Kernel.h", "int run();\n");
+      await writeFile("lib/use.cpp", '#include "Kernel.h"\n');
+      await writeFile("CMakeLists.txt", "add_library(app lib/Kernel.h)\n");
+      await commitAll(root, "base");
+      await execa(
+        "git",
+        status === "deleted" ? ["rm", "lib/Kernel.h"] : ["mv", "lib/Kernel.h", "Api.h"],
+      );
+      await writeFile("lib/use.cpp", "UNSTAGED\n");
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+      expect(snapshot.diff.files[0]?.status).toBe(status);
+      const context = await buildReviewContextFromDiff(snapshot, config);
+      expect(context.relatedFiles.map((file) => file.path).sort()).toEqual([
+        "CMakeLists.txt",
+        "lib/use.cpp",
+      ]);
+      expect(renderReviewContext(context)).toContain('1: #include "Kernel.h"');
+      const excluded = await buildReviewContextFromDiff(snapshot, {
+        ...config,
+        exclude: ["lib/Kernel.h"],
+      });
+      expect(excluded.relatedFiles).toEqual([]);
+    },
+  );
+
+  it("collects source excerpts and import references in SHA-256 repositories", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-sha256-"));
     tempDirs.push(root);
     process.chdir(root);
-
-    await mkdir("src");
+    await execa("git", ["init", "--object-format=sha256"]);
+    await writeFile("kernel.cpp", '#include "kernel.h"\n');
     await writeFile(
-      "src/example.py",
-      "def calculate_total(value):\n    return value + 2\n",
-      "utf-8",
+      "caller.ts",
+      "import { calculateTotal } from './fees.js';\ncalculateTotal();\n",
     );
-    await writeFile("README.md", "# Fixture\n\nUpdated docs.\n", "utf-8");
+    await commitAll(root, "base");
+    await writeFile("kernel.h", "int run();\n");
+    await writeFile("fees.ts", "export function calculateTotal() { return 3; }\n");
+    await execa("git", ["add", "fees.ts", "kernel.h"]);
+    for (const target of [{ kind: "staged" }, { kind: "commit", ref: "HEAD" }] as const) {
+      if (target.kind === "commit") await commitAll(root, "change");
+      const context = await buildReviewContext(target, config);
+      expect(context.degradations).toEqual([]);
+      expect(context.relatedFiles.map((file) => file.path)).toContain("kernel.cpp");
+      expect(context.references.flatMap((ref) => ref.matches.map((match) => match.path))).toContain(
+        "caller.ts",
+      );
+    }
+  });
 
-    const context = await buildReviewContextFromDiff(
+  it("matches dollar-prefixed names and keeps same-stem candidates local to their directory", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("sub");
+    await writeFile("checkout.php", "echo $user_id, $team_id;\n");
+    await writeFile("widget.dat", "unrelated file mentions shop.php\n");
+    await commitAll(root, "base");
+    await writeFile("shop.php", "save($user_id, $team_id);\n");
+    await writeFile("sub/widget.c", "int id;\n");
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["checkout.php"]);
+  });
+
+  it("matches sibling templates and names used in interpolated strings", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("config.h.in", "// generates config.h\n");
+    await writeFile("deploy.sh", "# Generated from deploy.sh.in\n");
+    await writeFile("paths.kt", 'val sourceDirectory = "src"\nval targetDirectory = "out"\n');
+    await commitAll(root, "base");
+    await writeFile("config.h", "int value;\n");
+    await writeFile("deploy.sh.in", "echo ready\n");
+    await writeFile("command.kt", 'val path = "$sourceDirectory/$targetDirectory"\n');
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual([
+      "config.h.in",
+      "deploy.sh",
+      "paths.kt",
+    ]);
+  });
+
+  it("matches short declaration names as whole identifiers", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("file.go", "package fs\nfunc Open() bool {\n return true\n}\n");
+    await writeFile("read.go", "package fs\nfunc read() { Open() }\n");
+    await writeFile("decoy.go", "package fs\nfunc decoy() { ReOpen() }\n");
+    await commitAll(root, "base");
+    await writeFile("file.go", "package fs\nfunc Open() bool {\n return false\n}\n");
+    await execa("git", ["add", "file.go"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toMatchObject([{ path: "read.go", reason: "Mentions Open" }]);
+  });
+
+  it("omits evidence when the only match cannot fit in the numbered excerpt", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("huge.cpp", "Unrelated\n" + " ".repeat(2000) + '#include "Api.h"\n');
+    await writeFile("crowded.cpp", "packet_width" + " ".repeat(1575) + '\n#include "Api.h"\n');
+    await commitAll(root, "base");
+    await writeFile("Api.h", "int run(int packet_width);\n");
+    await execa("git", ["add", "Api.h"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toEqual([]);
+  });
+
+  it("uses the name of an enclosing declaration for a body-only change", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("fees.py", "def calculate_fee(amount):\n    return amount * 2\n");
+    await writeFile("checkout.py", "from fees import calculate_fee\nfee = calculate_fee(amount)\n");
+    await writeFile("other.py", "def recalculate_fee(amount): pass\n");
+    await commitAll(root, "base");
+    await writeFile("fees.py", "def calculate_fee(amount):\n    return amount * 3\n");
+    await execa("git", ["add", "fees.py"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles).toMatchObject([
       {
-        root: process.cwd(),
-        target: { kind: "commit", ref: "HEAD" },
-        diff: {
-          raw: [
-            "diff --git a/src/example.py b/src/example.py",
-            "--- a/src/example.py",
-            "+++ b/src/example.py",
-            "@@ -1,2 +1,2 @@",
-            " def calculate_total(value):",
-            "-    return value + 1",
-            "+    return value + 2",
-            "diff --git a/README.md b/README.md",
-            "--- a/README.md",
-            "+++ b/README.md",
-            "@@ -1,3 +1,3 @@",
-            " # Fixture",
-            "",
-            "-Old docs.",
-            "+Updated docs.",
-          ].join("\n"),
-          summary: "~ src/example.py (+1/-1)\n~ README.md (+1/-1)",
-          files: [
-            { path: "src/example.py", status: "modified", additions: 1, deletions: 1 },
-            { path: "README.md", status: "modified", additions: 1, deletions: 1 },
-          ],
-        },
+        path: "checkout.py",
+        reason: "Mentions calculate_fee",
+        content: expect.stringContaining("2: fee = calculate_fee(amount)"),
       },
-      config,
-      "shallow",
+    ]);
+  });
+
+  it("finds matching names in a pinned commit even for an unknown language", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("engine.lang", "old\n");
+    await writeFile("consumer.lang", "noop\n".repeat(500) + "call scaleVector(packet_width)\n");
+    await writeFile("decoy.lang", "packet_width = 1\n");
+    await commitAll(root, "base");
+    await writeFile("engine.lang", "def scaleVector(packet_width)\n");
+    await commitAll(root, "change");
+    const snapshot = await loadReviewSnapshot(root, { kind: "commit", ref: "HEAD" });
+    await writeFile("consumer.lang", "LATER\n");
+    await commitAll(root, "later");
+    const context = await buildReviewContextFromDiff(snapshot, config);
+    expect(context.relatedFiles).toMatchObject([
+      {
+        path: "consumer.lang",
+        content: expect.stringContaining("501: call scaleVector(packet_width)"),
+      },
+    ]);
+    expect(context.relatedFiles[0]!.content.length).toBeLessThan(500);
+    expect(context.relatedFiles[0]!.reason).toContain("scaleVector");
+    expect(context.diagnostics).toEqual([]);
+    expect(context.degradations).toEqual([]);
+  });
+
+  it("prioritizes the same-stem implementation in a crowded component directory", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    const use = 'import Cart from "./Cart.svelte";\n';
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => writeFile(`Another${i}.ts`, "unrelated\n")),
     );
+    await writeFile("Cart.js", use + "x".repeat(150_000));
+    await writeFile("Cart.ts", use);
+    await commitAll(root, "base");
+    await writeFile("Cart.svelte", "<section>Cart</section>\n");
+    await execa("git", ["add", "Cart.svelte"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["Cart.ts"]);
+  });
+
+  it("bounds supplemental files and keeps the diff when Git cannot list neighbors", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    for (let i = 0; i < 6; i++) {
+      await writeFile(`caller${i}.zig`, 'const api = @import("engine.zig");\n' + "x".repeat(2000));
+    }
+    await commitAll(root, "base");
+    await writeFile("engine.zig", "pub const answer = 42;\n");
+    await execa("git", ["add", "engine.zig"]);
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const context = await buildReviewContextFromDiff(snapshot, config);
+    expect(context.relatedFiles).toHaveLength(4);
+    for (const file of context.relatedFiles) {
+      expect(file.content).toContain('1: const api = @import("engine.zig");');
+      expect(file.content.length).toBeLessThanOrEqual(1600);
+    }
+    // Four truncated excerpts and two matches beyond the file limit.
+    expect(context.degradations).toEqual([{ code: "related-file-truncated", count: 6 }]);
+
+    const unavailable = {
+      ...snapshot.source,
+      readCandidates(): never {
+        throw new Error("unavailable");
+      },
+    };
+    const fallback = await buildReviewContextFromDiff({ ...snapshot, source: unavailable }, config);
+    expect(fallback.relatedFiles).toEqual([]);
+    expect(fallback.diagnostics).toContainEqual(
+      expect.stringContaining("supplemental related files"),
+    );
+    expect(renderReviewContext(fallback)).toContain("+pub const answer = 42;");
+    expect(fallback.degradations).toEqual([]);
+  });
+
+  it("reviews unparsed code without blocking coverage or inventing JavaScript metadata", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("example.rb", "def calculate_total(value)\n  value + 2\nend\n");
+    await writeFile("README.md", "# Fixture\n\nimport imaginary\nexport const fake = 1;\n");
+    await execa("git", ["add", "."]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
     const rendered = renderReviewContext(context);
 
-    expect(context.diagnostics).toEqual(["Reviewing from diff and file context only."]);
-    expect(rendered).toContain("Context diagnostics");
-    expect(rendered).toContain("Reviewing from diff and file context only.");
+    expect(rendered).toContain("value + 2");
+    expect(rendered).toContain("export const fake");
+    expect(rendered).not.toContain("Imports:");
+    expect(rendered).not.toContain("Symbols:");
     expect(rendered).not.toContain("Changed AST symbols");
+    expect(context.diagnostics).toHaveLength(1);
+    expect(context.diagnostics[0]).toContain("ruby");
+    expect(context.degradations).toEqual([]);
   });
 
   it("does not classify shell files as C headers by suffix", async () => {

@@ -1,8 +1,8 @@
 import type { SessionMessageInfo } from "@opencode/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BASELINE_AGENT_PROMPT } from "../eval/baseline.js";
+import { BASELINE_AGENT_INSTRUCTIONS } from "../eval/baseline.js";
 import { resolveReviewDocument, SchemaValidationError } from "../review/document.js";
-import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
+import { REVIEW_AGENT_PROMPT, renderReviewAgentPrompt } from "../review/prompt.js";
 import {
   inspectV2Attempt,
   stopV2Session,
@@ -297,8 +297,9 @@ describe("OpenCode 2 cancellation cleanup", () => {
 
 describe("OpenCode 2 agents", () => {
   it("uses distinct, exact system prompts and only permits read tools at default depth", () => {
+    const baselinePrompt = renderReviewAgentPrompt("marker", BASELINE_AGENT_INSTRUCTIONS);
     const review = reviewAgent(REVIEW_AGENT_PROMPT);
-    const baseline = reviewAgent(BASELINE_AGENT_PROMPT);
+    const baseline = reviewAgent(baselinePrompt);
     expect(review).not.toBe(baseline);
     expect(() => reviewAgent("custom system")).toThrow("does not support custom");
     expect(reviewPermissions("shallow")).toEqual([{ action: "*", resource: "*", effect: "deny" }]);
@@ -308,6 +309,6 @@ describe("OpenCode 2 agents", () => {
         .map((rule) => rule.action),
     ).toEqual(["read", "glob", "grep"]);
     expect(JSON.parse(v2ConfigContent()).agents[review].system).toBe(REVIEW_AGENT_PROMPT);
-    expect(JSON.parse(v2ConfigContent()).agents[baseline].system).toBe(BASELINE_AGENT_PROMPT);
+    expect(JSON.parse(v2ConfigContent()).agents[baseline].system).toBe(baselinePrompt);
   });
 });

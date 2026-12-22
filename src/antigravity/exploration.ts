@@ -1,8 +1,9 @@
+import { extname } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
 import { currentStagedDiffId } from "../git/diff.js";
-import { MAX_CONTEXT_FILE_BYTES, reviewFileFilter } from "../review/context.js";
-import { isCodePath } from "../review/ast/index.js";
+import { reviewFileFilter } from "../review/context.js";
+import { MAX_CONTEXT_FILE_BYTES } from "../review/context-excerpts.js";
 import { gitFileEntries, indexDigest, readGitBlobs } from "../review/context-source.js";
 import {
   type ClosedReview,
@@ -15,6 +16,31 @@ import type { ReviewExecutorOptions } from "../review/types.js";
 
 // An exploration request must never download missing objects in a partial clone.
 const LOCAL_GIT = { GIT_NO_LAZY_FETCH: "1" };
+// Support for more review languages must not expand the files a backend can request.
+const EXPLORATION_EXTENSIONS = new Set([
+  ".c",
+  ".cjs",
+  ".cc",
+  ".cpp",
+  ".cts",
+  ".cs",
+  ".go",
+  ".h",
+  ".hpp",
+  ".java",
+  ".js",
+  ".jsx",
+  ".kt",
+  ".mjs",
+  ".mts",
+  ".php",
+  ".py",
+  ".rb",
+  ".rs",
+  ".swift",
+  ".ts",
+  ".tsx",
+]);
 const MAX_REQUESTS = 4;
 const MAX_SEARCH_FILES = 10_000;
 const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
@@ -83,7 +109,7 @@ export async function prepareExploration(
   let listed = false;
   const shouldReviewFile = reviewFileFilter(review.config);
   const eligible = (path: string) =>
-    isCodePath(path) &&
+    EXPLORATION_EXTENSIONS.has(extname(path).toLowerCase()) &&
     !/(?:^|\/)(?:\.|_agents?\/|(?:credentials?|secrets?|private[._-]?keys?)[./_-])/i.test(path) &&
     shouldReviewFile(path);
   let rounds = 0;

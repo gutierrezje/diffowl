@@ -73,7 +73,14 @@ evidence. Skipped, failed, timed-out, cancelled, malformed, or incompletely
 persisted attempts do not establish coverage. Intentional policy exclusions
 must be distinguished from collection failures and truncated review inputs.
 
-Review policy version 4 permits intentional limits on supplemental excerpts: related files, rendered file copies, AST symbols
+Review policy version 11 adds supplemental excerpts from neighboring source
+files and build definitions. Text matches do not establish caller coverage.
+The review can still earn coverage if this optional search fails. A file
+without a registered parser gets diff and file context and can earn coverage.
+A registered parser that fails to load or run still blocks coverage. The
+TypeScript import index runs only when the review includes a TypeScript module.
+
+DiffOwl bounds supplemental context from related files, file copies and outlines, nearby lines, AST symbols
 (including shallow-depth symbol selection), and import-reference source
 excerpts. Their truncation/omission counts remain in the captured context
 manifest. A review's input must fit the 1,048,576-character provider input
@@ -96,6 +103,16 @@ known. Old failure history remains evidence; it is never deleted by a query.
 Replacement evidence includes compatible publications outside the selected
 coverage chain. A manual retry can supersede a hook failure, but a remaining
 hook marker still represents queued work and prevents handoff.
+
+A completed review that establishes no coverage, because its input was not
+verified or it ran under another policy, is decided by coverage, not by time.
+If the selected checkpoint, a repair review in its chain, or a clean merge of the
+base that the chain accepts already covers its commit, including a side commit
+that a covered merge brought in, it does not block handoff, even when it
+finished later, as a hook review of a rebased commit can. Its findings still
+count as blockers. This rule never sets aside a publication with no recorded
+coverage, from before schema 8, because nothing accounts for its untracked
+findings. Failed and running attempts are outside this rule.
 
 ## Branch policy changes
 
