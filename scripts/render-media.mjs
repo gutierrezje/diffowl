@@ -10,7 +10,7 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -45,17 +45,21 @@ async function renderDemo() {
 
   for (let start = 0; start < frames.length; start += RENDERS_AT_ONCE) {
     const batch = frames.slice(start, start + RENDERS_AT_ONCE);
-    await Promise.all(
+    // Let every Chrome exit before a failure removes the directory they share.
+    const results = await Promise.allSettled(
       batch.map((frame, offset) =>
         screenshot(`frame-${start + offset}`, frame.html, DEMO, paths[start + offset]),
       ),
     );
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
-  // The concat demuxer ignores the last duration unless the last file is listed twice.
-  const list = frames.map((frame, i) => `file '${paths[i]}'\nduration ${frame.seconds}`);
+  // ffmpeg resolves these names from the list's own directory. It ignores the last
+  // duration unless the last file is listed twice.
+  const list = frames.map((frame, i) => `file 'frame-${i}.png'\nduration ${frame.seconds}`);
   const listPath = join(work, "frames.txt");
-  await writeFile(listPath, `${[...list, `file '${paths.at(-1)}'`].join("\n")}\n`);
+  await writeFile(listPath, `${[...list, `file 'frame-${frames.length - 1}.png'`].join("\n")}\n`);
   await run("ffmpeg", [
     "-y",
     "-loglevel",
@@ -126,7 +130,7 @@ async function screenshot(name, body, { width, height, scale }, output) {
     `--user-data-dir=${join(work, `profile-${name}`)}`,
     `--force-device-scale-factor=${scale}`,
     `--window-size=${width},${height}`,
-    `--screenshot=${output.startsWith("/") ? output : join(root, output)}`,
+    `--screenshot=${resolve(root, output)}`,
     pathToFileURL(page).href,
   ]);
 }
