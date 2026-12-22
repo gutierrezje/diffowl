@@ -36,7 +36,7 @@ import type {
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
 import { nearbyLines } from "./nearby.js";
-import { BUILD_FILES, findRelatedExcerpts } from "./related-context.js";
+import { findRelatedExcerpts, isBuildDefinition } from "./related-context.js";
 import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
@@ -423,9 +423,7 @@ async function readTextFile(source: ReviewContextSource, path: string): Promise<
  * coverage, so UTF-16 text and NUL bytes in a known text format count as text we failed to read.
  */
 async function isBinaryFile(source: ReviewContextSource, path: string): Promise<boolean> {
-  if (languageForPath(path) !== "" || isDocFile(path) || BUILD_FILES.has(basename(path))) {
-    return false;
-  }
+  if (languageForPath(path) !== "" || isDocFile(path) || isBuildDefinition(path)) return false;
   const start = await source.readStart(path, GIT_BINARY_PROBE_BYTES);
   if (!start?.includes(0)) return false;
   const utf16 =

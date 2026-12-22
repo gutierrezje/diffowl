@@ -15,7 +15,12 @@ const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
 const PATH_TOKENS = /"([^"]*)"|'([^']*)'|`([^`]*)`|<([^<>]*)>|[\p{ID_Continue}.-]+/gu;
 const BAZEL_ROOTS = ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"];
 const BAZEL_FILES = new Set(["BUILD", "BUILD.bazel"]);
-export const BUILD_FILES = new Set([...BAZEL_FILES, "CMakeLists.txt", "Makefile", "meson.build"]);
+const BUILD_FILES = new Set([...BAZEL_FILES, "CMakeLists.txt", "Makefile", "meson.build"]);
+
+export function isBuildDefinition(path: string): boolean {
+  const filename = posix.basename(path);
+  return BUILD_FILES.has(filename) || BAZEL_ROOTS.includes(filename);
+}
 
 interface Directory {
   filenames: Set<string>;
