@@ -785,6 +785,7 @@ describe("executeCodexReview", () => {
   // Windows ends a signalled child without a signal name, so only POSIX can tell these apart.
   it.skipIf(process.platform === "win32").each([
     ["hang-shutdown", { kind: "sigterm", code: null, signal: "SIGTERM" }, "SIGTERM"],
+    ["hang-shutdown-handle-term", { kind: "sigterm", code: 0, signal: null }, "SIGTERM"],
     ["hang-shutdown-ignore-term", { kind: "sigkill", code: null, signal: "SIGKILL" }, "SIGKILL"],
     ["fail-shutdown", { kind: "eof", code: 1, signal: null }, "code 1"],
   ])("keeps a validated review when the child ends with %s", async (shutdown, close, ending) => {

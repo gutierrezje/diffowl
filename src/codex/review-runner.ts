@@ -1580,7 +1580,10 @@ function invalidClose(close: AppServerCloseResult): boolean {
 }
 
 function describeUncleanClose(close: AppServerCloseResult): string {
+  // A child can handle SIGTERM and still exit with code 0, so report what DiffOwl had to do.
   const ending =
-    close.signal === null ? `exited with code ${close.code}` : `was stopped with ${close.signal}`;
+    close.kind === "sigterm" || close.kind === "sigkill"
+      ? `had to be stopped with ${close.kind.toUpperCase()}`
+      : `exited with ${close.signal ?? `code ${close.code}`}`;
   return `Codex App Server ${ending} after returning this review. The review is complete.`;
 }
