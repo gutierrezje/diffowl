@@ -24,16 +24,24 @@ const config = {
 const noPolicy = { include: ["**/*"], exclude: [], rules: [], focus: [] };
 
 describe("resolveReviewPrompts", () => {
-  it("uses custom system and user prompts when provided", () => {
-    expect(
-      resolveReviewPrompts({
-        target: { kind: "staged" },
-        config,
-        depth: "default",
-        systemPrompt: "SYSTEM",
-        userPrompt: "USER",
-      }),
-    ).toEqual({ system: "SYSTEM", user: "USER" });
+  it("attaches the backend's output contract to custom agent instructions", () => {
+    const options = {
+      target: { kind: "staged" as const },
+      config,
+      depth: "default" as const,
+      agentInstructions: { intro: "INTRO", guidance: "GUIDANCE" },
+      userPrompt: "USER",
+    };
+
+    const marker = resolveReviewPrompts({ ...options, documentMode: "marker" });
+    expect(marker.user).toBe("USER");
+    expect(marker.system).toMatch(/^INTRO\n\n[\s\S]*FINAL_REVIEW_JSON[\s\S]*\n\nGUIDANCE$/);
+    expect(marker.system).not.toContain("DiffOwl");
+
+    const native = resolveReviewPrompts({ ...options, documentMode: "native-json" });
+    expect(native.user).toBe("USER");
+    expect(native.system).toMatch(/^INTRO\n\n[\s\S]*supplied output schema[\s\S]*\n\nGUIDANCE$/);
+    expect(native.system).not.toContain("FINAL_REVIEW_JSON");
   });
 
   it("falls back to DiffOwl defaults when overrides are omitted", () => {

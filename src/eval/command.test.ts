@@ -114,13 +114,12 @@ describe("eval command parsing", () => {
     expect(() => parseEvalCliOptions("/repo", { backend: "" })).toThrow();
   });
 
-  it("limits the baseline arm to OpenCode", () => {
-    expect(parseEvalCliOptions("/repo", { backend: "opencode", mode: "both" }).mode).toBe("both");
-    expect(parseEvalCliOptions("/repo", { mode: "baseline" }).mode).toBe("baseline");
+  it("accepts the baseline arm on any backend", () => {
     for (const mode of ["baseline", "both"]) {
-      expect(() => parseEvalCliOptions("/repo", { backend: "codex", mode })).toThrow(
-        `Eval mode ${mode} supports only the opencode backend`,
-      );
+      expect(parseEvalCliOptions("/repo", { backend: "codex", mode })).toMatchObject({
+        backend: "codex",
+        mode,
+      });
     }
   });
 
