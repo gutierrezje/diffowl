@@ -4,7 +4,12 @@ import { z } from "zod";
 import { currentStagedDiffId } from "../git/diff.js";
 import { reviewFileFilter } from "../review/context.js";
 import { MAX_CONTEXT_FILE_BYTES } from "../review/context-excerpts.js";
-import { gitFileEntries, indexDigest, readGitBlobs } from "../review/context-source.js";
+import {
+  gitFileEntries,
+  indexDigest,
+  inPathOrder,
+  readGitBlobs,
+} from "../review/context-source.js";
 import {
   type ClosedReview,
   type JsonValue,
@@ -174,15 +179,19 @@ export async function prepareExploration(
       }
     }
 
+    // Buffer only matching lines for later aliases, never the whole file.
+    type SearchHit = { matches: string[]; excerpt: string };
+    const ordered = inPathOrder<SearchHit[]>(entries.keys());
     for await (const file of readGitBlobs(root, entries, MAX_CONTEXT_FILE_BYTES, signal, {
       env: LOCAL_GIT,
       textOnly: true,
       maxTotalBytes: MAX_SEARCH_BYTES,
       sizes,
     })) {
-      if (file.status !== "loaded") continue;
       let lines: string[] | undefined;
+      const hits: SearchHit[] = [];
       for (const { request, matches } of results) {
+        if (file.status !== "loaded") break;
         if (request.kind === "read") {
           if (!file.paths.includes(request.value)) continue;
           lines ??= file.content.split(/\r?\n/);
@@ -200,15 +209,19 @@ export async function prepareExploration(
         }
         if (matches.length === MAX_MATCHES || !file.content.includes(request.value)) continue;
         lines ??= file.content.split(/\r?\n/);
-        for (let i = 0; i < lines.length && matches.length < MAX_MATCHES; i++) {
+        let remaining = MAX_MATCHES - matches.length;
+        for (let i = 0; i < lines.length && remaining > 0; i++) {
           const line = lines[i]!;
           const offset = line.indexOf(request.value);
           if (offset < 0) continue;
           const start = Math.max(0, offset - 120);
-          for (const path of file.paths) {
-            matches.push(`${path}:${i + 1}: ${line.slice(start, start + 640)}`);
-            if (matches.length === MAX_MATCHES) break;
-          }
+          hits.push({ matches, excerpt: `${i + 1}: ${line.slice(start, start + 640)}` });
+          remaining--;
+        }
+      }
+      for (const [path, found] of ordered(file.paths, hits)) {
+        for (const { matches, excerpt } of found) {
+          if (matches.length < MAX_MATCHES) matches.push(`${path}:${excerpt}`);
         }
       }
       if (

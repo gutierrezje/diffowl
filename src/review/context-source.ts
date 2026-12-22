@@ -151,15 +151,13 @@ export function createGitContextSource(
         const oid = files.get(path);
         if (oid) entries.set(path, oid);
       }
-      // The selector's priority breaks ties, even when nonadjacent paths share a blob.
-      const results = new Map<string, ContextSourceRead>();
+      const ordered = inPathOrder<ContextSourceRead>(entries.keys());
       for await (const { paths, ...result } of readGitBlobs(root, entries, maxBytes, signal, {
         env,
         textOnly: true,
       })) {
-        for (const path of paths) results.set(path, result);
+        for (const [path, read] of ordered(paths, result)) yield { path, ...read };
       }
-      for (const path of entries.keys()) yield { path, ...results.get(path)! };
     },
     fileModes,
     async *readModules(entries, maxBytes, signal) {
@@ -333,6 +331,22 @@ async function parseModuleList(listing: ReturnType<typeof gitFileEntries>) {
     if (mode !== "160000" && isTsModulePath(path)) modules.set(path, oid);
   }
   return modules;
+}
+
+// Git reads shared blobs once. Restore the caller's path priority as each
+// group arrives, retaining results only for aliases that occur later.
+export function inPathOrder<T>(paths: Iterator<string>) {
+  const pending = new Map<string, T>();
+  let next = paths.next();
+  return function* (aliases: string[], value: T) {
+    for (const path of aliases) pending.set(path, value);
+    while (!next.done && pending.has(next.value)) {
+      const path = next.value;
+      yield [path, pending.get(path)!] as const;
+      pending.delete(path);
+      next = paths.next();
+    }
+  };
 }
 
 // Check sizes before asking Git for contents. Paths sharing an object cost

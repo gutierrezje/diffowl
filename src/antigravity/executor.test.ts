@@ -135,6 +135,9 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
       join(directory, "invalid.ts"),
       Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
     );
+    // Later copies of the first hit must not crowd the contract out of the search window.
+    await put("a.ts", "PRICE_CONTRACT");
+    for (let i = 0; i < 16; i++) await put(`z${i}.ts`, "PRICE_CONTRACT");
     await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
     await git("add", ".");
     await git(
