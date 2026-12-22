@@ -13,6 +13,7 @@ const MAX_IDENTIFIERS = 64;
 const IDENTIFIERS = /[\p{ID_Continue}$]+/gu;
 // Quoted paths and angle-bracket includes can contain spaces and punctuation.
 const PATH_TOKENS = /"([^"]*)"|'([^']*)'|`([^`]*)`|<([^<>]*)>|[\p{ID_Continue}.-]+/gu;
+const BAZEL_ROOTS = new Set(["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "REPO.bazel"]);
 const BAZEL_FILES = new Set(["BUILD", "BUILD.bazel"]);
 const BUILD_FILES = new Set([...BAZEL_FILES, "CMakeLists.txt", "Makefile", "meson.build"]);
 
@@ -24,6 +25,7 @@ interface Directory {
   identifiers: Set<string>;
   buildInputs: Set<string>;
   buildPaths: Set<string>;
+  bazelRoot: string;
 }
 
 /** Treat textual matches as leads. Only the import index resolves references. */
@@ -49,10 +51,12 @@ export async function findRelatedExcerpts(
   const select = (paths: Iterable<string>) => {
     const preferred: string[] = [];
     const siblings: string[] = [];
+    const roots = new Set<string>();
     for (const path of paths) {
       const scope = directories.get(posix.dirname(path));
       if (!scope) continue;
-      const { name, base, ext } = posix.parse(path);
+      const { dir, name, base, ext } = posix.parse(path);
+      if (BAZEL_ROOTS.has(base)) roots.add(dir || ".");
       const build = BUILD_FILES.has(base);
       const sameStem = scope.stems.has(name) || scope.filenames.has(name) || scope.stems.has(base);
       const sibling =
@@ -61,6 +65,15 @@ export async function findRelatedExcerpts(
       if (!build && !sibling) continue;
       const group = build || sameStem ? preferred : siblings;
       if (group.length < MAX_CANDIDATES && include(path)) group.push(path);
+    }
+    // The Git snapshot can contain nested workspaces. Use the nearest marker
+    // even when it sorts after the BUILD file or isn't itself a review candidate.
+    for (const path of preferred) {
+      if (!BAZEL_FILES.has(posix.basename(path))) continue;
+      const dir = posix.dirname(path);
+      let root = dir;
+      while (root !== "." && !roots.has(root)) root = posix.dirname(root);
+      directories.get(dir)!.bazelRoot = root;
     }
     return [...preferred, ...siblings].slice(0, MAX_CANDIDATES);
   };
@@ -99,6 +112,7 @@ function addSourcePath(directories: Map<string, Directory>, path: string) {
         identifiers: new Set(),
         buildInputs: new Set(),
         buildPaths: new Set(),
+        bazelRoot: ".",
       };
       directories.set(parent, scope);
     }
@@ -165,8 +179,10 @@ function findMatches(path: string, content: string, scope: Directory) {
       if (bazel) {
         const label = double ?? single;
         if (!label) continue;
-        const input = bazelInputPath(path, label);
-        if (!input || !scope.buildPaths.has(input)) continue;
+        // A glob can still mention a literal filename, e.g. */config.h.
+        // Keep that textual hint without evaluating the build's glob rules.
+        const input = bazelInputPath(path, label, scope.bazelRoot);
+        if (!input || (!label.includes("*") && !scope.buildPaths.has(input))) continue;
         target = input;
       }
       const base = target.slice(Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\")) + 1);
@@ -192,12 +208,12 @@ function findMatches(path: string, content: string, scope: Directory) {
   return { names, terms, anchors };
 }
 
-function bazelInputPath(path: string, label: string) {
+function bazelInputPath(path: string, label: string, root: string) {
   // //lib/widget is shorthand for //lib/widget:widget. A named repository is external.
   const qualified = /^@{0,2}\/\/([^:]*)(?::(.+))?$/.exec(label);
   if (qualified) {
     const [, pkg = "", target] = qualified;
-    return posix.join(pkg, target ?? posix.basename(pkg));
+    return posix.join(root, pkg, target ?? posix.basename(pkg));
   }
   if (label.startsWith("@") || label.startsWith("/")) return;
   return posix.join(posix.dirname(path), label.replace(/^:/, ""));

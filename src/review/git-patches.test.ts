@@ -88,6 +88,29 @@ describe("Git patches in the default review context", () => {
     ]);
   });
 
+  it("uses staged workspace boundaries and keeps filenames mentioned under wildcard directories", async () => {
+    const { root, git, put } = await createRepository();
+    await put("tools/MODULE.bazel", 'module(name = "tools")\n');
+    await put("tools/BUILD", 'cc_library(deps = ["//lib/widget"])\n');
+    await put("tools/lib/BUILD.bazel", 'cc_library(hdrs = glob(["*/config.h"]))\n');
+    await git("add", ".");
+    await git("commit", "-qm", "base");
+    await put("tools/lib/widget/widget.cc", "int version = 1;\n");
+    await put("tools/lib/linux/config.h", "int platform();\n");
+    await git("add", ".");
+    await rm(join(root, "tools/MODULE.bazel"));
+    const context = await buildReviewContextFromDiff(
+      await loadReviewSnapshot(root, { kind: "staged" }),
+      DiffOwlConfigSchema.parse({}),
+    );
+    expect(
+      Object.fromEntries(context.relatedFiles.map(({ path, reason }) => [path, reason])),
+    ).toEqual({
+      "tools/BUILD": "Mentions widget",
+      "tools/lib/BUILD.bazel": "Mentions config.h",
+    });
+  });
+
   it.each([true, false])(
     "preserves selected patches and Git metadata with quotePath=%s",
     async (quotePath) => {
