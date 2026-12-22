@@ -2,7 +2,7 @@ import { execa } from "execa";
 import { createHash, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import { mkdtempSync, rmSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, realpath, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
   basename,
@@ -401,12 +401,19 @@ async function createIndex(parent: string, original?: string) {
   };
   try {
     const copy = join(scratch, "index");
-    if (original)
-      await copyFile(original, copy).catch((error: NodeJS.ErrnoException) => {
-        // Git treats an absent index in a new repository as empty.
-        if (error.code !== "ENOENT") throw error;
-      });
-    return { path: copy, dispose };
+    const index = { path: copy, dispose };
+    if (!original) return index;
+    try {
+      await copyFile(original, copy);
+    } catch (error) {
+      // Git treats an absent index in a new repository as empty.
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return index;
+      throw error;
+    }
+    // A newer index timestamp can make Git reuse unstaged bytes for a file
+    // with matching stats. Force Git's racy-clean check. Zero disables it.
+    await utimes(copy, 1, 1);
+    return index;
   } catch (error) {
     await dispose();
     throw error;
