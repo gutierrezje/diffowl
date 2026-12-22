@@ -125,6 +125,7 @@ export async function analyzeSource(
       parent.added,
       parent.removed,
       parse,
+      parsed.declarations,
       owners,
       priorPrefixes,
     );
@@ -223,6 +224,7 @@ async function compareOriginal(
   added: Set<number>,
   removed: ReadonlyMap<number, string[]>,
   parse: (text: string) => Promise<ParsedSource | undefined>,
+  currentDeclarations: ParsedSource["declarations"],
   owners: Map<number, Set<string>>,
   priorPrefixes: Map<string, Set<string>>,
 ) {
@@ -251,7 +253,15 @@ async function compareOriginal(
   if (!parsed) return "parse-failed" as const;
   if (!deletedBytes) return parsed;
   const starts = lineStarts(original);
-  for (const { name, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
+  const currentStarts = lineStarts(content);
+  const currentBindings = new Map<string, number[]>();
+  for (const { name, kind, from, bindingFrom } of currentDeclarations) {
+    const key = `${kind}\0${name}`;
+    const lines = currentBindings.get(key) ?? [];
+    lines.push(lineNumber(currentStarts, bindingFrom ?? from));
+    currentBindings.set(key, lines);
+  }
+  for (const { name, kind, from, to, bindingFrom, sharedPrefix } of parsed.declarations) {
     if (sharedPrefix) {
       const line = surviving.get(lineNumber(starts, from))?.anchor;
       if (line !== undefined) {
@@ -271,7 +281,15 @@ async function compareOriginal(
     let first = bindingFrom === undefined ? start : lineNumber(starts, bindingFrom);
     while (first <= last && !surviving.has(first)) first++;
     if (first > last) continue;
-    const { anchor } = surviving.get(first)!;
+    const { anchor: firstAnchor } = surviving.get(first)!;
+    let lastSurvivor = last;
+    while (!surviving.has(lastSurvivor)) lastSurvivor--;
+    const lastAnchor = surviving.get(lastSurvivor)!.anchor;
+    // A retained comment can precede the surviving binding after a decorator is removed.
+    const anchor =
+      currentBindings
+        .get(`${kind}\0${name}`)
+        ?.find((line) => line >= firstAnchor && line <= lastAnchor) ?? firstAnchor;
     const names = owners.get(anchor) ?? new Set<string>();
     names.add(name);
     owners.set(anchor, names);

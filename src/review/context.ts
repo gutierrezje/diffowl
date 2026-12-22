@@ -152,8 +152,9 @@ export async function buildReviewContextFromDiff(
 ): Promise<ReviewContext> {
   const { root, target, diff: diffResult } = snapshot;
   const source = snapshot.source ?? createFilesystemContextSource(root);
-  const reviewableFiles = diffResult.files.filter((file) => shouldReviewFile(file.path, config));
-  const skippedFiles = diffResult.files.filter((file) => !shouldReviewFile(file.path, config));
+  const include = reviewFileFilter(config.include, config.exclude);
+  const reviewableFiles = diffResult.files.filter((file) => include(file.path));
+  const skippedFiles = diffResult.files.filter((file) => !include(file.path));
   const patches =
     diffResult.patches ??
     parseDiffPatches(diffResult.raw, { truncated: !!diffResult.diagnostics?.length });
@@ -206,7 +207,14 @@ export async function buildReviewContextFromDiff(
   const related =
     depth === "shallow"
       ? { files: [], omitted: 0 }
-      : await buildRelatedFileContexts(source, changedFiles, changes, config, diagnostics);
+      : await buildRelatedFileContexts(
+          source,
+          changedFiles,
+          changes,
+          include,
+          reviewFileFilter(config.include, relatedTestExcludes(config.exclude)),
+          diagnostics,
+        );
   const relatedFiles = related.files;
   const truncatedRelatedFiles =
     relatedFiles.filter((file) => file.truncated).length + related.omitted;
@@ -217,9 +225,8 @@ export async function buildReviewContextFromDiff(
     depth === "shallow"
       ? []
       : await buildReferenceContexts(
-          { root, target, diff: diffResult, source },
+          { root, target, diff: diffResult, source, include },
           changedFiles,
-          skippedFiles,
           diagnostics,
           degradations,
         );
@@ -330,21 +337,18 @@ async function buildRelatedFileContexts(
   source: ReviewContextSource,
   files: ChangedFileContext[],
   changes: Map<string, ChangedLines>,
-  config: DiffOwlConfig,
+  include: (path: string) => boolean,
+  includeTest: (path: string) => boolean,
   diagnostics: string[],
 ): Promise<{ files: RelatedFileContext[]; omitted: number }> {
   const seen = new Set(files.map(({ file }) => toPosixGitPath(file.path)));
   const related: RelatedFileContext[] = [];
-  const testScope = {
-    include: config.include,
-    exclude: relatedTestExcludes(config.exclude),
-  };
 
   for (const { file } of files) {
     if (file.status === "deleted") continue;
 
     for (const candidate of testCandidates(toPosixGitPath(file.path))) {
-      if (seen.has(candidate) || !shouldReviewFile(candidate, testScope)) continue;
+      if (seen.has(candidate) || !includeTest(candidate)) continue;
       seen.add(candidate);
 
       const result = await readTextFile(source, candidate);
@@ -365,7 +369,7 @@ async function buildRelatedFileContexts(
       source,
       files,
       changes,
-      (path) => !seen.has(path) && shouldReviewFile(path, config),
+      (path) => !seen.has(path) && include(path),
     );
     return { files: related.concat(supplemental.excerpts), omitted: supplemental.omitted };
   } catch {
@@ -376,18 +380,11 @@ async function buildRelatedFileContexts(
   return { files: related, omitted: 0 };
 }
 
-function shouldReviewFile(
-  path: string,
-  config: Pick<DiffOwlConfig, "include" | "exclude">,
-): boolean {
-  if (LOCKFILE_EXCLUDES.has(basename(path))) return false;
-
-  const include = config.include.length > 0 ? config.include : ["**/*"];
-  if (!include.some((pattern) => picomatch.isMatch(path, pattern))) {
-    return false;
-  }
-
-  return !config.exclude.some((pattern) => picomatch.isMatch(path, pattern));
+function reviewFileFilter(include: string[], exclude: string[]) {
+  const included = picomatch(include.length ? include : ["**/*"]);
+  const excluded = picomatch(exclude);
+  return (path: string) =>
+    !LOCKFILE_EXCLUDES.has(basename(path)) && included(path) && !excluded(path);
 }
 
 async function readTextFile(source: ReviewContextSource, path: string): Promise<ContextSourceRead> {

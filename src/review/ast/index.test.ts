@@ -19,6 +19,18 @@ it("ignores declarations in strings and keeps CRLF source locations in the revie
   expect(analysis.astSymbols).toMatchObject([{ name: "real", startLine: 5, endLine: 6 }]);
 });
 
+it("keeps a Python function when its removed decorator precedes a retained comment", async () => {
+  const analysis = await analyzeSource(
+    "api.py",
+    "# retained explanation\ndef calculate():\n    return 1\n",
+    [],
+    new Map([[1, ["@obsolete"]]]),
+  );
+  expect(analysis.astSymbols).toMatchObject([
+    { name: "calculate", text: "def calculate():\n    return 1", startLine: 2, endLine: 3 },
+  ]);
+});
+
 it("includes only the edited type in a Go declaration group", async () => {
   const source = "package main\ntype (\n  Label string\n  Size int\n)\ntype Price int\n";
   const analysis = await analyzeSource("model.go", source, [4, 6]);

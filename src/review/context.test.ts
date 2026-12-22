@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, symlink, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
@@ -708,6 +708,57 @@ describe("buildReviewContext", () => {
     expect(context.references.map((ref) => ref.term)).toEqual(
       expect.arrayContaining(["orders", "connect"]),
     );
+  });
+
+  it("filters unchanged importers before selecting caller locations and excerpts", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await mkdir("src");
+    await writeFile("src/db.ts", "export const connect = 1;\n");
+    await writeFile("src/secret.ts", 'import "./db.js";\nprivateSetup();\n');
+    await writeFile(
+      "outside.ts",
+      'import { connect } from "./src/db.js";\noutsideSetup(connect);\n',
+    );
+    for (const name of ["excluded", "public"]) {
+      await writeFile("src/" + name + ".ts", 'import "./db.js";\nsetup();\n');
+    }
+    await commitAll(root, "base");
+    await writeFile("src/db.ts", "export const connect = 2;\n");
+    await execa("git", ["add", "src/db.ts"]);
+
+    const snapshot = await loadReviewSnapshot(root, { kind: "staged" });
+    const policy = { ...config, include: ["src/**"], exclude: ["**/secret.ts", "**/excluded.ts"] };
+    const context = await buildReviewContextFromDiff(snapshot, policy);
+    expect(context.references).toMatchObject([
+      {
+        term: "db",
+        matches: [{ path: "src/public.ts", snippet: expect.stringContaining("setup();") }],
+      },
+    ]);
+    expect(renderReviewContext(context)).not.toMatch(
+      /secret\.ts|excluded\.ts|outside\.ts|privateSetup|outsideSetup/,
+    );
+    const unfiltered = await buildReviewContextFromDiff(snapshot, config);
+    expect(renderReviewContext(unfiltered)).toContain("privateSetup()");
+    expect(renderReviewContext(unfiltered)).toContain("outsideSetup(connect)");
+    const repeated = await buildReviewContextFromDiff(snapshot, policy);
+    expect(repeated.references).toEqual(context.references);
+  });
+
+  it("keeps excluded modules in resolution so their callers are not reassigned", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("db.ts", "export const active = true;\n");
+    await writeFile("caller.ts", 'import "./db.js";\n');
+    await commitAll(root, "base");
+    await writeFile("db.tsx", "export const view = 1;\n");
+    await execa("git", ["add", "db.tsx"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, { ...config, exclude: ["db.ts"] });
+    expect(context.changedFiles.map(({ file }) => file.path)).toEqual(["db.tsx"]);
+    expect(context.references).toEqual([]);
+    expect(context.degradations).toEqual([]);
   });
 
   it("finds the only imported export of a short module after four unused exports", async () => {
@@ -2408,9 +2459,13 @@ describe("buildReviewContext", () => {
     await writeFile("lib/Kernel.test.h", "EXCLUDED_TEST");
     await writeFile("lib/other.cpp", '#include "MyKernel.h"\n');
     await writeFile("lib/binary.cpp", 'BINARY\0"Kernel.h"');
-    await symlink("Kernel.h", "lib/link.cpp");
+    await writeFile("lib/link.cpp", "Kernel.h");
     await writeFile("CMakeLists.txt", "add_library(app lib/Kernel.h lib/Kernel.cpp)\n");
-    await commitAll(root, "base");
+    await execa("git", ["add", "."]);
+    // Use a real index symlink without requiring Windows symlink privileges.
+    const { stdout: link } = await execa("git", ["rev-parse", ":lib/link.cpp"]);
+    await execa("git", ["update-index", "--cacheinfo", "120000," + link + ",lib/link.cpp"]);
+    await execa("git", ["commit", "-qm", "base"]);
     await writeFile("lib/Kernel.h", "long run();\n");
     await execa("git", ["add", "lib/Kernel.h"]);
     await writeFile("lib/Kernel.cpp", "UNSTAGED");

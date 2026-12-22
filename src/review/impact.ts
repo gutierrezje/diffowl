@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
-import type { DiffFile, DiffResult } from "../git/diff.js";
+import type { DiffResult } from "../git/diff.js";
 import { getSharedDiffOwlDir } from "../git/state-root.js";
 import {
   asBlobOid,
@@ -58,9 +58,11 @@ type ImpactSnapshot = {
   target: ReviewTarget;
   diff: DiffResult;
   source: ReviewContextSource;
+  include: (path: string) => boolean;
 };
 
 type ImpactGraph = {
+  importers: ReadonlyMap<string, BlobOid>;
   files: ReadonlyMap<string, BlobOid>;
   bindings: ReadonlyMap<BlobOid, ModuleBindings>;
 };
@@ -95,7 +97,6 @@ type PendingReference = {
 export async function buildReferenceContexts(
   snapshot: ImpactSnapshot,
   changedFiles: ChangedFileContext[],
-  skippedFiles: DiffFile[],
   diagnostics: string[],
   degradations: ReviewContextDegradation[] = [],
 ): Promise<ReferenceContext[]> {
@@ -134,7 +135,6 @@ export async function buildReferenceContexts(
       overlayFromDiff(snapshot.diff),
       snapshot.source,
       changedFiles,
-      skippedFiles,
     );
   } catch (error) {
     addDiagnostic(
@@ -179,10 +179,17 @@ async function openImpactGraph(
     await writeTreeFile(impactDir, key, files);
   }
 
+  // All paths participate in module resolution, including files that shadow
+  // other candidates. Only in-scope, unchanged files can supply caller context.
+  const changed = new Set(snapshot.diff.files.map((file) => file.path));
+  const importers = new Map<string, BlobOid>();
   const bindings = new Map<BlobOid, ModuleBindings>();
+  const graph = { files, importers, bindings };
   const checkedOids = new Set<BlobOid>();
   const uncached = new Map<string, BlobOid>();
   for (const [path, oid] of files) {
+    if (!snapshot.include(path)) continue;
+    if (!changed.has(path)) importers.set(path, oid);
     if (checkedOids.has(oid)) continue;
     checkedOids.add(oid);
     signal.throwIfAborted();
@@ -194,7 +201,7 @@ async function openImpactGraph(
     uncached.set(path, oid);
   }
 
-  if (uncached.size === 0) return { files, bindings };
+  if (uncached.size === 0) return graph;
 
   const processRead = async (result: ContextSourceModuleRead, oid: BlobOid): Promise<void> => {
     signal.throwIfAborted();
@@ -236,7 +243,7 @@ async function openImpactGraph(
     if (oid) await processRead(result, oid);
   }
 
-  return { files, bindings };
+  return graph;
 }
 
 function overlayFromDiff(diff: DiffResult): QueryOverlay {
@@ -268,13 +275,11 @@ function overlayFromDiff(diff: DiffResult): QueryOverlay {
 function invertImports(
   graph: ImpactGraph,
   overlay: QueryOverlay,
-  ignoredPaths: ReadonlySet<string>,
 ): ReadonlyMap<string, readonly ImportSiteHit[]> {
   const paths = resolutionPaths(graph, overlay);
   const inverted = new Map<string, ImportSiteHit[]>();
 
-  for (const [importer, oid] of graph.files) {
-    if (ignoredPaths.has(importer)) continue;
+  for (const [importer, oid] of graph.importers) {
     const bindings = graph.bindings.get(oid);
     if (!bindings) continue;
 
@@ -296,13 +301,8 @@ async function referencesFromGraph(
   overlay: QueryOverlay,
   source: ReviewContextSource,
   changedFiles: ChangedFileContext[],
-  skippedFiles: DiffFile[],
 ): Promise<ReferenceContext[]> {
-  const ignoredPaths = new Set([
-    ...changedFiles.map((file) => file.file.path),
-    ...skippedFiles.map((file) => file.path),
-  ]);
-  const inverted = invertImports(graph, overlay, ignoredPaths);
+  const inverted = invertImports(graph, overlay);
   const terms = new Map<string, ReferenceQuery[]>();
   for (const query of referenceQueries(graph, changedFiles, inverted)) {
     if (terms.size >= MAX_REFERENCE_TERMS && !terms.has(query.term)) continue;
