@@ -9,7 +9,8 @@ import {
 import {
   getBranchDiff,
   getCommitComparison,
-  getStagedDiff,
+  getStagedComparison,
+  openStagedIndex,
   parseDiffPatches,
   type DiffFile,
   type DiffPatch,
@@ -72,6 +73,7 @@ export interface LoadedReviewSnapshot {
   mergeBaseCommit: string | null;
   targetCommit: string | null;
   diff: DiffResult;
+  stagedDiffId?: string;
   source: ReviewContextSource;
   /** Facts about the comparison the reviewer needs; never a coverage degradation. */
   notes?: string[];
@@ -82,11 +84,14 @@ export async function buildReviewContext(
   config: DiffOwlConfig,
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
-  return buildReviewContextFromDiff(
-    await loadReviewSnapshot(getProjectRoot(), target),
-    config,
-    depth,
-  );
+  const root = getProjectRoot();
+  const index = target.kind === "staged" ? await openStagedIndex(root) : undefined;
+  try {
+    const snapshot = await loadReviewSnapshot(root, target, index?.path);
+    return await buildReviewContextFromDiff(snapshot, config, depth);
+  } finally {
+    await index?.dispose();
+  }
 }
 
 const MERGE_SCOPE_NOTE =
@@ -95,6 +100,7 @@ const MERGE_SCOPE_NOTE =
 export async function loadReviewSnapshot(
   root: string,
   target: ReviewTarget,
+  indexFile?: string,
 ): Promise<LoadedReviewSnapshot> {
   switch (target.kind) {
     case "staged":
@@ -104,8 +110,8 @@ export async function loadReviewSnapshot(
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff: await getStagedDiff(root),
-        source: createGitContextSource(root, { kind: "staged" }),
+        ...(await getStagedComparison(root, indexFile)),
+        source: createGitContextSource(root, { kind: "staged", indexFile }),
       };
     case "commit":
     case "last-commit": {
@@ -152,7 +158,7 @@ export async function buildReviewContextFromDiff(
 ): Promise<ReviewContext> {
   const { root, target, diff: diffResult } = snapshot;
   const source = snapshot.source ?? createFilesystemContextSource(root);
-  const include = reviewFileFilter(config.include, config.exclude);
+  const include = reviewFileFilter(config);
   const reviewableFiles = diffResult.files.filter((file) => include(file.path));
   const skippedFiles = diffResult.files.filter((file) => !include(file.path));
   const patches =
@@ -212,7 +218,10 @@ export async function buildReviewContextFromDiff(
           changedFiles,
           changes,
           include,
-          reviewFileFilter(config.include, relatedTestExcludes(config.exclude)),
+          reviewFileFilter({
+            include: config.include,
+            exclude: relatedTestExcludes(config.exclude),
+          }),
           diagnostics,
         );
   const relatedFiles = related.files;
@@ -380,9 +389,9 @@ async function buildRelatedFileContexts(
   return { files: related, omitted: 0 };
 }
 
-function reviewFileFilter(include: string[], exclude: string[]) {
-  const included = picomatch(include.length ? include : ["**/*"]);
-  const excluded = picomatch(exclude);
+export function reviewFileFilter(config: Pick<DiffOwlConfig, "include" | "exclude">) {
+  const included = picomatch(config.include.length ? config.include : ["**/*"]);
+  const excluded = picomatch(config.exclude);
   return (path: string) =>
     !LOCKFILE_EXCLUDES.has(basename(path)) && included(path) && !excluded(path);
 }

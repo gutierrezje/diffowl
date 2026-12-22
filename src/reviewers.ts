@@ -24,7 +24,7 @@ function family(id: string): string {
     return "anthropic";
   if (/^(kimi|moonshot)(?:[.:-]|$)/.test(name)) return "moonshot";
   if (/^deepseek(?:[.:-]|$)/.test(name)) return "deepseek";
-  if (/^(gemini|google|neon|carbon|hydrogen|argon)(?:[.:-]|$)/.test(name)) return "google";
+  if (/^(gemini|google|neon|carbon|helium|hydrogen|argon)(?:[.:-]|$)/.test(name)) return "google";
   if (/^(grok|xai)(?:[.:-]|$)/.test(name)) return "xai";
   if (/^composer(?:[.:-]|$)/.test(name)) return "composer";
   if (parts.length && provider) return family(provider);

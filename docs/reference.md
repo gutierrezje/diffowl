@@ -293,7 +293,7 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
 - **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
-- **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. The adapter supports [shallow reviews](how-to.md#antigravity).
+- **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. Other catalog examples include `gemini-4-carbon-high` and `gemini-helium-high`. You can also pair `gemini-helium` with `diffowl reasoning high`.
 
 If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a failed selection through a different reviewer. Upgrade older hook installations before saving a new backend or alias.
 
@@ -308,6 +308,10 @@ When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl p
 DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for migration and prints a warning that names the exact cleanup. DiffOwl no longer writes that key.
 
 ## Backend tool policies
+
+[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 lines or 12,000 characters. A search returns up to 16 matching lines. Shallow reviews skip these requests.
+
+In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
 
 The OpenCode backend allows only the read, grep, and glob tools at the default depth, and no tools at the shallow depth. DiffOwl rejects every OpenCode permission request.
 

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { execa } from "execa";
 import typescript from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseDiff } from "../git/diff.js";
+import { openStagedIndex, parseDiff } from "../git/diff.js";
 import { resetSharedDiffOwlDirForTests } from "../git/state-root.js";
 import * as moduleBindings from "./ast/module-bindings.js";
 import {
@@ -1282,6 +1282,111 @@ describe("buildReviewContext", () => {
     }
   });
 
+  it("retains staged and committed import references in a SHA-256 repository", async () => {
+    const root = await createGitRepository("--object-format=sha256");
+    await writeFile(join(root, "billing.ts"), "export const total = 1;\n");
+    await writeFile(
+      join(root, "consumer.ts"),
+      "import { total } from './billing.js';\nconsole.log(total);\n",
+    );
+    await commitAll(root, "initial");
+    await writeFile(join(root, "billing.ts"), "export const total = 2;\n");
+    await execa("git", ["add", "billing.ts"], { cwd: root });
+    process.chdir(root);
+    for (const kind of ["staged", "last-commit"] as const) {
+      if (kind === "last-commit") await execa("git", ["commit", "-m", "changed"], { cwd: root });
+      const context = await buildReviewContext({ kind }, config);
+      expect(context.references.flatMap((reference) => reference.matches)).toContainEqual(
+        expect.objectContaining({ path: "consumer.ts" }),
+      );
+    }
+  });
+
+  it("keeps the pinned index outside the worktree and preserves the original staged content", async () => {
+    const root = await createGitRepository();
+    await mkdir(join(root, "src", "scratch"), { recursive: true });
+    await writeFile(join(root, "value.ts"), "export const value = 2;\n");
+    await execa("git", ["add", "value.ts"], { cwd: root });
+    process.chdir(join(root, "src"));
+    try {
+      vi.stubEnv("TMPDIR", "scratch");
+      vi.stubEnv("TEMP", "scratch");
+      vi.stubEnv("TMP", "scratch");
+      const index = await openStagedIndex(root);
+      try {
+        const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+        await writeFile(join(root, "value.ts"), "export const value = 3;\n");
+        await execa("git", ["add", "."], { cwd: root });
+        expect((await execa("git", ["ls-files"], { cwd: root })).stdout).toBe("value.ts");
+        expect(snapshot.diff.files.map((file) => file.path)).toEqual(["value.ts"]);
+        expect(await snapshot.source.read("value.ts", 100)).toEqual({
+          status: "loaded",
+          content: "export const value = 2;\n",
+        });
+      } finally {
+        await index.dispose();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses the pinned index for related source and caller excerpts after restaging", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("kernel.cpp", '#include "kernel.h"\nint earlier();\n');
+    await writeFile("caller.ts", 'import "./db.js";\nearlier();\n');
+    await commitAll(root, "base");
+    await writeFile("kernel.h", "int version();\n");
+    await writeFile("db.ts", "export const version = 2;\n");
+    await execa("git", ["add", "."]);
+    const index = await openStagedIndex(root);
+    try {
+      const snapshot = await loadReviewSnapshot(root, { kind: "staged" }, index.path);
+      await writeFile("kernel.cpp", '#include "kernel.h"\nint later();\n');
+      await writeFile("caller.ts", "later();\n");
+      await execa("git", ["add", "."]);
+      const context = await buildReviewContextFromDiff(snapshot, config);
+      expect(context.relatedFiles).toContainEqual(
+        expect.objectContaining({
+          path: "kernel.cpp",
+          content: expect.stringContaining("int earlier();"),
+        }),
+      );
+      expect(context.references).toMatchObject([
+        {
+          term: "db",
+          matches: [{ path: "caller.ts", snippet: expect.stringContaining("earlier();") }],
+        },
+      ]);
+      expect(renderReviewContext(context)).not.toContain("later()");
+    } finally {
+      await index.dispose();
+    }
+  });
+
+  it("keeps a private index out of a linked worktree nested under .git", async () => {
+    const main = await createGitRepository();
+    await execa("git", ["commit", "--allow-empty", "-m", "base"], { cwd: main });
+    const linked = join(main, ".git", "checkouts", "topic");
+    await execa("git", ["worktree", "add", "--detach", linked], { cwd: main });
+    const root = await createGitRepository("--separate-git-dir", join(linked, "metadata"));
+    await writeFile(join(root, "value.ts"), "export const value = 1;\n");
+    await execa("git", ["add", "value.ts"], { cwd: root });
+
+    const stageAll = async () => {
+      await execa("git", ["add", "-A"], { cwd: linked });
+      return (await execa("git", ["ls-files", "-z"], { cwd: linked })).stdout;
+    };
+    const before = await stageAll();
+    const index = await openStagedIndex(root);
+    try {
+      expect(await stageAll()).toBe(before);
+    } finally {
+      await index.dispose();
+    }
+  });
+
   it("keeps stale importers connected across a rename", async () => {
     const root = await createGitRepository();
     await mkdir(join(root, "src"));
@@ -2174,47 +2279,22 @@ describe("buildReviewContext", () => {
   });
 
   it("does not list block-scoped const declarations as file symbols", async () => {
-    const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
-    tempDirs.push(root);
+    const root = await createGitRepository();
+    await mkdir(join(root, "src"));
+    const file = join(root, "src/example.ts");
+    const calculateTotal = (tax: number) =>
+      [
+        "export function calculateTotal(value: number) {",
+        `  const localTax = ${tax};`,
+        "  return value + localTax;",
+        "}",
+        "",
+      ].join("\n");
+    await writeFile(file, calculateTotal(1));
+    await commitAll(root, "initial");
+    await writeFile(file, calculateTotal(2));
+    await execa("git", ["add", "src/example.ts"], { cwd: root });
     process.chdir(root);
-
-    await execa("git", ["init"]);
-    await mkdir("src");
-    await writeFile(
-      "src/example.ts",
-      [
-        "export function calculateTotal(value: number) {",
-        "  const localTax = 1;",
-        "  return value + localTax;",
-        "}",
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    await execa("git", ["add", "."]);
-    await execa("git", [
-      "-c",
-      "user.name=DiffOwl Test",
-      "-c",
-      "user.email=diffowl@example.test",
-      "commit",
-      "-m",
-      "initial",
-    ]);
-
-    await writeFile(
-      "src/example.ts",
-      [
-        "export function calculateTotal(value: number) {",
-        "  const localTax = 2;",
-        "  return value + localTax;",
-        "}",
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    await execa("git", ["add", "src/example.ts"]);
-
     const context = await buildReviewContext({ kind: "staged" }, config);
     const symbols = context.changedFiles[0]!.symbols;
 
@@ -2755,10 +2835,10 @@ describe("buildReviewContext", () => {
   });
 });
 
-async function createGitRepository(): Promise<string> {
+async function createGitRepository(...initArgs: string[]): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
   tempDirs.push(root);
-  await execa("git", ["init"], { cwd: root });
+  await execa("git", ["init", ...initArgs], { cwd: root });
   await execa("git", ["config", "user.name", "DiffOwl Test"], { cwd: root });
   await execa("git", ["config", "user.email", "diffowl@example.test"], { cwd: root });
   return root;

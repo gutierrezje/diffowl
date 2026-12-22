@@ -151,6 +151,7 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
     journal: ReviewExecutionJournal;
   } = {
     ...defaultReviewPipelineDeps,
+    openStagedIndex: async () => ({ path: "test-index", dispose: async () => {} }),
     openReviewCheckout: vi.fn(async (projectRoot: string) => ({
       directory: projectRoot,
       disposable: false,
