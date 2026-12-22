@@ -144,24 +144,29 @@ export async function prepareExploration(
     // paths that appear after the search window in Git's listing.
     const entries = new Map<string, string>();
     const candidates = new Map<string, string>();
+    // Tests get only the room that the implementation leaves.
+    const tests = new Map<string, string>();
     for await (const { mode, path, oid } of gitFileEntries(root, commit, { signal, env })) {
       const requested = wanted.delete(path);
       if (mode === "100644" || mode === "100755") {
         if (requested) entries.set(path, oid);
-        else if (search && candidates.size < MAX_SEARCH_FILES && eligible(path))
-          candidates.set(path, oid);
+        else if (search && eligible(path)) {
+          const group = isTestFile(path) ? tests : candidates;
+          if (group.size < MAX_SEARCH_FILES) group.set(path, oid);
+        }
       }
       if (!wanted.size && (!search || candidates.size + entries.size >= MAX_SEARCH_FILES)) break;
     }
-    // Searches stop at a match limit, so look through the implementation before its tests.
-    const searchable = [...candidates].sort(
-      ([a], [b]) => Number(isTestFile(a)) - Number(isTestFile(b)),
-    );
-    for (const [path, oid] of searchable) {
+    for (const [path, oid] of [...candidates, ...tests]) {
       if (entries.size >= MAX_SEARCH_FILES) break;
       entries.set(path, oid);
     }
-    const selected = await limitBlobs(root, entries, signal);
+    // A search stops at a match limit, so scan tests last, even one requested by path.
+    const selected = new Map(
+      [...(await limitBlobs(root, entries, signal))].sort(
+        ([a], [b]) => Number(isTestFile(a)) - Number(isTestFile(b)),
+      ),
+    );
     for await (const file of readGitModules(root, selected, MAX_CONTEXT_FILE_BYTES, signal, {
       env: LOCAL_GIT,
       textOnly: true,

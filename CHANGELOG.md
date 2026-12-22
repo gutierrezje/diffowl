@@ -12,7 +12,7 @@ increments that may include backward-compatible features and fixes.
 - DiffOwl reviews `.test` and `.spec` files by default. It used to skip them, so a
   change that only weakened tests could pass `diffowl readiness` unread. Projects
   whose `.diffowl.yml` still has the generated `exclude` list get the new default and
-  a notice. **If you edited that list, remove `**/_.test._`and`**/_.spec._` yourself.**
+  a notice. If you edited that list, remove `**/*.test.*` and `**/*.spec.*` yourself.
   Reviews now include more code, including test snapshots, and open branches need a
   new review after upgrading. To keep skipping tests, exclude `**/*.{test,spec}.*`.
 
