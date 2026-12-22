@@ -128,19 +128,23 @@ describe("Git patches in the default review context", () => {
 
   it("matches wildcard directories relative to a package with punctuation", async () => {
     const { root, git, put } = await createRepository();
-    await put("c++/BUILD", 'cc_library(hdrs = glob(["**/linux-*/config.h", "**/version.h"]))\n');
+    await put(
+      "c++/BUILD",
+      'cc_library(hdrs = glob(["**/linux-*/config.h", "**/version.h"]), srcs = glob(["@scope/*/main.cc"]))\n',
+    );
     await put("c++/BUILD.bazel", 'cc_library(hdrs = glob(["**/win-*/config.h"]))\n');
     await git("add", ".");
     await git("commit", "-qm", "base");
     await put("c++/arch/linux-arm/config.h", "int platform();\n");
     await put("c++/version.h", "int version();\n");
+    await put("c++/@scope/lib/main.cc", "int main() {}\n");
     await git("add", ".");
     const context = await buildReviewContextFromDiff(
       await loadReviewSnapshot(root, { kind: "staged" }),
       DiffOwlConfigSchema.parse({}),
     );
     expect(context.relatedFiles.map(({ path, reason }) => [path, reason])).toEqual([
-      ["c++/BUILD", "Mentions config.h, version.h"],
+      ["c++/BUILD", "Mentions config.h, version.h, main.cc"],
     ]);
   });
 
