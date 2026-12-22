@@ -848,6 +848,20 @@ describe("isDocFile", () => {
 });
 
 describe("isDocOnlyDiff", () => {
+  it.each(["renamed", "copied"] as const)(
+    "distinguishes code %s to a documentation path",
+    (status) => {
+      const file = {
+        path: "docs/example.md",
+        oldPath: "src/example.ts",
+        status,
+        additions: 0,
+        deletions: 0,
+      };
+      expect(isDocOnlyDiff({ files: [file], raw: "", summary: "" })).toBe(status === "copied");
+    },
+  );
+
   it("returns false when a documentation-prefixed source file is present", () => {
     expect(
       isDocOnlyDiff({

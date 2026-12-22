@@ -98,7 +98,7 @@ export async function loadReviewSnapshot(
         baseCommit: null,
         mergeBaseCommit: null,
         targetCommit: null,
-        diff: await getStagedDiff(root),
+        diff: await getStagedDiff(root, { includePath }),
         source: createGitContextSource(root, { kind: "staged" }),
       };
     case "commit":
