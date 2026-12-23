@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createVerifiedTransport } from "./connection.js";
 import { ensureServer, defaultServerDependencies } from "./server.js";
+import { netstatConnection } from "./server.test-support.js";
 import { createV2Client } from "./v2-server.js";
 
 it.each(["missing tool", "same process", "replacement", "unrelated image", "web"])(
@@ -46,8 +47,12 @@ it.each(["missing tool", "same process", "replacement", "unrelated image", "web"
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
           if (args[0] === "--version") return { stdout: "1.19.6" };
           const subcommand = scenario === "web" ? "web" : "serve";
-          if (command === "powershell" && args.some((arg) => arg.includes("MSFT_NetTCPConnection")))
-            return { stdout: `11111\r\nC:\\bin\\${image}.exe` };
+          if (command === "netstat" && args.includes("-p")) {
+            if (!clientPort) await once(server, "connection");
+            return { stdout: netstatConnection(port, clientPort, 11111) };
+          }
+          if (command === "powershell" && args.some((arg) => arg.includes("GetOwnerSid")))
+            return { stdout: `C:\\bin\\${image}.exe` };
           if (command === "netstat")
             return { stdout: `TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING ${current}` };
           if (command === "which") return { stdout: "/bin/opencode" };
