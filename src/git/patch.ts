@@ -99,11 +99,15 @@ export function parseDiffPatches(
 }
 
 /**
- * Whether Git reported a content change without its hunks, for example under a `-diff` attribute.
- * Every line inside a hunk has a prefix, so file content cannot start a line with this marker.
+ * Whether Git reported different contents without printing hunks. A `-diff` attribute does this,
+ * and so does a textconv driver that renders both sides alike when the mode or path also changed.
+ * Git prints an index line only when the contents differ. Every line inside a hunk has a prefix,
+ * so file content cannot imitate these headers. A file type change has two sections.
  */
 export function omitsHunks(patch: DiffPatch): boolean {
-  return patch.raw.includes("\nBinary files ");
+  return patch.raw
+    .split(/\n(?=diff --)/)
+    .some((section) => section.includes("\nindex ") && !section.includes("\n@@"));
 }
 
 function parsePatch(

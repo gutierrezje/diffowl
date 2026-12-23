@@ -13,10 +13,12 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
-- `diffowl readiness` no longer reports `ready` when Git printed
-  `Binary files ... differ` for a changed text file and the reviewer never saw the
-  change, as with a `-diff` attribute. Set the file's `diff` attribute or exclude it.
-  Run a new full branch review after upgrading.
+- `diffowl readiness` no longer reports `ready` when Git printed no hunks for a
+  changed text file and the reviewer never saw the change, as with a `-diff`
+  attribute. Set the file's `diff` attribute or exclude it. Run a new full branch
+  review after upgrading.
+- Review reports and JSON output now name each changed file that blocks readiness
+  because it could not be reviewed, with the reason.
 
 ## [0.6.0] - 2026-12-14
 

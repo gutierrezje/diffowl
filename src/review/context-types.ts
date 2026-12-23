@@ -55,6 +55,8 @@ export interface ChangedFileContext {
   changedLocals?: string[];
   astSymbols: AstSymbolContext[];
   content: ChangedFileContent;
+  /** The reviewer did not get this file's change, so the review cannot cover it. */
+  unavailable?: true;
 }
 
 export type ChangedFileContent =

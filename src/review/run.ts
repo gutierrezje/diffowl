@@ -31,6 +31,7 @@ import {
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "./filters.js";
 import {
   formatExcludedCandidateSummary,
+  formatMarkdownCodeSpan,
   renderMarkdown,
   REPORT_SCHEMA_VERSION,
   writeMarkdownReport,
@@ -351,6 +352,17 @@ async function runReviewInCheckout(
         confidenceFilter.dropped,
         changedFileFilter.suppressed.length,
       ),
+    );
+  }
+  const unavailableFiles = reviewContext.changedFiles.flatMap(({ file, content, unavailable }) =>
+    unavailable && content.status === "skipped"
+      ? // A Git path can contain newlines and Markdown syntax.
+        [`${formatMarkdownCodeSpan(JSON.stringify(file.path))} (${content.reason})`]
+      : [],
+  );
+  if (unavailableFiles.length > 0) {
+    diagnostics.push(
+      `Changed files not fully reviewed, which blocks readiness: ${unavailableFiles.join(", ")}`,
     );
   }
   if (diagnostics.length > 0) {

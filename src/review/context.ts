@@ -277,6 +277,7 @@ async function buildChangedFileContext(
 }> {
   const changedLines = lines?.added ?? [];
   if (file.status === "deleted" || mode !== "file") {
+    const unavailable = file.status !== "deleted" && mode === "unavailable";
     return {
       fileContext: {
         file,
@@ -294,12 +295,10 @@ async function buildChangedFileContext(
                 ? "Git submodule"
                 : "Git file mode unavailable",
         },
+        ...(unavailable && { unavailable }),
       },
       diagnostics: [],
-      degradations:
-        file.status !== "deleted" && mode === "unavailable"
-          ? [{ code: "changed-file-unavailable", count: 1 }]
-          : [],
+      degradations: unavailable ? [{ code: "changed-file-unavailable", count: 1 }] : [],
     };
   }
 
@@ -307,7 +306,10 @@ async function buildChangedFileContext(
   const hidesChange =
     read.status === "loaded" && !!lines?.hunksOmitted && !fitsInline(read.content);
   const loaded: ContextSourceRead = hidesChange
-    ? { status: "skipped", reason: "Git printed no hunks, so the change is not shown" }
+    ? {
+        status: "skipped",
+        reason: "Git printed no hunks; set the file's diff attribute to show them, or exclude it",
+      }
     : read;
   if (loaded.status === "skipped") {
     return {
@@ -318,12 +320,9 @@ async function buildChangedFileContext(
         changedLines,
         astSymbols: [],
         content: loaded,
+        unavailable: true,
       },
-      diagnostics: hidesChange
-        ? [
-            `Git treats ${JSON.stringify(file.path)} as binary, so its changed lines were not reviewed. Set its diff attribute to show them, or exclude the file.`,
-          ]
-        : [],
+      diagnostics: [],
       degradations: [{ code: "changed-file-unavailable", count: 1 }],
     };
   }

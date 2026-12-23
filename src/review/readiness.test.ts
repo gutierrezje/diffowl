@@ -1587,7 +1587,8 @@ describe("review readiness", () => {
       });
       if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
       const readiness = await getReadiness({ projectRoot: root, base: "main" });
-      return { patch, context, readiness };
+      const report = await readFile(pipeline.reportPath, "utf8");
+      return { patch, context, readiness, report };
     }
 
     it.each([
@@ -1614,10 +1615,10 @@ describe("review readiness", () => {
       for (const [path, content] of Object.entries(after))
         await writeFile(join(root, path), content);
 
-      const { patch, context, readiness } = await reviewChange();
+      const { patch, context, readiness, report } = await reviewChange();
       expect(patch).toMatch(/^Binary files .* differ$/m);
       expect(context).not.toContain("the diff already shows the changed hunks");
-      expect(context).toContain('Git treats "a.ts" as binary');
+      expect(report).toContain('"a.ts"` (Git printed no hunks');
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
       expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
 
@@ -1637,6 +1638,39 @@ describe("review readiness", () => {
       const { patch, readiness } = await reviewChange();
       expect(patch).toContain("rename to b.ts");
       expect(patch).toContain("Binary files a/a.ts and b/b.ts differ");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+    });
+
+    it("blocks edits a textconv driver hides behind a mode change or rename", async () => {
+      await git("config", "diff.constant.textconv", "echo same; :");
+      await commitBase({
+        ".gitattributes": "*.ts diff=constant\n",
+        "mode.ts": large,
+        "old.ts": `${large}// moved\n`,
+      });
+      await git("mv", "old.ts", "new.ts");
+      await writeFile(join(root, "new.ts"), `${changedLarge}// moved\n`);
+      await writeFile(join(root, "mode.ts"), changedLarge);
+      await git("update-index", "--chmod=+x", "mode.ts");
+      await chmod(join(root, "mode.ts"), 0o755);
+
+      const { patch, readiness, report } = await reviewChange();
+      expect(patch).toContain("new mode 100755");
+      expect(patch).toContain("rename to new.ts");
+      expect(patch).not.toMatch(/^(@@|Binary files) /m);
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=2");
+      expect(report).toContain('"mode.ts"` (Git printed no hunks');
+      expect(report).toContain('"new.ts"` (Git printed no hunks');
+    });
+
+    it("names a file that is also too large to read", async () => {
+      const huge = "// line\n".repeat(80_000);
+      await commitBase({ ".gitattributes": "*.ts -diff\n", "huge.ts": huge });
+      await writeFile(join(root, "huge.ts"), `${huge}// changed\n`);
+
+      const { readiness, report } = await reviewChange();
+      expect(report).toContain('"huge.ts"` (file too large for context');
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
     });
 
