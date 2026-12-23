@@ -31,6 +31,7 @@ import {
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "./filters.js";
 import {
   formatExcludedCandidateSummary,
+  formatMarkdownCodeSpan,
   renderMarkdown,
   REPORT_SCHEMA_VERSION,
   writeMarkdownReport,
@@ -352,6 +353,13 @@ async function runReviewInCheckout(
         changedFileFilter.suppressed.length,
       ),
     );
+  }
+  const binaryPaths = reviewContext.changedFiles
+    .filter((file) => file.content.status === "binary")
+    // A Git path can contain newlines and Markdown syntax.
+    .map((file) => formatMarkdownCodeSpan(JSON.stringify(file.file.path)));
+  if (binaryPaths.length > 0) {
+    diagnostics.push(`Raw binary contents were not reviewed: ${binaryPaths.join(", ")}`);
   }
   if (diagnostics.length > 0) {
     report.diagnostics = diagnostics;
