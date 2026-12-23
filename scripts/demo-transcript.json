@@ -1,0 +1,98 @@
+[
+  {
+    "caption": "A review finds a bug in the last commit.",
+    "steps": [
+      {
+        "command": "diffowl",
+        "output": [["good", "✔ Review complete."], ["warn", "Found 1 warning"], ""],
+        "seconds": 1.2
+      },
+      {
+        "command": "diffowl findings",
+        "output": [
+          "Open findings: 1",
+          "",
+          "ID            Status      Severity  Seen  Location                 Title",
+          [
+            "warn",
+            "fnd_185d603c  open        warning   1x    src/cache.js:30          Convert the TTL from seconds to"
+          ],
+          [
+            "warn",
+            "                                                                   milliseconds"
+          ]
+        ],
+        "seconds": 4
+      }
+    ]
+  },
+  {
+    "caption": "Fix it, and record the command that proves the fix.",
+    "steps": [
+      {
+        "command": "npm test",
+        "output": [["good", "# pass 2"], "# fail 0", ""],
+        "seconds": 1
+      },
+      {
+        "command": "diffowl findings fix fnd_185d603c --format text \\\n    --note \"TTL is now in milliseconds.\" --verified-by \"npm test\"",
+        "output": ["ID: fnd_185d603c-40ab-4dd5-bb70-229997215fac", ["good", "Status: fixed"], ""],
+        "seconds": 1.8
+      },
+      {
+        "command": "diffowl findings",
+        "output": ["No unresolved findings."],
+        "seconds": 2
+      }
+    ]
+  },
+  {
+    "caption": "A later commit brings the bug back. DiffOwl reopens the same finding.",
+    "steps": [
+      {
+        "command": "git log --oneline -1",
+        "output": ["9677e95 feat: delete cache entries", ""],
+        "seconds": 1
+      },
+      {
+        "command": "diffowl",
+        "output": [["good", "✔ Review complete."], ["warn", "Found 1 warning"], ""],
+        "seconds": 1.2
+      },
+      {
+        "command": "diffowl findings",
+        "output": [
+          "Open findings: 1",
+          "",
+          "ID            Status      Severity  Seen  Location                 Title",
+          [
+            "error",
+            "fnd_185d603c  regressed   warning   2x    src/cache.js:29          Preserve the TTL"
+          ],
+          [
+            "error",
+            "                                                                   seconds-to-milliseconds"
+          ],
+          ["error", "                                                                   conversion"]
+        ],
+        "seconds": 4.5
+      }
+    ]
+  },
+  {
+    "caption": "The branch isn't ready until someone handles it.",
+    "steps": [
+      {
+        "command": "diffowl readiness --base main",
+        "output": [
+          ["error", "Not ready: finding blocked."],
+          "Base 97e5f550e41c → HEAD 9677e95870aa",
+          "Blocking findings: 1",
+          "  regressed: diffowl findings show fnd_185d603c-40ab-4dd5-bb70-229997215fac",
+          "Next: Inspect each finding and record a fix or dismissal. Reopen deferred findings first."
+        ],
+        "seconds": 4.5
+      }
+    ]
+  }
+]

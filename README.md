@@ -11,6 +11,10 @@ DiffOwl is an independent reviewer for agent-written code. It reviews a Git chan
 
 DiffOwl is a command-line tool. It reviews changes from any coding agent or person, works with any Git remote, and needs no DiffOwl account.
 
+![Terminal demo. DiffOwl finds a time-unit bug in a commit, and the fix is recorded with the test that proves it. A later commit brings the bug back, so DiffOwl marks the same finding as regressed and reports that the branch is not ready.](docs/demo.gif)
+
+The demo shows real reviews by DiffOwl 0.6.0 and GPT-6 Luna. The waiting time and some output are cut.
+
 ## What DiffOwl is good for
 
 ### A second reviewer that the author doesn't control
@@ -40,6 +44,8 @@ Repeated reviews stay readable. Each report labels a finding as new, existing, o
 ### No service in the middle
 
 The review loop and its state live in your checkout. Reports and findings are files that you and your agents read directly. DiffOwl sends the review context to the backend and model you selected, so your code goes wherever that provider runs.
+
+DiffOwl sets no limit on how many reviews you run. Your provider's usage limits still apply.
 
 ### What DiffOwl does not do
 
