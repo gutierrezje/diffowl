@@ -23,6 +23,9 @@ jobs:
           - os: ubuntu-latest
             node-version: 24.x
             test_timeout_ms: 5000
+          - os: ubuntu-latest
+            node-version: 26.x
+            test_timeout_ms: 5000
           - os: windows-2022
             node-version: 22.14.0
             test_timeout_ms: 15000
