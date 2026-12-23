@@ -1628,11 +1628,11 @@ describe("review readiness", () => {
   it.each([
     ["UTF-16 text", "notes.txt", Buffer.from("\ufeffDrop the users table.\n", "utf16le")],
     ["UTF-16 text without a byte-order mark", "plain.txt", Buffer.from("Drop it.\n", "utf16le")],
+    ["a shell script containing a NUL byte", "deploy.sh", Buffer.from("# \0\nrm -rf build\n")],
     ["a build file containing a NUL byte", "Makefile", Buffer.from("all:\n\techo \0\n")],
-    ["a Bazel workspace file containing a NUL byte", "WORKSPACE", Buffer.from("# \0\n")],
     [
       "a file that Git shows as text despite a late NUL byte",
-      "late.bin",
+      "late.pdf",
       Buffer.from(`${"text\n".repeat(2_000)}\0`),
     ],
     ["source code containing a NUL byte", "query.ts", Buffer.from('export const q = "\0";\n')],

@@ -83,13 +83,14 @@ Review policy version 15 separates changed binary files from files DiffOwl could
 not read. A binary file has no text to review, so it does not block coverage.
 The reviewer still sees its path and status, and the report lists it as not
 reviewed. Coverage of a binary file means only that the reviewer saw that it
-changed. DiffOwl uses Git's own test: a file of any size is binary when its first
-8,000 bytes contain a NUL byte. UTF-16 text with a byte-order mark, and source,
-data, documentation, and build files that DiffOwl recognizes by name, still
-count as unavailable when they contain NUL bytes. So do files whose first NUL
-byte comes later, oversized text, and failed reads. The context manifest gains no new degradation code, because older clients
-that share the state database reject codes they do not know. A review recorded
-as incomplete under an earlier version stays incomplete.
+changed. A file of any size is binary when its extension names a known binary
+format (`src/review/language.ts`) and its first 8,000 bytes contain a NUL byte,
+which is Git's own test. Everything else fails closed: a NUL byte in any other
+format, oversized text, and failed reads still count as unavailable. An unlisted
+binary format needs an entry in that list or an `exclude` rule. The context
+manifest gains no new degradation code, because older clients that share the
+state database reject codes they do not know. A review recorded as incomplete
+under an earlier version stays incomplete.
 
 Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so

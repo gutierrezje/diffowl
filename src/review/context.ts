@@ -10,7 +10,6 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedComparison,
-  isDocFile,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -19,7 +18,7 @@ import {
 } from "../git/diff.js";
 import { analyzeSource, type ParentEdits } from "./ast/index.js";
 import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
-import { languageForPath } from "./language.js";
+import { isBinaryFormat } from "./language.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
@@ -36,7 +35,7 @@ import type {
 } from "./context-types.js";
 import { buildReferenceContexts } from "./impact.js";
 import { nearbyLines } from "./nearby.js";
-import { findRelatedExcerpts, isBuildDefinition } from "./related-context.js";
+import { findRelatedExcerpts } from "./related-context.js";
 import { testCandidates } from "./related-tests.js";
 import type { ReviewTarget } from "./target.js";
 
@@ -424,15 +423,12 @@ async function readTextFile(source: ReviewContextSource, path: string): Promise<
 
 /**
  * Whether a file that `readTextFile` skipped has no text to review. A binary file does not block
- * coverage, so UTF-16 text and NUL bytes in a known text format count as text we failed to read.
+ * coverage, so any other format containing NUL bytes counts as text we failed to read.
  */
 async function isBinaryFile(source: ReviewContextSource, path: string): Promise<boolean> {
-  if (languageForPath(path) !== "" || isDocFile(path) || isBuildDefinition(path)) return false;
+  if (!isBinaryFormat(path)) return false;
   const start = await source.readStart(path, GIT_BINARY_PROBE_BYTES);
-  if (!start?.includes(0)) return false;
-  const utf16 =
-    (start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff);
-  return !utf16;
+  return start?.includes(0) ?? false;
 }
 
 function changedFileContent(
