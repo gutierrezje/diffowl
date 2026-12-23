@@ -7,6 +7,14 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `diffowl publish` posts a branch's readiness to its GitHub pull request as one comment
+  that updates in place, through your own `gh` login. The comment has counts only.
+  `--include-findings` adds titles and locations, and asks a person to confirm on a
+  public repository. Preview with `--dry-run`. Set `publish.attribution: false` to drop
+  the DiffOwl link.
+
 ### Fixed
 
 - `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`

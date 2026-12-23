@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import chalk from "chalk";
 import ora from "ora";
 import { existsSync } from "node:fs";
@@ -155,6 +155,7 @@ import {
   verifyPreExistingFinding,
   type ReadinessOptions,
 } from "./review/readiness.js";
+import { publishBranchReview, type PublishOptions } from "./github/publish.js";
 import { PreExistingComparisonSchema } from "./state/pre-existing.js";
 import { renderReadiness } from "./output/readiness.js";
 import {
@@ -231,7 +232,7 @@ policyCmd
     try {
       result = await acceptPolicyChange(request, {
         // Acknowledgement is a human decision: refuse unless a person is at a terminal.
-        interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        interactive: isInteractiveTerminal(),
         async confirm(change) {
           console.log(
             chalk.bold(
@@ -246,18 +247,7 @@ policyCmd
           console.log(chalk.dim(`  base policy   ${change.base_policy_sha256}`));
           console.log(chalk.dim(`  branch policy ${change.branch_policy_sha256}`));
           console.log(chalk.dim(`  merge base    ${change.merge_base_commit}`));
-          const rl = createInterface({ input: process.stdin, output: process.stdout });
-          try {
-            return (
-              (
-                await rl.question(
-                  chalk.yellow("Type 'accept' to allow reviews under this policy: "),
-                )
-              ).trim() === "accept"
-            );
-          } finally {
-            rl.close();
-          }
+          return confirmByTyping("accept", "to allow reviews under this policy");
         },
       });
     } catch (error) {
@@ -295,6 +285,72 @@ policyCmd
         return;
     }
   });
+
+program
+  .command("publish")
+  .description("Post this branch's readiness to its GitHub pull request as one updating comment")
+  .option(
+    "--pr [number]",
+    "Pull request number; defaults to the current branch's open pull request",
+    parsePullRequestNumber,
+  )
+  .option("--include-findings", "Add finding titles and locations", false)
+  .option("--dry-run", "Print the comment without posting it", false)
+  .option("--depth <depth>", "Expected review context depth: shallow or default")
+  .action(
+    async (options: {
+      pr?: number | true;
+      includeFindings: boolean;
+      dryRun: boolean;
+      depth?: string;
+    }) => {
+      try {
+        const request: PublishOptions = {
+          projectRoot: getProjectRoot(),
+          cwd: process.cwd(),
+          includeFindings: options.includeFindings,
+          dryRun: options.dryRun,
+        };
+        if (options.pr !== undefined && options.pr !== true) request.pullRequest = options.pr;
+        if (options.depth !== undefined) request.depth = parseReviewContextDepth(options.depth);
+        const result = await publishBranchReview(request, {
+          interactive: isInteractiveTerminal(),
+          async confirm({ body, url }) {
+            console.log(body);
+            console.log(
+              chalk.yellow(`\nAnyone can read ${url}. The findings above will be public.`),
+            );
+            return confirmByTyping("publish", "to post this comment");
+          },
+        });
+        switch (result.kind) {
+          case "dry-run":
+            console.log(result.body);
+            console.error(chalk.dim(`Dry run for ${result.url}. Nothing was posted.`));
+            return;
+          case "not-interactive":
+            console.error(
+              chalk.red(
+                "Publishing findings to a public repository requires an interactive terminal. A person must confirm it. Nothing was posted.",
+              ),
+            );
+            process.exitCode = 1;
+            return;
+          case "declined":
+            console.log("Nothing was posted.");
+            process.exitCode = 1;
+            return;
+          case "created":
+          case "updated":
+            console.log(chalk.green(`✓ Comment ${result.kind}: ${result.url}`));
+            return;
+        }
+      } catch (error) {
+        console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+        process.exit(1);
+      }
+    },
+  );
 
 // Default command: review last commit
 program
@@ -2051,6 +2107,26 @@ async function failReview(
     process.exit(0);
   }
   process.exit(exitCode);
+}
+
+function isInteractiveTerminal(): boolean {
+  return process.stdin.isTTY === true && process.stdout.isTTY === true;
+}
+
+async function confirmByTyping(word: string, consequence: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(chalk.yellow(`Type '${word}' ${consequence}: `))).trim() === word;
+  } finally {
+    rl.close();
+  }
+}
+
+function parsePullRequestNumber(value: string): number {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new InvalidArgumentError("Expected a pull request number.");
+  }
+  return Number(value);
 }
 
 async function emitReviewJsonSuccess(input: {

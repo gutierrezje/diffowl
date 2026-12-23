@@ -233,6 +233,28 @@ diffowl readiness --base main --format json
 
 The [agent handoff workflow](agent-handoff.md) has the full loop and adapters for Codex, Claude Code, Cursor, and other agents. `diffowl init` can add the same instructions to `AGENTS.md`. The [readiness contract](readiness-contract.md) defines the policy and its limits.
 
+## Show the result on a GitHub pull request
+
+`diffowl publish` posts the branch's readiness to its pull request as one comment. It needs the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. It does not run a review.
+
+1. Review the branch, push it, and open the pull request.
+
+2. Preview the comment:
+
+   ```bash
+   diffowl publish --dry-run
+   ```
+
+3. Post it:
+
+   ```bash
+   diffowl publish
+   ```
+
+DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment.
+
+The comment holds the result, the commit, and counts. To add the title and location of each finding, use `--include-findings`. On a public repository, a person must confirm that in a terminal, because a finding can describe a bug that is not fixed yet. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
+
 ## Use DiffOwl in scripts and CI
 
 To read a review from a script, ask for the versioned JSON document:

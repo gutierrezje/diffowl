@@ -7,6 +7,7 @@ import {
   resolveDefaultBranchRef,
   withScratchObjectStore,
 } from "../git/diff.js";
+import { isAncestor } from "../git/reachability.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import {
   readPreExistingFinding,
@@ -15,7 +16,7 @@ import {
   type PreExistingComparison,
   type VerificationScope,
 } from "../state/pre-existing.js";
-import type { FindingActor } from "../state/types.js";
+import type { FindingActor, FindingStatus, ReviewSeverity } from "../state/types.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
 import {
@@ -87,8 +88,32 @@ export interface ReadinessResult {
   diagnostic: string | null;
 }
 
+/** What the readiness snapshot holds about the branch beyond its blockers. */
+export interface BranchEvidence {
+  commits: { total: number; covered: number };
+  /** Every actionable finding a review of this branch's commits reported, newest first. */
+  findings: BranchFinding[];
+}
+
+export interface BranchFinding {
+  /** The lifecycle status, or `pre-existing` when a verification exempts it from blocking. */
+  disposition: FindingStatus | "pre-existing";
+  severity: ReviewSeverity;
+  title: string;
+  file: string;
+  line: number;
+}
+
 export async function getReadiness(options: ReadinessOptions): Promise<ReadinessResult> {
   return (await inspectReadiness(options)).result;
+}
+
+/** Readiness and the evidence behind it, from one snapshot. `branch` is null on an error result. */
+export async function getBranchReadiness(
+  options: ReadinessOptions,
+): Promise<{ result: ReadinessResult; branch: BranchEvidence | null }> {
+  const { result, branch } = await inspectReadiness(options);
+  return { result, branch };
 }
 
 export async function verifyPreExistingFinding(
@@ -196,6 +221,7 @@ async function inspectReadiness(options: ReadinessOptions) {
     // Publish finding details only after the database and receipt reads agree.
     const blocking: ReadinessResult["blocking_findings"] = [];
     const verifiedFindings: PreExistingFinding[] = [];
+    const branchFindings: BranchFinding[] = [];
     const evidence = await readStateSnapshot(
       stateDir,
       readReadinessEvidence,
@@ -210,12 +236,16 @@ async function inspectReadiness(options: ReadinessOptions) {
           )
             continue;
           seen.add(finding.id);
-          if (
-            finding.severity === "info" ||
-            finding.status === "fixed" ||
-            finding.status === "dismissed"
-          )
-            continue;
+          if (finding.severity === "info") continue;
+          const branchFinding: BranchFinding = {
+            disposition: finding.status,
+            severity: finding.severity,
+            title: finding.title,
+            file: finding.file,
+            line: finding.line,
+          };
+          branchFindings.push(branchFinding);
+          if (finding.status === "fixed" || finding.status === "dismissed") continue;
           if (finding.status !== "regressed") {
             const scope: VerificationScope = {
               id: finding.id,
@@ -230,6 +260,7 @@ async function inspectReadiness(options: ReadinessOptions) {
             const verified = await readPreExistingFinding(stateDir, scope);
             if (verified) {
               verifiedFindings.push(verified);
+              branchFinding.disposition = "pre-existing";
               continue;
             }
           }
@@ -385,10 +416,15 @@ async function inspectReadiness(options: ReadinessOptions) {
         policyAcceptCommand(base, options.depth),
       );
     }
-    return { result: withReason(result, reason), candidates };
+    const commits = [...ancestry.keys()];
+    const branch: BranchEvidence = {
+      commits: { total: commits.length, covered: commits.filter(covered).length },
+      findings: branchFindings,
+    };
+    return { result: withReason(result, reason), candidates, branch };
   } catch (error) {
     result.diagnostic = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
-    return { result: withReason(result, "operational-error"), candidates };
+    return { result: withReason(result, "operational-error"), candidates, branch: null };
   }
 }
 
@@ -478,16 +514,6 @@ async function findForwardBases(
     ),
   );
   return new Set(forward.filter((candidate) => candidate !== undefined));
-}
-
-async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
-  const result = await execa("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
-    cwd,
-    reject: false,
-  });
-  if (result.exitCode === 0) return true;
-  if (result.exitCode === 1) return false;
-  throw new Error(`git merge-base --is-ancestor failed: ${result.stderr}`.trim());
 }
 
 function selectCoverage(

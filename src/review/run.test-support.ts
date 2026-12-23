@@ -28,6 +28,7 @@ export const config: DiffOwlConfig = {
   context: { depth: "default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
+  publish: { attribution: true },
   timeout: 300,
   min_confidence: "medium",
   include: ["**/*"],

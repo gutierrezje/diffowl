@@ -1,0 +1,406 @@
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { execa } from "execa";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { loadConfigFromRoot } from "../config.js";
+import { getBranchDiff } from "../git/diff.js";
+import { reviewPolicySha256 } from "../review/coverage.js";
+import type { ReviewFinding } from "../review/types.js";
+import { closeStateDatabase, openStateDatabase } from "../state/db.js";
+import { deferFinding, dismissFinding, fixFinding } from "../state/lifecycle.js";
+import { computeDiffHash, updatePersistedReview } from "../state/persist.js";
+import { persistTestReview } from "../state/test-helpers.js";
+import { removeTempDir } from "../test/helpers.js";
+import { COMMENT_MARKER } from "./comment.js";
+import { publishBranchReview, type PublishIo, type PublishOptions } from "./publish.js";
+
+const fakeGhPath = join(import.meta.dirname, "fixtures/fake-gh.mjs");
+const USER_ID = 42;
+
+const CommentSchema = z.object({
+  id: z.number(),
+  body: z.string(),
+  user: z.object({ id: z.number() }).nullable(),
+});
+type Comment = z.output<typeof CommentSchema>;
+
+interface FakeGitHub {
+  userId: number;
+  private: boolean;
+  branches: Record<string, string>;
+  pullRequests: {
+    number: number;
+    state: string;
+    url: string;
+    headRefName: string;
+    headRefOid: string;
+    baseRefName: string;
+  }[];
+  comments: Comment[];
+  failure?: { message: string; code: number };
+  writeFailure?: string;
+}
+
+// The fake is an extensionless script on PATH, which Windows does not run.
+describe.skipIf(process.platform === "win32")("publishing a branch review", () => {
+  let template: string;
+  let initialBase: string;
+  let initialHead: string;
+  let scratch: string;
+  let root: string;
+  let statePath: string;
+  let base: string;
+  let head: string;
+
+  const git = async (...args: string[]) =>
+    (await execa("git", ["-c", "commit.gpgsign=false", ...args], { cwd: root })).stdout;
+
+  async function commit(content: string): Promise<string> {
+    await writeFile(join(root, "price.ts"), content);
+    await git("add", ".");
+    await git("commit", "-m", "change price");
+    return git("rev-parse", "HEAD");
+  }
+
+  beforeAll(async () => {
+    template = await mkdtemp(join(tmpdir(), "diffowl-publish-template-"));
+    root = join(template, "repo");
+    const bin = join(template, "bin");
+    await mkdir(root);
+    await mkdir(bin);
+    await copyFile(fakeGhPath, join(bin, "gh"));
+    await chmod(join(bin, "gh"), 0o755);
+
+    await git("init", "-b", "main");
+    await git("config", "user.email", "test@example.com");
+    await git("config", "user.name", "Publish Test");
+    await writeFile(join(root, ".gitignore"), ".diffowl/\n");
+    initialBase = await commit("export const price = 10;\n");
+    await git("checkout", "-b", "feature");
+    initialHead = await commit("export const price = 12;\n");
+  });
+
+  afterAll(() => removeTempDir(template));
+
+  beforeEach(async () => {
+    scratch = await mkdtemp(join(tmpdir(), "diffowl-publish-"));
+    await cp(template, scratch, { recursive: true });
+    root = join(scratch, "repo");
+    statePath = join(scratch, "github.json");
+    base = initialBase;
+    head = initialHead;
+    vi.stubEnv("PATH", `${join(scratch, "bin")}${delimiter}${process.env["PATH"] ?? ""}`);
+    vi.stubEnv("FAKE_GH_STATE", statePath);
+    await updateGitHub();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await removeTempDir(scratch);
+  });
+
+  function pullRequest(overrides: Partial<FakeGitHub["pullRequests"][number]> = {}) {
+    return {
+      number: 7,
+      state: "OPEN",
+      url: "https://github.com/acme/shop/pull/7",
+      headRefName: "feature",
+      headRefOid: head,
+      baseRefName: "main",
+      ...overrides,
+    };
+  }
+
+  async function updateGitHub(overrides: Partial<FakeGitHub> = {}): Promise<void> {
+    const state: FakeGitHub = {
+      userId: USER_ID,
+      private: false,
+      branches: { main: base },
+      pullRequests: [pullRequest()],
+      comments: [],
+      ...overrides,
+    };
+    await writeFile(statePath, JSON.stringify(state));
+  }
+
+  async function comments(): Promise<Comment[]> {
+    const state = z
+      .object({ comments: z.array(CommentSchema) })
+      .parse(JSON.parse(await readFile(statePath, "utf8")));
+    return state.comments;
+  }
+
+  async function reviewBranch(findings: ReviewFinding[] = []): Promise<string[]> {
+    const stateDir = join(root, ".diffowl");
+    const persisted = await persistTestReview(stateDir, {
+      targetKind: "base",
+      targetRef: "main",
+      baseCommit: base,
+      mergeBaseCommit: base,
+      targetCommit: head,
+      diffHash: computeDiffHash((await getBranchDiff("main", root)).diff.raw),
+      model: "test/model",
+      reasoning: null,
+      depth: "default",
+      sessionId: "test",
+      summary: "Reviewed",
+      findings,
+    });
+    await updatePersistedReview(stateDir, persisted.reviewId, {
+      reportPath: "review.md",
+      coverage: {
+        policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
+        inputVerified: true,
+        untrackedActionableCount: 0,
+      },
+    });
+    return persisted.reconcile.observations.map((observation) => observation.finding.id);
+  }
+
+  function finding(name: string, overrides: Partial<ReviewFinding> = {}): ReviewFinding {
+    return {
+      file: "src/secret-path.ts",
+      line: 3,
+      severity: "error",
+      confidence: "high",
+      title: `Title of ${name}`,
+      body: `Body of ${name}`,
+      evidence: `evidence for ${name}`,
+      ...overrides,
+    };
+  }
+
+  function publish(options: Partial<PublishOptions> = {}, io: Partial<PublishIo> = {}) {
+    return publishBranchReview(
+      { projectRoot: root, includeFindings: false, dryRun: false, ...options },
+      { interactive: false, confirm: () => Promise.reject(new Error("must not ask")), ...io },
+    );
+  }
+
+  it("posts one comment and updates it when published again", async () => {
+    await updateGitHub({ comments: [{ id: 1, body: "Looks good", user: { id: USER_ID } }] });
+    expect(await publish()).toMatchObject({ kind: "created" });
+    const [, first] = await comments();
+    expect(first?.body).toContain(`not ready at \`${head.slice(0, 7)}\` (missing review)`);
+    expect(first?.body).toContain("0 of 1 commit covered");
+
+    await reviewBranch();
+    expect(await publish()).toMatchObject({ kind: "updated" });
+    const after = await comments();
+    expect(after).toHaveLength(2);
+    expect(after[0]?.body).toBe("Looks good");
+    expect(after[1]?.body).toBe(
+      [
+        COMMENT_MARKER,
+        `**DiffOwl:** ready at \`${head.slice(0, 7)}\` · 1 of 1 commit covered · no findings recorded`,
+        "",
+        "<sub>Checked locally with [DiffOwl](https://github.com/gutierrezje/diffowl)</sub>",
+      ].join("\n"),
+    );
+  });
+
+  it("never edits a comment by someone else or one that only quotes the marker", async () => {
+    const others: Comment[] = [
+      { id: 1, body: `${COMMENT_MARKER}\nfrom a teammate`, user: { id: USER_ID + 1 } },
+      { id: 2, body: `${COMMENT_MARKER}\nfrom a deleted account`, user: null },
+      { id: 3, body: `> ${COMMENT_MARKER}\nmy reply`, user: { id: USER_ID } },
+    ];
+    await updateGitHub({ comments: others });
+    expect(await publish()).toMatchObject({ kind: "created" });
+    expect((await comments()).slice(0, 3)).toEqual(others);
+    expect(await comments()).toHaveLength(4);
+  });
+
+  it("counts the branch's actionable findings and keeps their content out of the comment", async () => {
+    const ids = await reviewBranch([
+      finding("fixed"),
+      finding("dismissed"),
+      finding("deferred"),
+      finding("open"),
+      finding("informational", { severity: "info" }),
+    ]);
+    const state = await openStateDatabase(join(root, ".diffowl"));
+    fixFinding(state.db, ids[0]!, {
+      actor: "user",
+      note: "private note",
+      verifiedBy: ["private command"],
+    });
+    dismissFinding(state.db, ids[1]!, { actor: "user", reason: "private reason" });
+    deferFinding(state.db, ids[2]!, { actor: "user", reason: "private reason" });
+    closeStateDatabase(state);
+
+    await publish();
+    const [comment] = await comments();
+    expect(comment?.body).toContain(
+      `not ready at \`${head.slice(0, 7)}\` (finding blocked) · 1 of 1 commit covered · 1 finding fixed · 1 dismissed · 1 open · 1 deferred`,
+    );
+    expect(comment?.body).not.toMatch(/Title of|Body of|evidence|secret-path|private/);
+  });
+
+  describe("--include-findings", () => {
+    const hostile = "x` @octocat <!-- fixes #12\n\n# Heading ``` <img src=x>";
+
+    it("renders model text as one inert code span on a private repository", async () => {
+      await updateGitHub({ private: true });
+      await reviewBranch([finding("hostile", { title: hostile })]);
+      expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
+      const [comment] = await comments();
+      expect(comment?.body.split("\n")).toContain(
+        "- open error: ```` x` @octocat <!-- fixes #12 # Heading ``` <img src=x> ```` in ` src/secret-path.ts:3 `",
+      );
+      expect(comment?.body).not.toContain("Body of");
+    });
+
+    it("needs a person to confirm on a public repository", async () => {
+      await reviewBranch([finding("open")]);
+      expect(await publish({ includeFindings: true })).toEqual({ kind: "not-interactive" });
+      const declined = vi.fn<PublishIo["confirm"]>().mockResolvedValue(false);
+      expect(
+        await publish({ includeFindings: true }, { interactive: true, confirm: declined }),
+      ).toEqual({ kind: "declined" });
+      expect(await comments()).toEqual([]);
+
+      const accepted = vi.fn<PublishIo["confirm"]>().mockResolvedValue(true);
+      await publish({ includeFindings: true }, { interactive: true, confirm: accepted });
+      const [comment] = await comments();
+      expect(comment?.body).toContain("Title of open");
+      expect(accepted.mock.calls[0]?.[0].body).toBe(comment?.body);
+    });
+
+    it("does not ask on a public repository when there is no finding to expose", async () => {
+      await reviewBranch();
+      expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
+    });
+
+    it("keeps a long list within GitHub's comment limit and says what it left out", async () => {
+      await updateGitHub({ private: true });
+      await reviewBranch(
+        Array.from({ length: 40 }, (_, index) =>
+          finding(String(index), { title: `${index} ${"long ".repeat(500)}` }),
+        ),
+      );
+      await publish({ includeFindings: true });
+      const [comment] = await comments();
+      expect(comment!.body.length).toBeLessThan(65_536);
+      expect(comment?.body).toMatch(/- \d+ more not shown/);
+    });
+  });
+
+  it("prints exactly what it would post on a dry run, and posts nothing", async () => {
+    await reviewBranch([finding("open")]);
+    const dryRun = await publish({ dryRun: true, includeFindings: true });
+    expect(await comments()).toEqual([]);
+    await publish({ includeFindings: true }, { interactive: true, confirm: async () => true });
+    const [comment] = await comments();
+    expect(dryRun).toMatchObject({ kind: "dry-run", body: comment?.body });
+  });
+
+  it("omits the attribution when configuration turns it off", async () => {
+    await git("checkout", "main");
+    await writeFile(join(root, ".diffowl.yml"), "publish:\n  attribution: false\n");
+    base = await commit("export const price = 11;\n");
+    await git("checkout", "-B", "feature");
+    head = await commit("export const price = 13;\n");
+    await updateGitHub();
+    await publish();
+    expect((await comments())[0]?.body).not.toContain("<sub>");
+  });
+
+  describe("choosing the pull request", () => {
+    it.each([
+      { name: "none", numbers: [], message: /No open pull request has the head branch feature/ },
+      { name: "several", numbers: [7, 8], message: /Several open pull requests.*7, 8/ },
+    ])("refuses when $name match the branch", async ({ numbers, message }) => {
+      await updateGitHub({ pullRequests: numbers.map((number) => pullRequest({ number })) });
+      await expect(publish()).rejects.toThrow(message);
+      expect(await comments()).toEqual([]);
+    });
+
+    it("uses the named pull request when several match", async () => {
+      await updateGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 8 })] });
+      expect(await publish({ pullRequest: 7 })).toMatchObject({ kind: "created" });
+    });
+
+    it("refuses a detached HEAD without a number, and a merged pull request", async () => {
+      await updateGitHub({ pullRequests: [pullRequest({ state: "MERGED" })] });
+      await expect(publish({ pullRequest: 7 })).rejects.toThrow(/7 is merged/);
+      await git("checkout", "--detach");
+      await expect(publish()).rejects.toThrow(/--pr <number>/);
+    });
+  });
+
+  describe("matching the pull request's commits", () => {
+    it("evaluates readiness against the pull request's own base branch", async () => {
+      await reviewBranch();
+      const stackedBase = head;
+      await git("branch", "stack/one");
+      head = await commit("export const price = 14;\n");
+      await updateGitHub({
+        branches: { main: base, "stack/one": stackedBase },
+        pullRequests: [pullRequest({ baseRefName: "stack/one" })],
+      });
+      await publish();
+      // Against main this would be stale coverage: one of two commits covered.
+      expect((await comments())[0]?.body).toContain("0 of 1 commit covered");
+    });
+
+    it("asks for a fetch when the base tip is not in the checkout", async () => {
+      await updateGitHub({ branches: { main: "1".repeat(40) } });
+      await expect(publish()).rejects.toThrow(/base branch main.*git fetch/);
+    });
+
+    it.each([
+      { name: "ahead", advice: /Push your local commits/ },
+      { name: "behind", advice: /Pull the newer commits/ },
+      { name: "diverged", advice: /have diverged/ },
+      { name: "missing", advice: /does not have that commit/ },
+    ])("refuses when the checkout is $name", async ({ name, advice }) => {
+      if (name === "ahead") await commit("export const price = 15;\n");
+      if (name === "missing") head = "2".repeat(40);
+      if (name === "behind" || name === "diverged") {
+        head = await commit("export const price = 16;\n");
+        await git("reset", "--hard", "HEAD~1");
+      }
+      if (name === "diverged") await commit("export const price = 17;\n");
+      await updateGitHub();
+      await expect(publish()).rejects.toThrow(advice);
+      expect(await comments()).toEqual([]);
+    });
+  });
+
+  it.each([
+    {
+      name: "no login",
+      state: { failure: { message: "To get started", code: 4 } },
+      text: "gh auth login",
+    },
+    {
+      name: "no network",
+      state: { failure: { message: "error connecting to api.github.com", code: 1 } },
+      text: "error connecting to api.github.com",
+    },
+    {
+      name: "no permission",
+      state: { writeFailure: "gh: Resource not accessible (HTTP 403)" },
+      text: "GitHub refused the request",
+    },
+  ])("explains $name and leaves local state unchanged", async ({ state, text }) => {
+    await reviewBranch();
+    await updateGitHub(state);
+    const database = await readFile(join(root, ".diffowl", "state.db"));
+    await expect(publish()).rejects.toThrow(text);
+    expect(await readFile(join(root, ".diffowl", "state.db"))).toEqual(database);
+    expect(await comments()).toEqual([]);
+  });
+
+  it("explains a missing gh", async () => {
+    const { stdout: gitPath } = await execa("which", ["git"]);
+    const bin = join(scratch, "git-only");
+    await mkdir(bin);
+    await execa("ln", ["-s", gitPath, join(bin, "git")]);
+    vi.stubEnv("PATH", bin);
+    await expect(publish()).rejects.toThrow("https://cli.github.com");
+  });
+});

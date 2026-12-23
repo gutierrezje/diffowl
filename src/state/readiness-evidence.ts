@@ -31,6 +31,9 @@ const FindingRowSchema = z.object({
   id: z.string(),
   status: z.enum(["open", "regressed", "deferred", "fixed", "dismissed"]),
   severity: z.enum(["error", "warning", "info"]),
+  title: z.string(),
+  file: z.string(),
+  line: z.number().int(),
   observationId: z.number().int(),
   reviewId: z.string(),
   eventId: z.number().int().nullable(),
@@ -60,7 +63,7 @@ export function readReadinessEvidence(db: SqliteDatabase) {
         };
       }),
     findings: db
-      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId, obs.review_id AS reviewId,
+      .prepare(`SELECT f.id, f.status, obs.severity, obs.title, obs.file, obs.line, obs.id AS observationId, obs.review_id AS reviewId,
       lifecycle.eventId, o.head_commit AS headCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
       LEFT JOIN (

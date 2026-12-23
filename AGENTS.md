@@ -30,6 +30,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 │   ├── config.ts           # .diffowl.yml load/save
 │   ├── opencode/ (AGENTS.md)   # OpenCode SDK integration
 │   ├── git/ (AGENTS.md)        # Git diff / hooks
+│   ├── github/                 # Publish readiness to a pull request via gh
 │   ├── eval/                   # Measured review quality harness
 │   ├── state/                  # Durable findings state (SQLite)
 │   ├── output/                 # JSON contract & findings rendering
@@ -59,6 +60,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Finding fingerprints / durable ids                | `src/state/fingerprint.ts`                              |
 | `--format json` review document                   | `src/output/json.ts`                                    |
 | Findings list/detail CLI rendering                | `src/output/findings.ts`                                |
+| Pull request comment content / publishing         | `src/github/comment.ts`, `src/github/publish.ts`        |
 | Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/`                      |
 | Landing page web fonts (run by hand)              | `scripts/subset-fonts.py`, `docs/fonts/`                |
 
