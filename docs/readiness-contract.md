@@ -95,6 +95,23 @@ block, set the file's `diff` attribute in `.gitattributes` or
 could count such a change as covered, so readiness requires a new checkpoint
 after the upgrade.
 
+Review policy version 15 separates changed binary files from files DiffOwl could
+not read. A binary file has no text to review, so it does not block coverage.
+The reviewer still sees its path and status, and the report says that its raw
+contents were not reviewed, even when a textconv driver gave the reviewer
+converted text. Coverage of a binary file means only that the reviewer saw that
+it changed. A file of any size is binary when its extension names a known binary
+format (`src/review/language.ts`) and its first 8,000 bytes contain a NUL byte,
+which is Git's own test. Everything else fails closed: a NUL byte in any other
+format, oversized text, and failed reads still count as unavailable. The list
+omits formats that can run, such as `.wasm`, `.exe`, and `.jar`, because a
+`ready` result does not say that code went unreviewed. Accepting one takes an
+`exclude` rule, which is a [policy change](#branch-policy-changes) a person must
+acknowledge. Any other unlisted binary format needs an entry in the list or an
+`exclude` rule. The context manifest gains no new degradation code, because
+older clients that share the state database reject codes they do not know. A
+review recorded as incomplete under an earlier version stays incomplete.
+
 Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so
 readiness requires a new checkpoint after the upgrade.

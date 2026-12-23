@@ -576,6 +576,9 @@ function capturedOperation(id: string) {
       async read() {
         return { status: "skipped" as const, reason: "unused" };
       },
+      async readStart() {
+        return undefined;
+      },
       async *readModules() {},
       async listModules() {
         return new Map();

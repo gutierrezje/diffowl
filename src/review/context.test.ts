@@ -93,6 +93,9 @@ describe("buildReviewContext", () => {
       async read() {
         return { status: "loaded", content };
       },
+      async readStart() {
+        return undefined;
+      },
       async listModules(signal) {
         observedSignal = signal;
         return new Map([["src/value.ts", "a".repeat(40)]]);

@@ -1774,6 +1774,153 @@ describe("review readiness", () => {
     });
   });
 
+  // Real image headers contain a NUL within the first few bytes.
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const largeGif = Buffer.concat([Buffer.from("GIF89a\0"), Buffer.alloc(600 * 1024, 0x55)]);
+
+  it("covers binary files alongside code and records that their contents were not reviewed", async () => {
+    await writeFile(join(root, "og-image.png"), png);
+    await writeFile(join(root, "demo.gif"), largeGif);
+    await git("add", ".");
+    await git("commit", "-m", "add images");
+    head = await git("rev-parse", "HEAD");
+
+    let prompt = "";
+    const pipeline = await pipelineReview([], undefined, root, async (_, __, context = "") => {
+      prompt = context;
+    });
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+      coverage: { checkpoint_review_id: pipeline.persisted.reviewId },
+    });
+
+    expect(prompt).toContain("+export const price = 12;");
+    for (const path of ["og-image.png", "demo.gif"]) {
+      expect(prompt).toContain(
+        `### File Context: ${path}\nStatus: added; additions: 0; deletions: 0\n\n_Binary file: raw contents not shown._`,
+      );
+    }
+    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+      'Raw binary contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
+    );
+  });
+
+  it("exempts binary files but blocks hidden text changes in the same review", async () => {
+    await git("config", "diff.word.textconv", "echo converted; cksum <");
+    await writeFile(join(root, ".gitattributes"), "*.docx diff=word\na.ts -diff\n");
+    await writeFile(join(root, "og-image.png"), png);
+    await writeFile(join(root, "guide.docx"), Buffer.from("PK\x03\x04\0\0", "latin1"));
+    await writeFile(join(root, "a.ts"), "// line\n".repeat(400));
+    await git("add", ".");
+    await git("commit", "-m", "add image, document, and hidden source");
+    head = await git("rev-parse", "HEAD");
+
+    let prompt = "";
+    const pipeline = await pipelineReview([], undefined, root, async (_, __, context = "") => {
+      prompt = context;
+    });
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+    expect(prompt).toContain("+converted");
+    const report = await readFile(pipeline.reportPath, "utf8");
+    expect(report).toContain(
+      'Raw binary contents were not reviewed: `"guide.docx"`, `"og-image.png"`',
+    );
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Changed files this review could not cover: `"a\.ts"` \([^`]*\)$/),
+    ]);
+    expect((await readManifest(pipeline.persisted.reviewId))?.degradationCounts).toContainEqual({
+      code: "changed-file-unavailable",
+      count: 1,
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+    });
+  });
+
+  it("keeps a changed runnable binary out of complete coverage when an image is exempt", async () => {
+    await writeFile(join(root, "og-image.png"), png);
+    await writeFile(join(root, "parser.wasm"), Buffer.from("\0asm\x01\0\0\0", "latin1"));
+    await git("add", ".");
+    await git("commit", "-m", "add image and module");
+    head = await git("rev-parse", "HEAD");
+    const pipeline = await pipelineReview();
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+
+    expect((await readManifest(pipeline.persisted.reviewId))?.degradationCounts).toContainEqual({
+      code: "changed-file-unavailable",
+      count: 1,
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+    });
+  });
+
+  it("covers a branch that only modifies, moves, and deletes binary files", async () => {
+    for (const name of ["modified.png", "moved.png", "deleted.png"]) {
+      await writeFile(join(root, name), Buffer.concat([png, Buffer.from(name)]));
+    }
+    await git("add", ".");
+    await git("commit", "-m", "add images");
+    await git("branch", "-f", "main", "HEAD");
+    await writeFile(join(root, "modified.png"), largeGif);
+    await git("mv", "moved.png", "renamed.png");
+    await git("rm", "deleted.png");
+    await git("commit", "-am", "change images");
+    head = await git("rev-parse", "HEAD");
+
+    let prompt = "";
+    const pipeline = await pipelineReview([], undefined, root, async (_, __, context = "") => {
+      prompt = context;
+    });
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "ready",
+    });
+    for (const path of ["modified.png", "renamed.png", "deleted.png"]) {
+      expect(prompt).toContain(`### File Context: ${path}`);
+    }
+    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+      'Raw binary contents were not reviewed: `"modified.png"`, `"renamed.png"`',
+    );
+  });
+
+  it.each([
+    ["UTF-16 text", "notes.txt", Buffer.from("\ufeffDrop the users table.\n", "utf16le")],
+    ["UTF-16 text without a byte-order mark", "plain.txt", Buffer.from("Drop it.\n", "utf16le")],
+    ["a shell script containing a NUL byte", "deploy.sh", Buffer.from("# \0\nrm -rf build\n")],
+    ["a build file containing a NUL byte", "Makefile", Buffer.from("all:\n\techo \0\n")],
+    [
+      "a file that Git shows as text despite a late NUL byte",
+      "late.pdf",
+      Buffer.from(`${"text\n".repeat(2_000)}\0`),
+    ],
+    ["source code containing a NUL byte", "query.ts", Buffer.from('export const q = "\0";\n')],
+    [
+      "oversized source code containing a NUL byte",
+      "large.ts",
+      Buffer.from(`export const q = "\0";\n${"// padding\n".repeat(60_000)}`),
+    ],
+  ])("keeps %s out of complete coverage", async (_, path, content) => {
+    await writeFile(join(root, path), content);
+    await git("add", ".");
+    await git("commit", "-m", "add unreadable text");
+    head = await git("rev-parse", "HEAD");
+    const pipeline = await pipelineReview();
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+
+    expect((await readManifest(pipeline.persisted.reviewId))?.degradationCounts).toContainEqual({
+      code: "changed-file-unavailable",
+      count: 1,
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+    });
+  });
+
   it("reports current-policy truncated input even when an older incompatible publication exists", async () => {
     await writeFile(join(root, ".diffowl.yml"), "context:\n  depth: shallow\n");
     await git("add", ".diffowl.yml");

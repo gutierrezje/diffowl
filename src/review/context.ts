@@ -19,6 +19,7 @@ import {
 } from "../git/diff.js";
 import { analyzeSource, type ParentEdits } from "./ast/index.js";
 import { MAX_CONTEXT_FILE_BYTES, truncateText } from "./context-excerpts.js";
+import { isBinaryFormat } from "./language.js";
 import {
   createFilesystemContextSource,
   createGitContextSource,
@@ -52,6 +53,8 @@ export type {
 export type { ReviewTarget } from "./target.js";
 
 const MAX_FILE_CHARS = 12_000;
+/** Git looks for a NUL byte this far into a file before it prints a patch as text. */
+const GIT_BINARY_PROBE_BYTES = 8_000;
 const NEARBY_LINE_RADIUS = 10;
 const MAX_RELATED_FILE_CHARS = 6_000;
 const MAX_INLINE_FILE_CHARS = 2_000;
@@ -313,6 +316,7 @@ async function buildChangedFileContext(
       }
     : read;
   if (loaded.status === "skipped") {
+    const binary = await isBinaryFile(source, file.path);
     return {
       fileContext: {
         file,
@@ -320,11 +324,11 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: loaded,
-        unavailable: true,
+        content: binary ? { status: "binary" } : loaded,
+        ...(!binary && { unavailable: true }),
       },
       diagnostics: [],
-      degradations: [{ code: "changed-file-unavailable", count: 1 }],
+      degradations: binary ? [] : [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
 
@@ -419,9 +423,19 @@ export function reviewFileFilter(config: Pick<DiffOwlConfig, "include" | "exclud
 async function readTextFile(source: ReviewContextSource, path: string): Promise<ContextSourceRead> {
   const raw = await source.read(path, MAX_CONTEXT_FILE_BYTES);
   if (raw.status === "skipped") return raw;
-  if (raw.content.includes("\0")) return { status: "skipped", reason: "binary file" };
+  if (raw.content.includes("\0")) return { status: "skipped", reason: "not readable as text" };
 
   return raw;
+}
+
+/**
+ * Whether a file that `readTextFile` skipped has no text to review. A binary file does not block
+ * coverage, so any other format containing NUL bytes counts as text we failed to read.
+ */
+async function isBinaryFile(source: ReviewContextSource, path: string): Promise<boolean> {
+  if (!isBinaryFormat(path)) return false;
+  const start = await source.readStart(path, GIT_BINARY_PROBE_BYTES);
+  return start?.includes(0) ?? false;
 }
 
 function changedFileContent(
