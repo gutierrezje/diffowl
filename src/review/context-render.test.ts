@@ -110,6 +110,16 @@ describe("renderReviewContextDocument input budget", () => {
     expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
   });
 
+  it("keeps a full copy that is the only view of a change without hunks", () => {
+    const context = budgetContext();
+    context.diff.raw =
+      "diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\nBinary files a/src/a.ts and b/src/a.ts differ\n";
+    const rendered = renderReviewContextDocument(context, { maxChars: 1 });
+
+    expect(rendered.text).toContain("FILE_COPY");
+    expect(rendered.text).not.toContain("BIG_RELATED");
+  });
+
   it("omits nothing without a budget", () => {
     const rendered = renderReviewContextDocument(budgetContext());
 

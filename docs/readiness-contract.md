@@ -79,6 +79,20 @@ under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
 
+Review policy version 16 blocks coverage when Git reports a content change to a
+text file without printing its hunks. Git prints only `Binary files ... differ`
+when a file has the `-diff` attribute, or when text replaces a binary file. The
+reviewer then sees neither the changed lines nor a reason to look for them, so
+DiffOwl records `changed-file-unavailable` and names the file in a diagnostic.
+A file small enough to show in full does not block, and the input budget cannot
+omit that copy. Renames without edits, mode changes, and empty files have no
+hidden lines and do not block. A deleted file does not block either: the
+reviewer sees that it was removed, but not its former contents. To clear the
+block, set the file's `diff` attribute in `.gitattributes` or
+`.git/info/attributes` and review again, or exclude the file. Earlier reviews
+could count such a change as covered, so readiness requires a new checkpoint
+after the upgrade.
+
 Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so
 readiness requires a new checkpoint after the upgrade.

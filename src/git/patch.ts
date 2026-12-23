@@ -98,6 +98,14 @@ export function parseDiffPatches(
   return patches;
 }
 
+/**
+ * Whether Git reported a content change without its hunks, for example under a `-diff` attribute.
+ * Every line inside a hunk has a prefix, so file content cannot start a line with this marker.
+ */
+export function omitsHunks(patch: DiffPatch): boolean {
+  return patch.raw.includes("\nBinary files ");
+}
+
 function parsePatch(
   raw: string,
   truncated: boolean,

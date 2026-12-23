@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -1562,6 +1562,106 @@ describe("review readiness", () => {
     expect(result).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
     expect(result.diagnostic).toEqual(expect.stringContaining("changed-file-unavailable"));
     expect(result.diagnostic).toEqual(expect.stringContaining(pipeline.persisted.reviewId));
+  });
+
+  describe("when Git prints no hunks for a changed text file", () => {
+    const lines = Array.from({ length: 400 }, (_, index) => `// line ${index}`);
+    const large = `${lines.join("\n")}\n`;
+    const changedLarge = large.replace("// line 200\n", "// CHANGED\n");
+
+    async function commitBase(files: Record<string, string>) {
+      for (const [path, content] of Object.entries(files))
+        await writeFile(join(root, path), content);
+      await git("add", ".");
+      await git("commit", "-m", "add fixtures");
+      await git("branch", "-f", "main", "HEAD");
+    }
+
+    async function reviewChange() {
+      await git("add", ".");
+      await git("commit", "-m", "change fixtures");
+      const patch = await git("diff", "main", "HEAD");
+      let context = "";
+      const pipeline = await pipelineReview([], undefined, undefined, async (_, __, rendered) => {
+        context = rendered ?? "";
+      });
+      if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+      const readiness = await getReadiness({ projectRoot: root, base: "main" });
+      return { patch, context, readiness };
+    }
+
+    it.each([
+      {
+        change: "a modified file marked -diff",
+        attributes: "a.ts -diff\n",
+        before: { "a.ts": large },
+        after: { "a.ts": changedLarge },
+      },
+      {
+        change: "an added file marked -diff",
+        attributes: "a.ts -diff\n",
+        before: {},
+        after: { "a.ts": large },
+      },
+      {
+        change: "a binary file replaced by text",
+        attributes: "",
+        before: { "a.ts": "\0binary\n" },
+        after: { "a.ts": large },
+      },
+    ])("blocks $change until Git shows its hunks", async ({ attributes, before, after }) => {
+      await commitBase({ ".gitattributes": attributes, ...before });
+      for (const [path, content] of Object.entries(after))
+        await writeFile(join(root, path), content);
+
+      const { patch, context, readiness } = await reviewChange();
+      expect(patch).toMatch(/^Binary files .* differ$/m);
+      expect(context).not.toContain("the diff already shows the changed hunks");
+      expect(context).toContain('Git treats "a.ts" as binary');
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
+
+      await mkdir(join(root, ".git", "info"), { recursive: true });
+      await writeFile(join(root, ".git", "info", "attributes"), "a.ts diff\n");
+      await pipelineReview();
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("blocks a file that is renamed and edited", async () => {
+      await commitBase({ ".gitattributes": "*.ts -diff\n", "a.ts": large });
+      await git("mv", "a.ts", "b.ts");
+      await writeFile(join(root, "b.ts"), changedLarge);
+
+      const { patch, readiness } = await reviewChange();
+      expect(patch).toContain("rename to b.ts");
+      expect(patch).toContain("Binary files a/a.ts and b/b.ts differ");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+    });
+
+    it("accepts changes that are complete without hunks", async () => {
+      await commitBase({
+        ".gitattributes": "*.ts -diff\n",
+        "renamed.ts": large,
+        "mode.ts": changedLarge,
+        "small.ts": "export const small = 1;\n",
+        "emptied.ts": `${large}// emptied\n`,
+      });
+      await git("mv", "renamed.ts", "moved.ts");
+      await git("update-index", "--chmod=+x", "mode.ts");
+      await chmod(join(root, "mode.ts"), 0o755);
+      await writeFile(join(root, "small.ts"), "export const small = 2;\n");
+      await writeFile(join(root, "emptied.ts"), "");
+      await writeFile(join(root, "empty.ts"), "");
+
+      const { patch, context, readiness } = await reviewChange();
+      expect(patch).toContain("rename to moved.ts");
+      expect(patch).toContain("new mode 100755");
+      expect(patch).toContain("Binary files a/small.ts and b/small.ts differ");
+      expect(context).toContain("export const small = 2;");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
+    });
   });
 
   it("reports current-policy truncated input even when an older incompatible publication exists", async () => {

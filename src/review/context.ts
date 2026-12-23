@@ -10,6 +10,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedComparison,
+  omitsHunks,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -302,7 +303,12 @@ async function buildChangedFileContext(
     };
   }
 
-  const loaded = await readTextFile(source, file.path);
+  const read = await readTextFile(source, file.path);
+  const hidesChange =
+    read.status === "loaded" && !!lines?.hunksOmitted && !fitsInline(read.content);
+  const loaded: ContextSourceRead = hidesChange
+    ? { status: "skipped", reason: "Git printed no hunks, so the change is not shown" }
+    : read;
   if (loaded.status === "skipped") {
     return {
       fileContext: {
@@ -313,7 +319,11 @@ async function buildChangedFileContext(
         astSymbols: [],
         content: loaded,
       },
-      diagnostics: [],
+      diagnostics: hidesChange
+        ? [
+            `Git treats ${JSON.stringify(file.path)} as binary, so its changed lines were not reviewed. Set its diff attribute to show them, or exclude the file.`,
+          ]
+        : [],
       degradations: [{ code: "changed-file-unavailable", count: 1 }],
     };
   }
@@ -448,17 +458,20 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
   // A pure copy has no hunks, so the destination is the only source of its code.
   if (file.status === "copied" && file.additions === 0 && file.deletions === 0) return true;
 
-  const totalLines = content.split("\n").length;
-  if (content.length <= MAX_INLINE_FILE_CHARS && totalLines <= MAX_INLINE_FILE_LINES) {
-    return true;
-  }
+  if (fitsInline(content)) return true;
 
   if (file.status === "added" || file.status === "copied") {
     return false;
   }
 
   const changedLineCount = file.additions + file.deletions;
-  return changedLineCount / totalLines >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
+  return changedLineCount / content.split("\n").length >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
+}
+
+function fitsInline(content: string): boolean {
+  return (
+    content.length <= MAX_INLINE_FILE_CHARS && content.split("\n").length <= MAX_INLINE_FILE_LINES
+  );
 }
 
 interface ChangedLines {
@@ -468,6 +481,7 @@ interface ChangedLines {
   edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
+  hunksOmitted: boolean;
 }
 
 /** Add deletion anchors and edited text to the paths and added lines resolved by Git's patch parser. */
@@ -479,6 +493,7 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
       anchors: [],
       edits: [],
       removed: new Map(),
+      hunksOmitted: omitsHunks(patch),
     };
     let newLine: number | undefined;
     let combinedParentCount: number | undefined;

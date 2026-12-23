@@ -25,6 +25,7 @@ import {
 } from "./patch.js";
 
 export {
+  omitsHunks,
   parseDiff,
   parseDiffPatches,
   parseGitDiffLine,
