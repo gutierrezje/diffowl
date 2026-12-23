@@ -10,7 +10,7 @@ increments that may include backward-compatible features and fixes.
 ### Fixed
 
 - A branch that adds or changes a binary file, such as an image, can now reach `ready`.
-  The report lists binary files whose contents were not reviewed. Text that DiffOwl
+  The report lists binary files whose raw contents were not reviewed. Text that DiffOwl
   can't read and formats that can run, such as `.wasm`, still block. The review policy version changes, so branches need a new
   full review after upgrading.
 - `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`

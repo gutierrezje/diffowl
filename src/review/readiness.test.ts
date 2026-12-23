@@ -1588,11 +1588,11 @@ describe("review readiness", () => {
     expect(prompt).toContain("+export const price = 12;");
     for (const path of ["og-image.png", "demo.gif"]) {
       expect(prompt).toContain(
-        `### File Context: ${path}\nStatus: added; additions: 0; deletions: 0\n\n_Binary file: contents not reviewed._`,
+        `### File Context: ${path}\nStatus: added; additions: 0; deletions: 0\n\n_Binary file: raw contents not shown._`,
       );
     }
     expect(await readFile(pipeline.reportPath, "utf8")).toContain(
-      'Binary file contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
+      'Raw binary contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
     );
   });
 
@@ -1640,7 +1640,7 @@ describe("review readiness", () => {
       expect(prompt).toContain(`### File Context: ${path}`);
     }
     expect(await readFile(pipeline.reportPath, "utf8")).toContain(
-      'Binary file contents were not reviewed: `"modified.png"`, `"renamed.png"`',
+      'Raw binary contents were not reviewed: `"modified.png"`, `"renamed.png"`',
     );
   });
 

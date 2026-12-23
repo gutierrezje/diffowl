@@ -153,7 +153,7 @@ export function renderReviewContextDocument(
     if (fileContext.content.status === "skipped") {
       lines.push(`_File content skipped: ${fileContext.content.reason}._`);
     } else if (fileContext.content.status === "binary") {
-      lines.push("_Binary file: contents not reviewed._");
+      lines.push("_Binary file: raw contents not shown._");
     } else {
       const render = fileContext.content.render;
       switch (shallow && render === "nearby" ? "diff-only" : render) {

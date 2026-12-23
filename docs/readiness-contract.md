@@ -81,9 +81,10 @@ no coverage.
 
 Review policy version 15 separates changed binary files from files DiffOwl could
 not read. A binary file has no text to review, so it does not block coverage.
-The reviewer still sees its path and status, and the report lists it as not
-reviewed. Coverage of a binary file means only that the reviewer saw that it
-changed. A file of any size is binary when its extension names a known binary
+The reviewer still sees its path and status, and the report says that its raw
+contents were not reviewed, even when a textconv driver gave the reviewer
+converted text. Coverage of a binary file means only that the reviewer saw that
+it changed. A file of any size is binary when its extension names a known binary
 format (`src/review/language.ts`) and its first 8,000 bytes contain a NUL byte,
 which is Git's own test. Everything else fails closed: a NUL byte in any other
 format, oversized text, and failed reads still count as unavailable. The list
