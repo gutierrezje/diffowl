@@ -245,11 +245,13 @@ async function readReviewDiff(
     const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
       ...(sourceEnv && { env: sourceEnv }),
     });
-    const truncated = diagnostics.length > 0;
-    const patches = parseDiffPatches(stdout, { truncated });
     // The output limit can cut the last patch where it happens to match the driver's version.
-    if (truncated) patches.pop();
-    const unconverted = new Map(patches.map((patch) => [patch.file.path, patch.raw]));
+    const complete = diagnostics.length
+      ? stdout.slice(0, stdout.lastIndexOf("\ndiff --") + 1)
+      : stdout;
+    const unconverted = new Map(
+      parseDiffPatches(complete).map((patch) => [patch.file.path, patch.raw]),
+    );
     for (const patch of diff.patches ?? []) {
       if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
     }

@@ -1711,6 +1711,18 @@ describe("review readiness", () => {
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
     });
 
+    it("accepts a complete file before the patch the output limit cut short", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({ ".gitattributes": "*.test.ts diff=partial\n", "a.ts": large });
+      await writeFile(join(root, "a.ts"), changedLarge);
+      // The limit falls inside the only line of this excluded file, so the parser drops its patch.
+      await writeFile(join(root, "z.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
+
+      const { context, readiness } = await reviewChange();
+      expect(context).toContain("+// CHANGED");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
+    });
+
     it("accepts files a textconv driver leaves alone or that are shown in full", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
       await commitBase({
