@@ -361,9 +361,9 @@ async function runReviewInCheckout(
       : [],
   );
   if (unavailableFiles.length > 0) {
-    diagnostics.push(
-      `Changed files not fully reviewed, which blocks readiness: ${unavailableFiles.join(", ")}`,
-    );
+    const diagnostic = `Changed files this review could not cover: ${unavailableFiles.join(", ")}`;
+    diagnostics.push(diagnostic);
+    input.onWarning?.(diagnostic);
   }
   if (diagnostics.length > 0) {
     report.diagnostics = diagnostics;

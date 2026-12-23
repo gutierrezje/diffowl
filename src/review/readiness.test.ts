@@ -43,6 +43,7 @@ describe("review readiness", () => {
   let root: string;
   let base: string;
   let head: string;
+  let warnings: string[];
   const git = async (...args: string[]) =>
     (
       await execa("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=", ...args], {
@@ -75,6 +76,7 @@ describe("review readiness", () => {
     await cp(template, root, { recursive: true });
     base = initialBase;
     head = initialHead;
+    warnings = [];
   });
 
   afterEach(async () => {
@@ -1137,6 +1139,7 @@ describe("review readiness", () => {
         diffOwlDir: join(root, ".diffowl"),
         timings: [],
         persistEmptyDiff: false,
+        onWarning: (message) => warnings.push(message),
         executor: {
           assignment,
           async execute(options) {
@@ -1619,6 +1622,7 @@ describe("review readiness", () => {
       expect(patch).toMatch(/^Binary files .* differ$/m);
       expect(context).not.toContain("the diff already shows the changed hunks");
       expect(report).toContain('"a.ts"` (Git printed no hunks');
+      expect(warnings).toEqual([expect.stringContaining('"a.ts"` (Git printed no hunks')]);
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
       expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
 

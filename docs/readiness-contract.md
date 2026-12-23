@@ -84,8 +84,8 @@ text file without printing its hunks. Git prints only `Binary files ... differ`
 when a file has the `-diff` attribute, or when text replaces a binary file. It
 prints only a header when a textconv driver renders both sides alike and the
 file's mode or path also changed. DiffOwl records these files as
-`changed-file-unavailable`. The report's diagnostics name every changed file that
-blocks coverage, with the reason.
+`changed-file-unavailable`. The report's diagnostics name each file recorded under
+that code, with the reason.
 A file small enough to show in full does not block, and the input budget cannot
 omit that copy. Renames without edits, mode changes, and empty files have no
 hidden lines and do not block. A deleted file does not block either: the
