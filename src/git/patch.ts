@@ -29,6 +29,8 @@ export interface DiffPatch {
   raw: string;
   changedLines: number[];
   destinationMode?: string;
+  /** A textconv driver changed how Git printed this patch. */
+  converted?: true;
 }
 
 export function parseDiff(
@@ -99,12 +101,12 @@ export function parseDiffPatches(
 }
 
 /**
- * Whether Git reported different contents without printing hunks. A `-diff` attribute does this,
- * and so does a textconv driver that renders both sides alike when the mode or path also changed.
- * Git prints an index line only when the contents differ. Every line inside a hunk has a prefix,
+ * Whether the patch may not show the whole change. A textconv driver can drop or rewrite lines,
+ * and a `-diff` attribute makes Git report different contents without printing hunks. Git prints an index line only when the contents differ. Every line inside a hunk has a prefix,
  * so file content cannot imitate these headers. A file type change has two sections.
  */
-export function omitsHunks(patch: DiffPatch): boolean {
+export function hidesChange(patch: DiffPatch): boolean {
+  if (patch.converted) return true;
   return patch.raw
     .split(/\n(?=diff --)/)
     .some((section) => section.includes("\nindex ") && !section.includes("\n@@"));

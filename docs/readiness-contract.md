@@ -79,13 +79,13 @@ under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
 
-Review policy version 16 blocks coverage when Git reports a content change to a
-text file without printing its hunks. Git prints only `Binary files ... differ`
-when a file has the `-diff` attribute, or when text replaces a binary file. It
-prints only a header when a textconv driver renders both sides alike and the
-file's mode or path also changed. DiffOwl records these files as
-`changed-file-unavailable`. The report's diagnostics name each file recorded under
-that code, with the reason.
+Review policy version 16 blocks coverage when Git's diff may not show the whole
+change to a text file. Git prints only `Binary files ... differ` when a file has
+the `-diff` attribute, or when text replaces a binary file. A textconv driver can
+drop or rewrite lines. The reviewer still gets the driver's output, but DiffOwl
+also collects the diff without conversion and blocks a file whose two patches
+differ. DiffOwl records these files as `changed-file-unavailable`. The report's
+diagnostics name each file recorded under that code, with the reason.
 A file small enough to show in full does not block, and the input budget cannot
 omit that copy. Renames without edits, mode changes, and empty files have no
 hidden lines and do not block. A deleted file does not block either: the

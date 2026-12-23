@@ -25,7 +25,7 @@ import {
 } from "./patch.js";
 
 export {
-  omitsHunks,
+  hidesChange,
   parseDiff,
   parseDiffPatches,
   parseGitDiffLine,
@@ -240,6 +240,21 @@ async function readReviewDiff(
       "Git is missing a patch for an included change. Check the repository's textconv drivers.",
     );
   }
+  if (await hasTextconvDriver(cwd)) {
+    // The reviewer keeps the driver's output. The unconverted patch only shows where it differs.
+    const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
+      ...(sourceEnv && { env: sourceEnv }),
+    });
+    const unconverted = new Map(
+      parseDiffPatches(stdout, { truncated: diagnostics.length > 0 }).map((patch) => [
+        patch.file.path,
+        patch.raw,
+      ]),
+    );
+    for (const patch of diff.patches ?? []) {
+      if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
+    }
+  }
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
@@ -293,6 +308,18 @@ async function readReviewDiff(
   } finally {
     await scratch.dispose();
   }
+}
+
+async function hasTextconvDriver(cwd: string | undefined): Promise<boolean> {
+  const result = await execa(
+    "git",
+    ["config", "--name-only", "--get-regexp", "^diff[.].*[.]textconv$"],
+    { cwd: cwd ?? process.cwd(), reject: false },
+  );
+  // Exit 1 means no driver is configured.
+  if (result.exitCode === 1) return false;
+  if (result.failed) throw result;
+  return true;
 }
 
 function removedSourceEntry(line: Buffer, includePath: IncludePath): Buffer | undefined {
@@ -645,6 +672,7 @@ function separateRawRecords(onRecord: (line: Buffer) => void): Transform {
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
  * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
  * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ * `readReviewDiff` marks patches a driver changed, because they may not show the whole change.
  * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(

@@ -10,7 +10,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedComparison,
-  omitsHunks,
+  hidesChange,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -303,12 +303,13 @@ async function buildChangedFileContext(
   }
 
   const read = await readTextFile(source, file.path);
-  const hidesChange =
-    read.status === "loaded" && !!lines?.hunksOmitted && !fitsInline(read.content);
-  const loaded: ContextSourceRead = hidesChange
+  const changeUnseen =
+    read.status === "loaded" && !!lines?.changeHidden && !fitsInline(read.content);
+  const loaded: ContextSourceRead = changeUnseen
     ? {
         status: "skipped",
-        reason: "Git printed no hunks; set the file's diff attribute to show them, or exclude it",
+        reason:
+          "Git's diff does not show the whole change; set the file's diff attribute to show it, or exclude the file",
       }
     : read;
   if (loaded.status === "skipped") {
@@ -335,13 +336,10 @@ async function buildChangedFileContext(
     lines?.removed,
     lines?.parents,
   );
-  const content = changedFileContent(
-    file,
-    loaded.content,
-    anchors,
-    analysis.astSymbols.length,
-    depth,
-  );
+  // Symbol excerpts follow the visible hunks, so only a full copy covers a hidden change.
+  const content: Extract<ChangedFileContent, { status: "loaded" }> = lines?.changeHidden
+    ? { status: "loaded", render: "full", text: loaded.content, truncated: false }
+    : changedFileContent(file, loaded.content, anchors, analysis.astSymbols.length, depth);
   const degradations = analysis.degradations;
   if (content.truncated && (content.render === "full" || content.render === "nearby")) {
     degradations.push({ code: "changed-file-truncated", count: 1 });
@@ -480,7 +478,8 @@ interface ChangedLines {
   edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
-  hunksOmitted: boolean;
+  /** The patch may not show the whole change. */
+  changeHidden: boolean;
 }
 
 /** Add deletion anchors and edited text to the paths and added lines resolved by Git's patch parser. */
@@ -492,7 +491,7 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
       anchors: [],
       edits: [],
       removed: new Map(),
-      hunksOmitted: omitsHunks(patch),
+      changeHidden: hidesChange(patch),
     };
     let newLine: number | undefined;
     let combinedParentCount: number | undefined;

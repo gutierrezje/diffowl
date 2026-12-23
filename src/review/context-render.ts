@@ -1,6 +1,6 @@
 import { MAX_AST_SYMBOL_CHARS, truncateText } from "./context-excerpts.js";
 import { languageForPath } from "./language.js";
-import { omitsHunks, parseDiffPatches } from "../git/diff.js";
+import { hidesChange, parseDiffPatches } from "../git/diff.js";
 import { fence } from "./fence.js";
 import type {
   RenderedReviewContext,
@@ -76,7 +76,9 @@ export function renderReviewContextDocument(
     context.diff.patches ??
     parseDiffPatches(context.diff.raw, { truncated: !!context.diff.diagnostics?.length })
   ).filter((patch) => includedPaths.has(patch.file.path));
-  const pathsWithoutHunks = new Set(patches.filter(omitsHunks).map((patch) => patch.file.path));
+  const pathsWithHiddenChanges = new Set(
+    patches.filter(hidesChange).map((patch) => patch.file.path),
+  );
   const renderedPaths = new Set(patches.map((patch) => patch.file.path));
   const missingPaths = [...includedPaths].filter((path) => !renderedPaths.has(path));
   if (missingPaths.length > 0) {
@@ -168,7 +170,7 @@ export function renderReviewContextDocument(
             render === "nearby"
               ? "Nearby lines (numbered):\n" + fence(renderedFile.text)
               : fence(renderedFile.text, languageForPath(fileContext.file.path));
-          if (render === "full" && pathsWithoutHunks.has(fileContext.file.path)) {
+          if (render === "full" && pathsWithHiddenChanges.has(fileContext.file.path)) {
             // This copy is the only view of the change, so the input budget must not omit it.
             lines.push(fileText);
             break;

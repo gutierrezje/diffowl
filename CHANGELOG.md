@@ -13,9 +13,8 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
-- `diffowl readiness` no longer reports `ready` when Git printed no hunks for a
-  changed text file and the reviewer never saw the change, as with a `-diff`
-  attribute. Set the file's `diff` attribute or exclude it. Run a new full branch
+- `diffowl readiness` no longer reports `ready` when Git's diff hid all or part
+  of a change to a text file, as a `-diff` attribute or a textconv driver can. Set the file's `diff` attribute or exclude it. Run a new full branch
   review after upgrading.
 - Review reports, terminal warnings, and JSON output now name each changed file whose
   contents or changes DiffOwl could not show the reviewer, with the reason.

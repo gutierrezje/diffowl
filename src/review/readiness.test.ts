@@ -1567,7 +1567,7 @@ describe("review readiness", () => {
     expect(result.diagnostic).toEqual(expect.stringContaining(pipeline.persisted.reviewId));
   });
 
-  describe("when Git prints no hunks for a changed text file", () => {
+  describe("when Git does not print the whole change to a text file", () => {
     const lines = Array.from({ length: 400 }, (_, index) => `// line ${index}`);
     const large = `${lines.join("\n")}\n`;
     const changedLarge = large.replace("// line 200\n", "// CHANGED\n");
@@ -1621,8 +1621,10 @@ describe("review readiness", () => {
       const { patch, context, readiness, report } = await reviewChange();
       expect(patch).toMatch(/^Binary files .* differ$/m);
       expect(context).not.toContain("the diff already shows the changed hunks");
-      expect(report).toContain('"a.ts"` (Git printed no hunks');
-      expect(warnings).toEqual([expect.stringContaining('"a.ts"` (Git printed no hunks')]);
+      expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
+      expect(warnings).toEqual([
+        expect.stringContaining(`"a.ts"\` (Git's diff does not show the whole change`),
+      ]);
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
       expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
 
@@ -1664,8 +1666,41 @@ describe("review readiness", () => {
       expect(patch).not.toMatch(/^(@@|Binary files) /m);
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
       expect(readiness.diagnostic).toContain("changed-file-unavailable=2");
-      expect(report).toContain('"mode.ts"` (Git printed no hunks');
-      expect(report).toContain('"new.ts"` (Git printed no hunks');
+      expect(report).toContain(`"mode.ts"\` (Git's diff does not show the whole change`);
+      expect(report).toContain(`"new.ts"\` (Git's diff does not show the whole change`);
+    });
+
+    it.each([
+      { driver: "drops a line", textconv: "sed /secret/d" },
+      { driver: "rewrites a line", textconv: "sed s/eval.*/redacted/" },
+    ])("blocks an edit when a textconv driver $driver", async ({ textconv }) => {
+      await git("config", "diff.partial.textconv", textconv);
+      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "a.ts": large });
+      await writeFile(join(root, "a.ts"), `${changedLarge}const secret = eval(input);\n`);
+
+      const { patch, context, readiness, report } = await reviewChange();
+      expect(patch).toContain("+// CHANGED");
+      expect(context).toContain("+// CHANGED");
+      expect(context).not.toContain("eval(input)");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
+    });
+
+    it("accepts files a textconv driver leaves alone or that are shown in full", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({
+        ".gitattributes": "*.ts diff=partial\n",
+        "large.ts": large,
+        "small.ts": "export const small = 1;\n",
+      });
+      await writeFile(join(root, "large.ts"), changedLarge);
+      await writeFile(join(root, "small.ts"), "export const small = 2;\nconst secret = 1;\n");
+
+      const { patch, context, readiness } = await reviewChange();
+      expect(patch).not.toContain("const secret");
+      expect(context).toContain("const secret = 1;");
+      expect(context).toContain("+// CHANGED");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
     });
 
     it("names a file that is also too large to read", async () => {
