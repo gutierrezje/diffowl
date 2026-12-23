@@ -1686,6 +1686,31 @@ describe("review readiness", () => {
       expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
     });
 
+    it("does not trust an unconverted patch the output limit cut short", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "z.ts": large });
+      await writeFile(
+        join(root, "z.ts"),
+        `${large.replace("// line 20\n", "// CHANGED\n")}const secret = eval(input);\n`,
+      );
+      // An excluded file fills the unconverted diff, so the output limit falls inside the second
+      // hunk header of z.ts. What remains of that patch equals the driver's version.
+      const cut = 2 * 1024 * 1024 - 8;
+      const fillTo = async (padding: number) => {
+        const filler = `// secret ${"x".repeat(89)}\n`.repeat(20_000);
+        await writeFile(join(root, "a.test.ts"), `${filler}// secret ${"x".repeat(padding)}\n`);
+        await git("add", ".");
+        const raw = await git("diff", "--cached", "--stat", "--patch", "--no-textconv", "main");
+        return raw.indexOf("\n@@", raw.indexOf("+// CHANGED"));
+      };
+      expect(await fillTo(cut - (await fillTo(0)))).toBe(cut);
+
+      const { context, readiness } = await reviewChange();
+      expect(context).toContain("+// CHANGED");
+      expect(context).not.toContain("eval(input)");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+    });
+
     it("accepts files a textconv driver leaves alone or that are shown in full", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
       await commitBase({
