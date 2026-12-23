@@ -1596,6 +1596,25 @@ describe("review readiness", () => {
     );
   });
 
+  it("keeps a changed runnable binary out of complete coverage when an image is exempt", async () => {
+    await writeFile(join(root, "og-image.png"), png);
+    await writeFile(join(root, "parser.wasm"), Buffer.from("\0asm\x01\0\0\0", "latin1"));
+    await git("add", ".");
+    await git("commit", "-m", "add image and module");
+    head = await git("rev-parse", "HEAD");
+    const pipeline = await pipelineReview();
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+
+    expect((await readManifest(pipeline.persisted.reviewId))?.degradationCounts).toContainEqual({
+      code: "changed-file-unavailable",
+      count: 1,
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+    });
+  });
+
   it("covers a branch that only modifies, moves, and deletes binary files", async () => {
     for (const name of ["modified.png", "moved.png", "deleted.png"]) {
       await writeFile(join(root, name), Buffer.concat([png, Buffer.from(name)]));
