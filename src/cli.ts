@@ -17,6 +17,7 @@ import {
 } from "./reviewers.js";
 import {
   loadConfig,
+  loadConfigWithDiagnostics,
   saveConfig,
   configExists,
   getDiffOwlDir,
@@ -765,7 +766,15 @@ async function runInit(backendOverride?: string) {
     modelOptions.currentModel = currentModel;
   }
   await selectModelInteractively(config, modelOptions);
+  const { diagnostics } = await loadConfigWithDiagnostics();
   console.log(chalk.green(`✓ Config saved to ${await saveConfig(config)}`));
+  if (diagnostics.some((diagnostic) => diagnostic.kind === "generated-test-excludes")) {
+    console.log(
+      chalk.yellow(
+        'DiffOwl now reviews test files, so the old default test patterns were removed from exclude. To keep skipping tests, add "**/*.{test,spec}.*".',
+      ),
+    );
+  }
   await enableAgentPathFromCli();
 }
 

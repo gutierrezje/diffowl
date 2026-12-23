@@ -184,7 +184,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     const setup = await repository();
     const { directory } = setup;
     const git = (...args: string[]) => execa("git", args, { cwd: directory });
-    await writeFile(join(directory, "a.test.ts"), "PRICE_CONTRACT case\n".repeat(20));
+    await writeFile(join(directory, "a.test.ts"), "PRICE_CONTRACT case\n".repeat(20) + "read=test");
     await writeFile(join(directory, "contract-price.ts"), "PRICE_CONTRACT\nproof=source");
     await git("add", ".");
     // One small blob under many paths fills the window without writing 10,000 files.
@@ -195,8 +195,12 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await git(...identity, "commit", "-qm", "initial");
 
     const snapshot = await loadReviewSnapshot(directory, { kind: "commit", ref: "HEAD" });
-    const result = await run(setup, "explore-tests", {}, { depth: "default", snapshot });
+    const evidence = join(setup.root, "tests.json");
+    const env = { MOCK_AGY_EVIDENCE: evidence };
+    const result = await run(setup, "explore-tests", env, { depth: "default", snapshot });
     expect(result.review.report.summary).toBe("source");
+    // Only the requested read can show this line. The search never matches it.
+    expect(await readFile(evidence, "utf8")).toContain("read=test");
   }, 20_000);
 
   it.each(["restage", "commit", "intent-to-add"])(
