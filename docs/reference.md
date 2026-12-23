@@ -314,7 +314,7 @@ DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for 
 
 ## Backend tool policies
 
-[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 lines or 12,000 characters. A search returns up to 16 matching lines. Shallow reviews skip these requests.
+[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB of distinct Git blobs. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups. Shallow reviews skip these requests.
 
 In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
 

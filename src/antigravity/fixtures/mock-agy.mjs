@@ -3,7 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
-const mode = process.env.MOCK_AGY_MODE;
+const mode = args[0] === "--mock-mode" ? args.splice(0, 2)[1] : undefined;
+const evidence = args[0] === "--mock-evidence" ? args.splice(0, 2)[1] : undefined;
 if (args.includes("--version")) {
   console.log("1.5.32");
 } else if (args.includes("login")) {
@@ -41,7 +42,6 @@ if (args.includes("--version")) {
   if (mode === "turn-write" || (mode === "retry-write" && !repairing))
     await writeFile("unexpected", "written during the turn");
   if (mode === "agent-write" && agent !== "default") await writeFile(path, "!", { flag: "a" });
-  const evidence = process.env.MOCK_AGY_EVIDENCE;
   if (evidence) {
     await writeFile(
       evidence,
@@ -56,6 +56,8 @@ if (args.includes("--version")) {
           "GOOGLE_API_KEY",
           "ANTIGRAVITY_API_KEY",
           "AGY_ENDPOINT",
+          "MOCK_AGY_MODE",
+          "MOCK_AGY_EVIDENCE",
         ].filter((key) => process.env[key] !== undefined),
       }),
     );
@@ -118,6 +120,16 @@ if (args.includes("--version")) {
         summary: "",
         findings: [],
         requests: [{ kind: "read", value: "sample.ts", line: 1 }],
+      };
+    }
+    if (mode === "last-batch" && !repairing) {
+      structured_output = {
+        summary: "",
+        findings: [],
+        requests: [
+          { kind: "read", value: "sample.ts", line: 1 },
+          { kind: "read", value: "sample.ts", line: 2 },
+        ],
       };
     }
     if (["explore", "explore-tests", "endless"].includes(mode)) {

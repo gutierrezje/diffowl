@@ -96,6 +96,7 @@ export type ReviewExecutionTelemetry = z.output<typeof ReviewExecutionTelemetryS
 export type ReviewExecutionTelemetryEvent =
   | { type: "phase"; phase: ReviewExecutionPhase; attempt?: number }
   | { type: "activity"; activity: "provider" | "tool" }
+  | { type: "provider-finished" }
   | { type: "validation"; outcome: "accepted" | "retry" | "failed" }
   | { type: "terminal"; outcome: ReviewExecutionTerminalOutcome };
 
@@ -309,6 +310,9 @@ export function createReviewExecutionTelemetry(
           return;
         case "activity":
           recordActivity(event.activity, reading);
+          return;
+        case "provider-finished":
+          closeProviderWindow(reading.elapsedMs);
           return;
         case "validation":
           validationAttempts += 1;
