@@ -16,7 +16,6 @@ import {
   selectReviewer,
 } from "./reviewers.js";
 import {
-  loadConfig,
   loadConfigWithDiagnostics,
   saveConfig,
   configExists,
@@ -24,6 +23,7 @@ import {
   getProjectRoot,
   parseReviewContextDepth,
   type DiffOwlConfig,
+  type LoadedConfig,
   type ReviewContextDepth,
 } from "./config.js";
 import {
@@ -368,7 +368,7 @@ program
       }
     }
     const effective = await loadEffectiveReviewConfigOrExit(reviewOverrides, format);
-    if (!configExists()) await saveConfig(await loadProjectConfigOrExit());
+    if (!configExists()) await saveConfig((await loadProjectConfigOrExit()).config);
     const { config, selection } = effective;
     const reviewWarnings = [...effective.warnings];
     const projectRoot = getProjectRoot();
@@ -749,7 +749,7 @@ program
 
 async function runInit(backendOverride?: string) {
   console.log(chalk.bold("DiffOwl Setup\n"));
-  const config = await loadProjectConfigOrExit();
+  const { config, diagnostics } = await loadProjectConfigOrExit();
   const preferences = await loadReviewPreferencesOrExit();
   const { backend, source } = resolveReviewBackendPreference(
     preferences,
@@ -766,7 +766,6 @@ async function runInit(backendOverride?: string) {
     modelOptions.currentModel = currentModel;
   }
   await selectModelInteractively(config, modelOptions);
-  const { diagnostics } = await loadConfigWithDiagnostics();
   console.log(chalk.green(`✓ Config saved to ${await saveConfig(config)}`));
   if (diagnostics.some((diagnostic) => diagnostic.kind === "generated-test-excludes")) {
     console.log(
@@ -1151,7 +1150,7 @@ program
         );
         process.exit(1);
       }
-      const config = await loadProjectConfigOrExit();
+      const { config } = await loadProjectConfigOrExit();
       console.log(chalk.yellow(`No ${formatReviewBackend(backend)} model selected.`));
       await selectModelInteractively(config, {
         allowKeepCurrent: false,
@@ -1945,7 +1944,7 @@ function collectValues(value: string, previous: string[]): string[] {
 }
 
 async function loadConfigOrExit(): Promise<DiffOwlConfig> {
-  return await loadProjectConfigOrExit();
+  return (await loadProjectConfigOrExit()).config;
 }
 
 async function loadEffectiveReviewConfigOrExit(
@@ -1978,9 +1977,9 @@ function failConfigError(error: Error): never {
   process.exit(1);
 }
 
-async function loadProjectConfigOrExit(): Promise<DiffOwlConfig> {
+async function loadProjectConfigOrExit(): Promise<LoadedConfig> {
   try {
-    return await loadConfig();
+    return await loadConfigWithDiagnostics();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(chalk.red(`Config error: ${message}`));
