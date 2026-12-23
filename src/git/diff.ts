@@ -249,7 +249,7 @@ async function readReviewDiff(
 
   // An isolated index of just the old files gives Git a deletion-only diff
   // without pathspecs, argv size limits, or patches for unrelated removals.
-  const scratch = await openPrivateIndex(cwd ?? process.cwd());
+  const scratch = await openPrivateIndex(cwd ?? process.cwd(), "empty");
   try {
     const env = { ...sourceEnv, GIT_INDEX_FILE: scratch.path };
     const git = { cwd: cwd ?? process.cwd(), env };
@@ -363,27 +363,50 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 }
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
-export async function openStagedIndex(root: string) {
-  const { stdout: index } = await execa("git", ["rev-parse", "--git-path", "index"], { cwd: root });
-  return openPrivateIndex(root, resolve(root, index));
+export function openStagedIndex(root: string) {
+  return openPrivateIndex(root, "staged");
 }
 
-async function openPrivateIndex(root: string, original?: string) {
-  const { stdout: gitDir } = await execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root });
-  const metadata = await realpath(gitDir);
-  if (await outsideWorktrees(root, metadata)) {
-    try {
-      return await createIndex(metadata, original);
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error)) throw error;
-      if (!["EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(String(error.code)))
-        throw error;
-    }
+async function openPrivateIndex(root: string, source: "staged" | "empty") {
+  const { stdout } = await execa(
+    "git",
+    ["rev-parse", "--git-path", "index", "--is-bare-repository"],
+    { cwd: root, stripFinalNewline: false },
+  );
+  // Paths can contain newlines. Only the final line is the bare-repository flag.
+  const match = /^(.*)\n(true|false)\n$/s.exec(stdout);
+  if (!match) throw new Error("Cannot determine the Git index location.");
+  const original = source === "staged" ? resolve(root, match[1]!) : undefined;
+  let worktree: string | undefined;
+  if (match[2] === "false") {
+    const top = await execa("git", ["rev-parse", "--show-toplevel"], {
+      cwd: root,
+      stripFinalNewline: false,
+    });
+    worktree = await realpath(top.stdout.slice(0, -1));
   }
-  const temp = await realpath(tmpdir());
-  if (!(await outsideWorktrees(root, temp)))
+
+  try {
+    const temp = await realpath(tmpdir());
+    if (await outsideWorktrees(temp, worktree)) return await createIndex(temp, original);
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
+    if (
+      !["ENOENT", "ENOTDIR", "EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(
+        String(error.code),
+      )
+    )
+      throw error;
+  }
+
+  const gitDir = await execa("git", ["rev-parse", "--absolute-git-dir"], {
+    cwd: root,
+    stripFinalNewline: false,
+  });
+  const metadata = await realpath(gitDir.stdout.slice(0, -1));
+  if (!(await outsideWorktrees(metadata, worktree)))
     throw new Error("Set TMPDIR to a directory outside any Git worktree.");
-  return createIndex(temp, original);
+  return createIndex(metadata, original);
 }
 
 async function createIndex(parent: string, original?: string) {
@@ -424,7 +447,7 @@ async function createIndex(parent: string, original?: string) {
 
 // A concurrent git add must never collect the private index. Separate Git
 // directories and temporary directories can both lie inside other checkouts.
-async function outsideWorktrees(root: string, parent: string) {
+async function outsideWorktrees(parent: string, worktree: string | undefined) {
   for (let dir = parent; ; dir = dirname(dir)) {
     const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
@@ -434,10 +457,8 @@ async function outsideWorktrees(root: string, parent: string) {
     if (basename(dir) === ".git" || dir === dirname(dir)) break;
   }
   // An explicit worktree can lack a .git marker.
-  const { stdout: bare } = await execa("git", ["rev-parse", "--is-bare-repository"], { cwd: root });
-  if (bare === "true") return true;
-  const { stdout } = await execa("git", ["rev-parse", "--show-toplevel"], { cwd: root });
-  const path = relative(await realpath(stdout), parent);
+  if (!worktree) return true;
+  const path = relative(worktree, parent);
   return (
     path === ".." ||
     path.startsWith(`..${sep}`) ||

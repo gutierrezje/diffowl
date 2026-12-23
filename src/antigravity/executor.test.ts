@@ -10,7 +10,7 @@ import { openStagedIndex } from "../git/diff.js";
 import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
-import type { ReviewOptions } from "../review/types.js";
+import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import { getInstalledAntigravityVersion } from "./runtime.js";
 
@@ -59,6 +59,8 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
     const setup = await repository();
     const evidence = join(setup.root, "request.json");
+    vi.stubEnv("MOCK_AGY_MODE", "signed-out");
+    vi.stubEnv("MOCK_AGY_EVIDENCE", "unused");
     const result = await run(
       setup,
       "success",
@@ -133,6 +135,9 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
       join(directory, "invalid.ts"),
       Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
     );
+    // Later copies of the first hit must not crowd the contract out of the search window.
+    await put("a.ts", "PRICE_CONTRACT");
+    for (let i = 0; i < 16; i++) await put(`z${i}.ts`, "PRICE_CONTRACT");
     await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
     await git("add", ".");
     await git(
@@ -204,9 +209,11 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
         status: "loaded",
         content: "export const value = 1;\n",
       });
-      await expect(run(setup, "success", {}, { depth: "default", snapshot })).rejects.toThrow(
-        "changed while preparing",
-      );
+      for (const depth of ["shallow", "default"] as const) {
+        await expect(run(setup, "success", {}, { depth, snapshot })).rejects.toThrow(
+          "changed while preparing",
+        );
+      }
     },
   );
 
@@ -226,6 +233,50 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     expect(prompt.message.content).toContain("start-of-excerpt");
     expect(prompt.message.content).toContain("truncated");
     expect(prompt.message.content.length).toBeLessThanOrEqual(REVIEW_INPUT_LIMIT_CHARS);
+  }, 15_000);
+
+  it("keeps numbered excerpts and lets the reviewer finish after the last batch", async () => {
+    const setup = await repository();
+    const snapshot = await stagedSnapshot(setup.directory);
+    const evidence = join(setup.root, "last-batch.json");
+    const turns: number[] = [];
+    const phases: string[] = [];
+    const sessions: string[] = [];
+    const result = await run(
+      setup,
+      "last-batch",
+      { MOCK_AGY_EVIDENCE: evidence },
+      {
+        depth: "default",
+        snapshot,
+        onTelemetry(event) {
+          if (event.type !== "phase") return;
+          if (event.phase === "turn-start") turns.push(event.attempt!);
+          if (event.phase === "validation-repair" || event.phase === "tool-activity")
+            phases.push(event.phase);
+        },
+        onProgress(event) {
+          if (event.type === "session") sessions.push(event.message);
+        },
+      },
+    );
+    expect(turns).toEqual([1, 2, 3, 4, 5]);
+    expect(phases).toEqual([
+      "tool-activity",
+      "tool-activity",
+      "tool-activity",
+      "validation-repair",
+      "validation-repair",
+    ]);
+    expect(sessions).toHaveLength(1);
+    expect(result.review.report.summary).toBe("Repaired review");
+    const request = JSON.parse(await readFile(evidence, "utf8"));
+    const args = request.args;
+    const prompt = request.prompt.message.content;
+    expect(Number.parseInt(args[args.indexOf("--print-timeout") + 1], 10)).toBeLessThan(5);
+    expect(prompt).toContain("exploration limit");
+    expect(prompt.match(/1: export const value = 1;/g)).toHaveLength(3);
+    expect(prompt).toContain('"line":2},"matches":[]');
   }, 15_000);
 
   it("never publishes an unfinished request loop as an empty review", async () => {
@@ -503,11 +554,14 @@ function run(
     reasoningVariant?: string;
     depth?: ReviewOptions["depth"];
     userPrompt?: string;
+    onProgress?: ReviewOptions["onProgress"];
+    onTelemetry?: ReviewExecutorOptions["onTelemetry"];
     snapshot?: LoadedReviewSnapshot;
     signal?: AbortSignal;
     timeout?: number;
   } = {},
 ) {
+  const { MOCK_AGY_EVIDENCE: evidence, ...overrides } = env;
   const review: ReviewOptions = {
     target: options.snapshot?.target ?? { kind: "staged" },
     directory: setup.directory,
@@ -515,6 +569,7 @@ function run(
     depth: options.depth ?? "shallow",
     localContext: "Synthetic local context",
   };
+  if (options.onProgress) review.onProgress = options.onProgress;
   if (options.signal !== undefined) review.signal = options.signal;
   if (options.userPrompt !== undefined) review.userPrompt = options.userPrompt;
   return createAntigravityReviewExecutor({
@@ -522,11 +577,17 @@ function run(
     reasoningVariant: options.reasoningVariant,
     command: {
       executable: process.execPath,
-      prefixArgs: [fixture],
-      env: { HOME: setup.home, USERPROFILE: setup.home, MOCK_AGY_MODE: mode, ...env },
+      prefixArgs: [
+        fixture,
+        "--mock-mode",
+        mode,
+        ...(evidence ? ["--mock-evidence", evidence] : []),
+      ],
+      env: { HOME: setup.home, USERPROFILE: setup.home, ...overrides },
     },
   }).execute({
     review,
     ...(options.snapshot && { snapshot: options.snapshot }),
+    ...(options.onTelemetry && { onTelemetry: options.onTelemetry }),
   });
 }

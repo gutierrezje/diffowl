@@ -110,6 +110,7 @@ async function execute(
   const onAbort = () => controller.abort(new ReviewCancelledError("Review cancelled by user."));
   input.review.signal?.addEventListener("abort", onAbort, { once: true });
   if (input.review.signal?.aborted) onAbort();
+  const deadline = performance.now() + timeoutMs;
   const timer = setTimeout(
     () =>
       controller.abort(
@@ -136,12 +137,13 @@ async function execute(
     });
     let outcome: { result: ReviewExecutionResult } | { error: Error };
     try {
-      outcome = { result: await executeReview(options, input, controller.signal) };
+      outcome = { result: await executeReview(options, input, controller.signal, deadline) };
     } catch (error) {
       // Git and the CLI can reject with process errors when the shared deadline fires.
       const failure = controller.signal.aborted ? controller.signal.reason : error;
       outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
+    const primaryError = () => ("error" in outcome ? outcome.error : controller.signal.reason);
     const cleanup = new AbortController();
     let cleanupTimer: NodeJS.Timeout | undefined;
     const startCleanupDeadline = () => {
@@ -159,7 +161,7 @@ async function execute(
         ...snapshotOptions,
         signal: cleanup.signal,
       }).catch((error: Error) => {
-        const failure = "error" in outcome ? outcome.error : controller.signal.reason;
+        const failure = primaryError();
         if (failure instanceof Error) {
           throw new AggregateError(
             [failure, error],
@@ -173,11 +175,7 @@ async function execute(
         throw new Error(
           `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`,
           {
-            cause: controller.signal.aborted
-              ? controller.signal.reason
-              : "error" in outcome
-                ? outcome.error
-                : undefined,
+            cause: primaryError(),
           },
         );
       }
@@ -185,7 +183,7 @@ async function execute(
       clearTimeout(cleanupTimer);
       controller.signal.removeEventListener("abort", startCleanupDeadline);
     }
-    if ("error" in outcome) throw outcome.error;
+    if ("error" in outcome) throw primaryError();
     controller.signal.throwIfAborted();
     return outcome.result;
   } finally {
@@ -198,6 +196,7 @@ async function executeReview(
   options: AntigravityReviewExecutorOptions,
   input: Parameters<ReviewExecutor["execute"]>[0],
   signal: AbortSignal,
+  deadline: number,
 ): Promise<ReviewExecutionResult> {
   const started = performance.now();
   const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
@@ -206,8 +205,7 @@ async function executeReview(
   const env = antigravityEnvironment(options.command?.env);
   await checkGlobalCustomizations(env);
   signal.throwIfAborted();
-  const explore =
-    input.review.depth === "default" ? await prepareExploration(input, signal) : undefined;
+  const explore = await prepareExploration(input, signal);
   const directory = await createAntigravityWorkspace(input.review.directory);
   try {
     const cwd = await realpath(directory);
@@ -258,11 +256,17 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
     let context = prompts.user;
     let user = context;
     let attempt = 1;
+    let turn = 0;
     for (;;) {
       signal.throwIfAborted();
-      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt });
-      const terminal = await runAttempt(options, model, user, cwd, env, signal, input);
-      input.onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
+      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: ++turn });
+      let terminal: Awaited<ReturnType<typeof runAttempt>>;
+      try {
+        terminal = await runAttempt(options, model, user, cwd, env, signal, input, deadline, turn);
+      } finally {
+        input.onTelemetry?.({ type: "provider-finished" });
+      }
+      input.onTelemetry?.({ type: "phase", phase: "protocol-check" });
       await checkWorkspace(cwd, instructions);
       const document = terminal.structured_output ?? null;
       const closed = explore
@@ -273,6 +277,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
         user = context;
         continue;
       }
+      input.onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
       const decision = decideReviewAttempt({ closed, attempt, mode: "native-json" });
       input.onTelemetry?.({
         type: "validation",
@@ -309,6 +314,8 @@ async function runAttempt(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
   input: Parameters<ReviewExecutor["execute"]>[0],
+  deadline: number,
+  turn: number,
 ): Promise<z.output<typeof ResultSchema>["result"]> {
   let init: z.output<typeof InitSchema> | undefined;
   let result: z.output<typeof ResultSchema>["result"] | undefined;
@@ -326,7 +333,7 @@ async function runAttempt(
     model,
     ...(options.reasoningVariant === undefined ? [] : ["--effort", options.reasoningVariant]),
     "--print-timeout",
-    `${Math.ceil(input.review.config.timeout)}s`,
+    `${Math.max(1, Math.floor((deadline - performance.now()) / 1_000))}s`,
     "--json-schema",
     JSON.stringify(
       input.review.depth === "default" ? EXPLORATION_SCHEMA : REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -354,12 +361,13 @@ async function runAttempt(
           if (init.init.model !== model || (await realpath(init.init.cwd)) !== cwd) {
             throw new Error("Antigravity initialized with a different model or workspace.");
           }
-          input.review.onProgress?.({
-            type: "session",
-            message: "Antigravity review started.",
-            sessionId: init.conversation_id,
-          });
-          input.onTelemetry?.({ type: "phase", phase: "provider-work" });
+          if (turn === 1)
+            input.review.onProgress?.({
+              type: "session",
+              message: "Antigravity review started.",
+              sessionId: init.conversation_id,
+            });
+          input.onTelemetry?.({ type: "phase", phase: "provider-work", attempt: turn });
           break;
         case "step_update":
           if (!init || event.step_update.conversation_id !== init.conversation_id) {

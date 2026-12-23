@@ -1,5 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +19,7 @@ import {
   getCommitDiff,
   getStagedComparison,
   getStagedDiff,
+  openStagedIndex,
   parseDiff,
   parseGitDiffLine,
   planProcessTreeKill,
@@ -32,6 +42,72 @@ afterEach(async () => {
 async function readFixture(name: string): Promise<string> {
   return readFile(join(fixturesDir, name), "utf-8");
 }
+
+describe("staged index scratch", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function pin(root: string, temp: string) {
+    for (const variable of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(variable, temp);
+    const index = await openStagedIndex(root);
+    onTestFinished(index.dispose);
+    return index.path;
+  }
+
+  it.each(["bare", "split"])("pins a %s alternate index in system temp", async (kind) => {
+    const root = await createGitRepo(
+      process.platform === "win32" ? "diffowl-index-" : "diffowl-index-\n",
+    );
+    const temp = await mkdtemp(join(tmpdir(), "diffowl-safe-temp-"));
+    tempDirs.push(temp);
+    await writeFile(join(root, "value.ts"), "export const value = 1;\n");
+    await execa("git", ["add", "value.ts"], { cwd: root });
+    let cwd = root;
+    if (kind === "bare") {
+      cwd = join(temp, "bare");
+      await execa("git", ["init", "--bare", cwd]);
+    } else {
+      await execa("git", ["update-index", "--split-index"], { cwd: root });
+    }
+    const alternate = join(root, ".git", "alternate");
+    await copyFile(join(root, ".git", "index"), alternate);
+    const expected = (await execa("git", ["ls-files", "--stage"], { cwd: root })).stdout;
+    vi.stubEnv("GIT_INDEX_FILE", alternate);
+    const path = await pin(cwd, temp);
+    expect(dirname(dirname(path))).toBe(await realpath(temp));
+    const actual = await execa("git", ["ls-files", "--stage"], {
+      cwd,
+      env: { GIT_INDEX_FILE: path },
+    });
+    expect(actual.stdout).toBe(expected);
+  });
+
+  it.each(["inside", "missing", "file", "markerless"])(
+    "keeps the private index out of git add when the temp directory is %s",
+    async (kind) => {
+      const root = await createGitRepo("diffowl-index-fallback-");
+      const temp = join(root, "temp");
+      let metadata = join(root, ".git");
+      if (kind === "markerless") {
+        metadata = await mkdtemp(join(tmpdir(), "diffowl-metadata-"));
+        tempDirs.push(metadata);
+        await rename(join(root, ".git"), join(metadata, "git"));
+        metadata = join(metadata, "git");
+        vi.stubEnv("GIT_DIR", metadata);
+        vi.stubEnv("GIT_WORK_TREE", root);
+      }
+      if (kind === "inside" || kind === "markerless") await mkdir(temp);
+      if (kind === "file") await writeFile(temp, "");
+      const path = await pin(root, temp);
+      expect(dirname(dirname(path))).toBe(await realpath(metadata));
+      await execa("git", ["add", "-A"], { cwd: root });
+      expect((await execa("git", ["ls-files"], { cwd: root })).stdout).toBe(
+        kind === "file" ? "temp" : "",
+      );
+    },
+  );
+});
 
 describe("parseDiff", () => {
   it(
