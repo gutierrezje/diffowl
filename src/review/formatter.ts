@@ -54,7 +54,10 @@ function formatFinding(finding: ReviewFinding, marker: string): string {
     const state = durable.lifecycleSuppressed ? durable.status : durable.classification;
     details.push(chalk.dim(`${durable.id} (${state})`));
   }
-  if (finding.evidence) details.push(`Evidence: ${printable(finding.evidence).trim()}`);
+  if (finding.evidence) {
+    // Keep the first line's indentation, so quoted code lines up with the lines below it.
+    details.push("Evidence:", printable(finding.evidence).replace(/^(?:[ \t]*\n)+|\s+$/g, ""));
+  }
   details.push(printable(finding.body).trim());
   const heading = `${marker} ${colorSeverity(finding.severity)} ${printable(finding.file)}:${finding.line} ${printable(finding.title).trim()}`;
   return `${heading}\n${details.join("\n").replace(/^(?=.)/gm, "   ")}`;

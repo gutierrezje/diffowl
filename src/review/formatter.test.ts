@@ -13,7 +13,7 @@ const tracked: ReviewFinding = {
   line: 1,
   title: "Tracked issue",
   body: "Tracked body.",
-  evidence: "first()",
+  evidence: "\n  if (a)\n    first()\n",
   confidence: "high",
   durable: { id: "fnd_first", classification: "regressed", status: "regressed" },
 };
@@ -36,7 +36,9 @@ describe("formatReview", () => {
 
 1. error src/first.ts:1 Tracked issue
    fnd_first (regressed)
-   Evidence: first()
+   Evidence:
+     if (a)
+       first()
    Tracked body.
 2. warning src/second.ts:2 Untracked issue
    First line.
@@ -75,7 +77,7 @@ Found 1 error, 1 warning`);
     });
     expect(output).toContain("Outside Changed Files");
     expect(output).toContain(
-      "- warning docs/guide.md:42 Untracked issue\n   Evidence: old text\n   Stale.",
+      "- warning docs/guide.md:42 Untracked issue\n   Evidence:\n   old text\n   Stale.",
     );
     expect(output).toContain("No issues found. Clean commit!");
   });
