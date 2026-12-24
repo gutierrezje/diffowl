@@ -21,6 +21,7 @@ import {
   parseDiff,
   parseDiffPatches,
   unescapePath,
+  type DiffPatch,
   type DiffResult,
 } from "./patch.js";
 
@@ -240,22 +241,7 @@ async function readReviewDiff(
       "Git is missing a patch for an included change. Check the repository's textconv drivers.",
     );
   }
-  if (await hasTextconvDriver(cwd)) {
-    // The reviewer keeps the driver's output. The unconverted patch only shows where it differs.
-    const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
-      ...(sourceEnv && { env: sourceEnv }),
-    });
-    // The output limit can cut the last patch where it happens to match the driver's version.
-    const complete = diagnostics.length
-      ? stdout.slice(0, stdout.lastIndexOf("\ndiff --") + 1)
-      : stdout;
-    const unconverted = new Map(
-      parseDiffPatches(complete).map((patch) => [patch.file.path, patch.raw]),
-    );
-    for (const patch of diff.patches ?? []) {
-      if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
-    }
-  }
+  await markConvertedPatches(diff.patches ?? [], command, cwd, sourceEnv);
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
@@ -311,16 +297,32 @@ async function readReviewDiff(
   }
 }
 
-async function hasTextconvDriver(cwd: string | undefined): Promise<boolean> {
-  const result = await execa(
-    "git",
-    ["config", "--name-only", "--get-regexp", "^diff[.].*[.]textconv$"],
-    { cwd: cwd ?? process.cwd(), reject: false },
+/**
+ * Marks patches that a textconv driver changed. The reviewer keeps the driver's output, and the
+ * unconverted diff only shows where it differs. Checking `git config` for drivers first would miss
+ * some, because `git config` and `git diff` can read different files.
+ */
+async function markConvertedPatches(
+  patches: DiffPatch[],
+  command: readonly [string, ...string[]],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<void> {
+  const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
+    ...(env && { env }),
+  });
+  // The output limit can cut the last patch where it happens to match the driver's version.
+  const complete = diagnostics.length
+    ? stdout.slice(0, stdout.lastIndexOf("\ndiff --") + 1)
+    : stdout;
+  const unconverted = new Map(
+    parseDiffPatches(complete).map((patch) => [patch.file.path, patch.raw]),
   );
-  // Exit 1 means no driver is configured.
-  if (result.exitCode === 1) return false;
-  if (result.failed) throw result;
-  return true;
+  for (const patch of patches) {
+    // Without an index line the contents are the same, so there was nothing to convert.
+    if (!patch.raw.includes("\nindex ")) continue;
+    if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
+  }
 }
 
 function removedSourceEntry(line: Buffer, includePath: IncludePath): Buffer | undefined {

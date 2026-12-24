@@ -1686,6 +1686,23 @@ describe("review readiness", () => {
       expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
     });
 
+    it("blocks an edit when GIT_CONFIG hides the textconv driver from git config", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "a.ts": large });
+      await writeFile(join(root, "a.ts"), `${changedLarge}const secret = eval(input);\n`);
+      // Only `git config` reads this variable, so `git diff` still runs the driver.
+      const otherConfig = join(root, ".git", "other-config");
+      await writeFile(otherConfig, "");
+      vi.stubEnv("GIT_CONFIG", otherConfig);
+      try {
+        const { patch, readiness } = await reviewChange();
+        expect(patch).not.toContain("eval(input)");
+        expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("does not trust an unconverted patch the output limit cut short", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
       await commitBase({ ".gitattributes": "*.ts diff=partial\n", "z.ts": large });
@@ -1711,15 +1728,21 @@ describe("review readiness", () => {
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
     });
 
-    it("accepts a complete file before the patch the output limit cut short", async () => {
+    it("accepts complete files around the patch the output limit cut short", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
-      await commitBase({ ".gitattributes": "*.test.ts diff=partial\n", "a.ts": large });
+      await commitBase({
+        ".gitattributes": "*.test.ts diff=partial\n",
+        "a.ts": large,
+        "zz.ts": `${large}// moved\n`,
+      });
       await writeFile(join(root, "a.ts"), changedLarge);
+      await git("mv", "zz.ts", "zzz.ts");
       // The limit falls inside the only line of this excluded file, so the parser drops its patch.
       await writeFile(join(root, "z.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
 
       const { context, readiness } = await reviewChange();
       expect(context).toContain("+// CHANGED");
+      expect(context).toContain("rename to zzz.ts");
       expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
     });
 
