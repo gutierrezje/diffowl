@@ -633,7 +633,8 @@ program
         }
         process.exitCode = interruptExitCode ?? 130;
         // A file lookup on an unreachable network drive cannot be cancelled and would hold this open.
-        setTimeout(() => process.exit(), 1_000).unref();
+        // The empty write waits for the error output, which exiting could cut short.
+        process.stderr.write("", () => setTimeout(() => process.exit(), 1_000).unref());
         return;
       }
       const message = err instanceof Error ? err.message : String(err);

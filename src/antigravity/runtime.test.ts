@@ -235,7 +235,9 @@ it("reports a version check that leaves its workspace or a process behind", asyn
     if (process.platform === "win32") {
       const cleanup = new Error("synthetic cleanup failure");
       const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(cleanup);
-      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({ cleanup });
+      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({
+        cleanupMessage: cleanup.message,
+      });
       stop.mockRestore();
     }
   } finally {

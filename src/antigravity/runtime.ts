@@ -24,7 +24,8 @@ export const MISSING_EXECUTABLE =
 
 /** A command failed and DiffOwl could not confirm that its processes stopped. */
 export class AntigravityCleanupError extends AggregateError {
-  readonly cleanup: Error;
+  /** Every cleanup that failed, for errors that report something else first. */
+  readonly cleanupMessage: string;
 
   constructor(failure: Error, cleanup: Error) {
     // The cleanup can itself be the only thing that failed.
@@ -33,7 +34,10 @@ export class AntigravityCleanupError extends AggregateError {
       alone ? [cleanup] : [failure, cleanup],
       alone ? cleanup.message : `${failure.message} Cleanup failed: ${cleanup.message}`,
     );
-    this.cleanup = cleanup;
+    this.cleanupMessage =
+      failure instanceof AntigravityCleanupError && !alone
+        ? `${failure.cleanupMessage} ${cleanup.message}`
+        : cleanup.message;
   }
 }
 

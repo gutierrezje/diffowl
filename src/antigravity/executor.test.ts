@@ -556,12 +556,18 @@ describe("Antigravity review executor", () => {
       .spyOn(windowsProcesses, "stopWindowsDescendants")
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(false)
-      .mockRejectedValue(new Error("synthetic cleanup failure"));
+      .mockRejectedValue(new Error("synthetic cleanup failure."));
+    const remove = vi
+      .spyOn(runtime, "removeAntigravityWorkspace")
+      .mockRejectedValue(new Error("synthetic removal failure."));
     try {
       await expect(
         run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
-      ).rejects.toThrow(/sample\.ts\. Cleanup failed: synthetic cleanup failure/);
+      ).rejects.toThrow(
+        /sample\.ts\. Cleanup failed: synthetic cleanup failure\. synthetic removal failure\./,
+      );
     } finally {
+      remove.mockRestore();
       spy.mockRestore();
     }
   });
@@ -596,7 +602,7 @@ describe("Antigravity review executor", () => {
     try {
       await expect(run(setup, "signed-out")).rejects.toMatchObject({
         message: expect.stringMatching(/signed out.* Cleanup failed: synthetic removal failure/),
-        cleanup,
+        cleanupMessage: cleanup.message,
       });
       await expect(
         run(setup, "hang", {}, { signal: controller.signal, onProgress: () => controller.abort() }),

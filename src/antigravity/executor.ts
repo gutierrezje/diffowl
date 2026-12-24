@@ -178,7 +178,7 @@ async function execute(
         const changed = `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`;
         throw new Error(
           cause instanceof AntigravityCleanupError
-            ? `${changed} Cleanup failed: ${cause.cleanup.message}`
+            ? `${changed} Cleanup failed: ${cause.cleanupMessage}`
             : changed,
           { cause },
         );
