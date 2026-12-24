@@ -169,6 +169,10 @@ export function renderReviewContextDocument(
             render === "nearby"
               ? "Nearby lines (numbered):\n" + fence(renderedFile.text)
               : fence(renderedFile.text, languageForPath(fileContext.file.path));
+          if (fileContext.content.required) {
+            lines.push(fileText);
+            break;
+          }
           pushExcerpt({
             text: fileContext.content.truncated
               ? `${fileText}\n_File content truncated._`

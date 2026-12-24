@@ -21,10 +21,12 @@ import {
   parseDiff,
   parseDiffPatches,
   unescapePath,
+  type DiffPatch,
   type DiffResult,
 } from "./patch.js";
 
 export {
+  hidesChange,
   parseDiff,
   parseDiffPatches,
   parseGitDiffLine,
@@ -69,6 +71,8 @@ interface TimedSpawnOptions {
 }
 
 const MAX_DIFF_OUTPUT_BYTES = 2 * 1024 * 1024;
+/** Larger than the review limit, because a driver can shrink a large diff until it fits there. */
+const MAX_COMPARISON_OUTPUT_BYTES = 32 * 1024 * 1024;
 const MaxBufferErrorSchema = z.object({
   isMaxBuffer: z.literal(true),
   stdout: z.string(),
@@ -239,6 +243,10 @@ async function readReviewDiff(
       "Git is missing a patch for an included change. Check the repository's textconv drivers.",
     );
   }
+  // A truncated diff already blocks coverage, so comparing it would only cost time and memory.
+  if (!diff.diagnostics?.length) {
+    await markConvertedPatches(diff.patches ?? [], command, cwd, sourceEnv);
+  }
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
@@ -291,6 +299,35 @@ async function readReviewDiff(
     };
   } finally {
     await scratch.dispose();
+  }
+}
+
+/**
+ * Marks patches that a textconv driver changed. The reviewer keeps the driver's output, and the
+ * unconverted diff only shows where it differs. Checking `git config` for drivers first would miss
+ * some, because `git config` and `git diff` can read different files.
+ */
+async function markConvertedPatches(
+  patches: DiffPatch[],
+  command: readonly [string, ...string[]],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<void> {
+  const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
+    ...(env && { env }),
+    maxBuffer: MAX_COMPARISON_OUTPUT_BYTES,
+  });
+  // The output limit can cut the last patch where it happens to match the driver's version.
+  const complete = diagnostics.length
+    ? stdout.slice(0, stdout.lastIndexOf("\ndiff --") + 1)
+    : stdout;
+  const unconverted = new Map(
+    parseDiffPatches(complete).map((patch) => [patch.file.path, patch.raw]),
+  );
+  for (const patch of patches) {
+    // Without an index line the contents are the same, so there was nothing to convert.
+    if (!patch.raw.includes("\nindex ")) continue;
+    if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
   }
 }
 
@@ -644,6 +681,7 @@ function separateRawRecords(onRecord: (line: Buffer) => void): Transform {
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
  * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
  * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ * `readReviewDiff` marks patches a driver changed, because they may not show the whole change.
  * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(
@@ -656,6 +694,7 @@ async function collectGitDiff(
     legacyFormat,
     onRawRecord,
     gitOptions = [],
+    maxBuffer = MAX_DIFF_OUTPUT_BYTES,
   }: {
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -663,6 +702,7 @@ async function collectGitDiff(
     legacyFormat?: boolean;
     onRawRecord?: (line: Buffer) => void;
     gitOptions?: string[];
+    maxBuffer?: number;
   } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
@@ -681,7 +721,7 @@ async function collectGitDiff(
     ...(onRawRecord ? ["--raw", "--no-abbrev"] : []),
   ];
   const spawnOptions: GitDiffSpawnOptions = {
-    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    maxBuffer,
     stripFinalNewline: false,
   };
   if (onRawRecord) spawnOptions.stdout = { transform: separateRawRecords(onRawRecord) };
@@ -720,7 +760,7 @@ async function collectGitDiff(
         confirmedEmptyId:
           timeoutMs === undefined ? await confirmEmptyBlob(stdout, cwd, env) : undefined,
         diagnostics: [
-          `Git diff output exceeded ${formatBytes(MAX_DIFF_OUTPUT_BYTES)}; review context includes the truncated output captured before the limit.`,
+          `Git diff output exceeded ${formatBytes(maxBuffer)}; review context includes the truncated output captured before the limit.`,
         ],
       };
     }

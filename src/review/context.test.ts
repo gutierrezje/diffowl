@@ -1723,6 +1723,7 @@ describe("buildReviewContext", () => {
     expect(context.changedFiles[0]!.content).toEqual({
       status: "skipped",
       reason: expect.stringContaining("file too large for context"),
+      uncovered: true,
     });
     expect(rendered).toContain("Context diagnostics");
     expect(rendered).toContain("diff truncated");

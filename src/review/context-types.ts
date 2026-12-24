@@ -58,7 +58,8 @@ export interface ChangedFileContext {
 }
 
 export type ChangedFileContent =
-  | { status: "skipped"; reason: string }
+  /** `uncovered` marks a change the reviewer did not get. Deletions and submodules lack it. */
+  | { status: "skipped"; reason: string; uncovered?: true }
   /** The file has no text to review, unlike a skipped file whose text could not be read. */
   | { status: "binary" }
   | {
@@ -66,6 +67,8 @@ export type ChangedFileContent =
       text: string;
       truncated: boolean;
       render: "full" | "nearby" | "diff-only" | "ast-symbols";
+      /** The diff hides part of the change, so the input budget must not omit this copy. */
+      required?: true;
     };
 
 export interface AstSymbolContext {

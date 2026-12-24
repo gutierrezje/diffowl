@@ -10,6 +10,7 @@ import {
   getBranchDiff,
   getCommitComparison,
   getStagedComparison,
+  hidesChange,
   openStagedIndex,
   parseDiffPatches,
   type DiffFile,
@@ -220,6 +221,11 @@ export async function buildReviewContextFromDiff(
     });
   }
   degradations.push(...changedFileResults.flatMap((result) => result.degradations));
+  for (const { content } of changedFiles) {
+    if (content.status === "skipped" && content.uncovered) {
+      degradations.push({ code: "changed-file-unavailable", count: 1 });
+    }
+  }
   addUniqueDiagnostics(
     diagnostics,
     changedFileResults.flatMap((result) => result.diagnostics),
@@ -295,17 +301,24 @@ async function buildChangedFileContext(
               : mode === "gitlink"
                 ? "Git submodule"
                 : "Git file mode unavailable",
+          ...(file.status !== "deleted" && mode === "unavailable" && { uncovered: true }),
         },
       },
       diagnostics: [],
-      degradations:
-        file.status !== "deleted" && mode === "unavailable"
-          ? [{ code: "changed-file-unavailable", count: 1 }]
-          : [],
+      degradations: [],
     };
   }
 
-  const loaded = await readTextFile(source, file.path);
+  const read = await readTextFile(source, file.path);
+  const changeUnseen =
+    read.status === "loaded" && !!lines?.changeHidden && !fitsInline(read.content);
+  const loaded: ContextSourceRead = changeUnseen
+    ? {
+        status: "skipped",
+        reason:
+          "Git's diff does not show the whole change; set the file's diff attribute to show it, or exclude the file",
+      }
+    : read;
   if (loaded.status === "skipped") {
     const binary = await isBinaryFile(source, file.path);
     return {
@@ -315,10 +328,10 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: binary ? { status: "binary" } : loaded,
+        content: binary ? { status: "binary" } : { ...loaded, uncovered: true },
       },
       diagnostics: [],
-      degradations: binary ? [] : [{ code: "changed-file-unavailable", count: 1 }],
+      degradations: [],
     };
   }
 
@@ -330,13 +343,10 @@ async function buildChangedFileContext(
     lines?.removed,
     lines?.parents,
   );
-  const content = changedFileContent(
-    file,
-    loaded.content,
-    anchors,
-    analysis.astSymbols.length,
-    depth,
-  );
+  // Symbol excerpts follow the visible hunks, so only a full copy covers a hidden change.
+  const content: Extract<ChangedFileContent, { status: "loaded" }> = lines?.changeHidden
+    ? { status: "loaded", render: "full", text: loaded.content, truncated: false, required: true }
+    : changedFileContent(file, loaded.content, anchors, analysis.astSymbols.length, depth);
   const degradations = analysis.degradations;
   if (content.truncated && (content.render === "full" || content.render === "nearby")) {
     degradations.push({ code: "changed-file-truncated", count: 1 });
@@ -462,17 +472,20 @@ function shouldRenderFullFileContent(file: DiffFile, content: string): boolean {
   // A pure copy has no hunks, so the destination is the only source of its code.
   if (file.status === "copied" && file.additions === 0 && file.deletions === 0) return true;
 
-  const totalLines = content.split("\n").length;
-  if (content.length <= MAX_INLINE_FILE_CHARS && totalLines <= MAX_INLINE_FILE_LINES) {
-    return true;
-  }
+  if (fitsInline(content)) return true;
 
   if (file.status === "added" || file.status === "copied") {
     return false;
   }
 
   const changedLineCount = file.additions + file.deletions;
-  return changedLineCount / totalLines >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
+  return changedLineCount / content.split("\n").length >= MIN_CHANGED_RATIO_FOR_INLINE_CONTENT;
+}
+
+function fitsInline(content: string): boolean {
+  return (
+    content.length <= MAX_INLINE_FILE_CHARS && content.split("\n").length <= MAX_INLINE_FILE_LINES
+  );
 }
 
 interface ChangedLines {
@@ -482,6 +495,8 @@ interface ChangedLines {
   edits: string[];
   /** Post-image lines for excerpts, including the surviving line at each deletion. */
   anchors: number[];
+  /** The patch may not show the whole change. */
+  changeHidden: boolean;
 }
 
 /** Add deletion anchors and edited text to the paths and added lines resolved by Git's patch parser. */
@@ -493,6 +508,7 @@ function getChangedLinesByFile(patches: readonly DiffPatch[]): Map<string, Chang
       anchors: [],
       edits: [],
       removed: new Map(),
+      changeHidden: hidesChange(patch),
     };
     let newLine: number | undefined;
     let combinedParentCount: number | undefined;
