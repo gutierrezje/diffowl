@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
   }
 
   /** Reviews the branch with one finding and attests that the base branch has the same bug. */
-  async function reviewWithPreExistingFinding(): Promise<void> {
+  async function reviewWithPreExistingFinding(): Promise<string> {
     const [id] = await reviewBranch([finding("merged bug")]);
     const { blocking_findings } = await getReadiness({ projectRoot: root, base });
     await verifyPreExistingFinding(
@@ -151,6 +151,7 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
       },
       "user",
     );
+    return id!;
   }
 
   async function reviewBranch(findings: ReviewFinding[] = []): Promise<string[]> {
@@ -288,6 +289,45 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
       const [comment] = await comments();
       expect(comment?.body).toContain("- pre-existing error: ` Title of merged bug `");
       expect(accepted.mock.calls[0]?.[0].body).toBe(comment?.body);
+    });
+
+    it.each(["a new commit", "a fix on the branch"])(
+      "still needs confirmation for a pre-existing finding after %s",
+      async (change) => {
+        const id = await reviewWithPreExistingFinding();
+        if (change === "a new commit") {
+          head = await commit("export const price = 13;\n");
+          await updateGitHub();
+        } else {
+          const state = await openStateDatabase(join(root, ".diffowl"));
+          fixFinding(state.db, id, { actor: "user", note: "fixed", verifiedBy: ["test"] });
+          closeStateDatabase(state);
+        }
+        const dryRun = await publish({ includeFindings: true, dryRun: true });
+        // Readiness no longer treats the finding as pre-existing.
+        expect(dryRun).toMatchObject({ body: expect.not.stringContaining("- pre-existing") });
+        expect(await publish({ includeFindings: true })).toEqual({ kind: "not-interactive" });
+      },
+    );
+
+    it("posts nothing when the pull request changes while a person is deciding", async () => {
+      await reviewWithPreExistingFinding();
+      const confirm = async () => {
+        await updateGitHub({ pullRequests: [pullRequest({ headRefOid: "3".repeat(40) })] });
+        return true;
+      };
+      await expect(
+        publish({ includeFindings: true }, { interactive: true, confirm }),
+      ).rejects.toThrow("changed while waiting");
+      expect(await comments()).toEqual([]);
+    });
+
+    it("keeps the code fence within the length GitHub accepts", async () => {
+      await reviewBranch([finding("ticks", { title: `${"`".repeat(1000)} @octocat` })]);
+      await publish({ includeFindings: true });
+      const [comment] = await comments();
+      const fence = "`".repeat(10);
+      expect(comment?.body).toContain(`${fence} ${"`".repeat(9)} @octocat ${fence} in`);
     });
 
     it("does not ask on a public repository about findings in unmerged code", async () => {

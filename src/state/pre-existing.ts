@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { FindingActor } from "./types.js";
@@ -98,6 +98,33 @@ export async function readPreExistingFinding(stateDir: string, scope: Verificati
   } catch (error) {
     throw new Error(`Invalid pre-existing finding verification at ${path}.`, { cause: error });
   }
+}
+
+/**
+ * Every finding that was ever verified as pre-existing. A new commit, base, or policy ends a
+ * verification's effect on readiness, but the bug it attests to was still in merged code.
+ */
+export async function listVerifiedFindingIds(stateDir: string): Promise<Set<string>> {
+  const directory = join(stateDir, "pre-existing");
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return new Set();
+    throw error;
+  }
+  const receipts = names.filter((name) => name.endsWith(".json"));
+  const ids = await Promise.all(
+    receipts.map(async (name) => {
+      const path = join(directory, name);
+      try {
+        return Receipt.parse(JSON.parse(await readFile(path, "utf8"))).scope.id;
+      } catch (error) {
+        throw new Error(`Invalid pre-existing finding verification at ${path}.`, { cause: error });
+      }
+    }),
+  );
+  return new Set(ids);
 }
 
 export async function recordPreExistingFinding(

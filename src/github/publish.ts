@@ -1,7 +1,9 @@
 import { execa } from "execa";
 import { loadConfigFromRoot } from "../config.js";
 import { isAncestor } from "../git/reachability.js";
+import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { getBranchReadiness, type ReadinessOptions } from "../review/readiness.js";
+import { listVerifiedFindingIds } from "../state/pre-existing.js";
 import { GitHubClient, type PullRequest } from "./client.js";
 import { COMMENT_MARKER, renderComment } from "./comment.js";
 
@@ -64,13 +66,21 @@ export async function publishBranchReview(
   });
   if (options.dryRun) return { kind: "dry-run", body, url: pullRequest.url };
 
-  // Most findings are about code that is proposed in a public diff and not merged. A pre-existing
-  // one describes a bug in the base branch, which people may already be running.
-  const exposesMergedBug =
-    includeFindings && branch.findings.some((finding) => finding.disposition === "pre-existing");
-  if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
-    if (!io.interactive) return { kind: "not-interactive" };
-    if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };
+  // Most findings are about code that is proposed in a public diff and not merged. One verified as
+  // pre-existing describes a bug in the base branch, which people may already be running. That
+  // holds after the finding is fixed here and after the verification stops applying to readiness.
+  if (includeFindings) {
+    const verified = await listVerifiedFindingIds(await resolveSharedDiffOwlDir(projectRoot));
+    const exposesMergedBug = branch.findings.some((finding) => verified.has(finding.id));
+    if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
+      if (!io.interactive) return { kind: "not-interactive" };
+      if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };
+      // The prompt can stay open for a long time.
+      const current = await github.getPullRequest(pullRequest.number);
+      if (current.state !== "OPEN" || current.headRefOid !== headCommit) {
+        throw new Error("The pull request changed while waiting. Publish again.");
+      }
+    }
   }
 
   const userId = await github.getAuthenticatedUserId(pullRequest);

@@ -90,10 +90,14 @@ function renderFindings(findings: BranchFinding[]): string {
 /**
  * Renders text a model wrote as inert text. GitHub does not process mentions, issue references,
  * links, or HTML in a code span. One line and a fence longer than any backtick run in the text
- * keep the text from closing the span.
+ * keep the text from closing the span. GitHub ignores a fence of more than 1,000 backticks, so
+ * long runs are shortened.
  */
 function codeSpan(text: string): string {
-  const line = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
+  const line = text
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/`{10,}/g, "`".repeat(9))
+    .trim();
   const longestRun = Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(longestRun + 1);
   return `${fence} ${line} ${fence}`;

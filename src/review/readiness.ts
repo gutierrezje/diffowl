@@ -96,6 +96,7 @@ export interface BranchEvidence {
 }
 
 export interface BranchFinding {
+  id: string;
   /** The lifecycle status, or `pre-existing` when a verification exempts it from blocking. */
   disposition: FindingStatus | "pre-existing";
   severity: ReviewSeverity;
@@ -238,6 +239,7 @@ async function inspectReadiness(options: ReadinessOptions) {
           seen.add(finding.id);
           if (finding.severity === "info") continue;
           const branchFinding: BranchFinding = {
+            id: finding.id,
             disposition: finding.status,
             severity: finding.severity,
             title: finding.title,

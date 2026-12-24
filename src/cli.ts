@@ -319,7 +319,7 @@ program
             console.log(body);
             console.log(
               chalk.yellow(
-                `\nAnyone can read ${url}. The findings marked pre-existing describe bugs that are already in the base branch.`,
+                `\nAnyone can read ${url}. At least one finding above was verified as a bug that is already in the base branch.`,
               ),
             );
             return confirmByTyping("publish", "to post this comment");
@@ -333,7 +333,7 @@ program
           case "not-interactive":
             console.error(
               chalk.red(
-                "A pre-existing finding describes a bug that is already in the base branch. Publishing it to a public repository requires a person to confirm in an interactive terminal. Nothing was posted.",
+                "At least one finding was verified as a bug that is already in the base branch. Publishing it to a public repository requires a person to confirm in an interactive terminal. Nothing was posted.",
               ),
             );
             process.exitCode = 1;
