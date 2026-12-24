@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
 import type { ReviewProgressEvent } from "../review/types.js";
-import type { ReviewExecutionTelemetryEvent } from "../review/execution-telemetry.js";
+import { UNKNOWN_REVIEW_EXECUTION_EVIDENCE } from "../review/execution-evidence.js";
+import {
+  createReviewExecutionTelemetry,
+  type ReviewExecutionTelemetryEvent,
+} from "../review/execution-telemetry.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
@@ -17,6 +21,7 @@ import {
   CodexTeardownError,
   executeCodexReview,
   getCodexReviewFailureEvidence,
+  type CodexReviewInput,
 } from "./review-runner.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-app-server.mjs", import.meta.url));
@@ -543,6 +548,68 @@ describe("executeCodexReview", () => {
     expect(outcome.reviewResult.usage?.tokens.cache.write).toBe(0);
   });
 
+  it.each([
+    ["output-schema", 1, 1],
+    ["output-schema-retry", 2, 2],
+    ["output-schema-three-invalid", 3, null],
+  ] as const)("records attempts and usage for %s", async (mode, attempts, acceptedAttempt) => {
+    const telemetry = createReviewExecutionTelemetry();
+    const [review] = await Promise.allSettled([
+      executeCodexReview({ ...makeInput(mode), onTelemetry: telemetry.record }),
+    ]);
+    expect(review.status).toBe(acceptedAttempt === null ? "rejected" : "fulfilled");
+    expect(telemetry.snapshot().evidence).toMatchObject({
+      promptSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      structuredOutput: { attempts, acceptedAttempt },
+      usage: {
+        tokens: { input: 100, output: 200, reasoning: 19, cache: { read: 10, write: 2 } },
+        cost: null,
+      },
+    });
+  });
+
+  it("leaves usage that Codex omits unknown in evidence", async () => {
+    const telemetry = createReviewExecutionTelemetry();
+    await executeCodexReview({ ...makeInput("usage-omitted"), onTelemetry: telemetry.record });
+    expect(telemetry.snapshot().evidence.usage?.tokens.cache).toEqual({ read: 10, write: null });
+  });
+
+  it("hashes both the developer instructions and the user prompt", async () => {
+    const promptSha256 = async (overrides: Partial<CodexReviewInput> = {}) => {
+      const telemetry = createReviewExecutionTelemetry();
+      await executeCodexReview({
+        ...makeInput("output-schema"),
+        // The fixture only needs to recognize the part of the instructions that stays the same.
+        env: {
+          MOCK_APP_SERVER_MODE: "output-schema",
+          MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          MOCK_APP_SERVER_SYSTEM: agentInstructions.intro,
+        },
+        ...overrides,
+        onTelemetry: telemetry.record,
+      });
+      return telemetry.snapshot().evidence.promptSha256;
+    };
+    const [baseline, repeated, otherUser, otherInstructions] = await Promise.all([
+      promptSha256(),
+      promptSha256(),
+      promptSha256({ userPrompt: "another prompt" }),
+      promptSha256({ agentInstructions: { ...agentInstructions, guidance: "other guidance" } }),
+    ]);
+    expect(baseline).toMatch(/^[0-9a-f]{64}$/);
+    expect(repeated).toBe(baseline);
+    expect(otherUser).not.toBe(baseline);
+    expect(otherInstructions).not.toBe(baseline);
+  });
+
+  it("records no prompt when the review fails before submitting one", async () => {
+    const telemetry = createReviewExecutionTelemetry();
+    await expect(
+      executeCodexReview({ ...makeInput("auth-null"), onTelemetry: telemetry.record }),
+    ).rejects.toMatchObject({ kind: "authentication" });
+    expect(telemetry.snapshot().evidence).toEqual(UNKNOWN_REVIEW_EXECUTION_EVIDENCE);
+  });
+
   it("records the latest active-turn model reroute", async () => {
     const outcome = await executeCodexReview(makeInput("model-rerouted"));
     expect(outcome.evidence.effectiveModel).toBe("gpt-5-mini");
@@ -585,9 +652,11 @@ describe("executeCodexReview", () => {
 
   it("interrupts an active turn before closing on cancellation", async () => {
     const controller = new AbortController();
+    const telemetry = createReviewExecutionTelemetry();
     const promise = executeCodexReview({
       ...makeInput("cancel-active"),
       signal: controller.signal,
+      onTelemetry: telemetry.record,
       onProgress: (event) => {
         if (event.type === "output") controller.abort();
       },
@@ -607,6 +676,12 @@ describe("executeCodexReview", () => {
       },
     });
     await expect(promise).rejects.toBeInstanceOf(CodexReviewCancelledError);
+    // The fixture reports 5 output tokens during the turn and 7 with the interrupt.
+    expect(telemetry.snapshot().evidence).toMatchObject({
+      promptSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      structuredOutput: { attempts: 1, acceptedAttempt: null },
+      usage: { tokens: { input: 100, output: 7 } },
+    });
   });
 
   it("interrupts an active turn before reporting a timeout", { timeout: 10_000 }, async () => {

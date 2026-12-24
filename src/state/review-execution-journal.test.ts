@@ -6,6 +6,10 @@ import {
   createReviewExecutionTelemetry,
   type ReviewExecutionTelemetryEvent,
 } from "../review/execution-telemetry.js";
+import {
+  UNKNOWN_REVIEW_EXECUTION_EVIDENCE,
+  type ReviewExecutionEvidence,
+} from "../review/execution-evidence.js";
 import { ReviewerIdSchema } from "../review/ids.js";
 import {
   captureReviewOperation,
@@ -247,6 +251,67 @@ describe("review execution journal", () => {
     }
   });
 
+  it.each(["completed", "failed", "cancelled", "timed-out"] as const)(
+    "round-trips evidence through a %s execution",
+    async (terminalOutcome) => {
+      const dir = await createTempDir();
+      const operation = capturedOperation("op_evidence");
+      const journal = await startReviewExecutionJournal(dir, {
+        operation,
+        assignment: assignment(),
+        telemetry: createReviewExecutionTelemetry(),
+      });
+      const { policySha256, usage, ...observedFirst } = observedEvidence();
+      journal.record({ type: "evidence", evidence: { policySha256 } });
+      journal.record({ type: "evidence", evidence: observedFirst });
+      journal.record({ type: "evidence", evidence: { usage } });
+      journal.finish({
+        ...createRunningReviewExecutionProvenance(assignment()),
+        sessionId: "thread-1",
+        terminalOutcome,
+      });
+      journal.close();
+
+      const state = await openStateDatabase(dir);
+      try {
+        const [execution] = listReviewExecutionsByOperationId(state.db, operation.id);
+        expect(execution?.terminalOutcome).toBe(terminalOutcome);
+        expect(execution?.telemetry?.evidence).toEqual(observedEvidence());
+      } finally {
+        closeStateDatabase(state);
+      }
+    },
+  );
+
+  it("loads an execution stored before evidence existed with every fact unknown", async () => {
+    const dir = await createTempDir();
+    const operation = capturedOperation("op_before_evidence");
+    const journal = await startReviewExecutionJournal(dir, {
+      operation,
+      assignment: assignment(),
+      telemetry: createReviewExecutionTelemetry(),
+    });
+    journal.finish({
+      ...createRunningReviewExecutionProvenance(assignment()),
+      terminalOutcome: "failed",
+    });
+    journal.close();
+
+    const state = await openStateDatabase(dir);
+    try {
+      state.db
+        .prepare(
+          "UPDATE review_executions SET telemetry_json = json_remove(telemetry_json, '$.evidence')",
+        )
+        .run();
+      expect(
+        listReviewExecutionsByOperationId(state.db, operation.id)[0]?.telemetry?.evidence,
+      ).toEqual(UNKNOWN_REVIEW_EXECUTION_EVIDENCE);
+    } finally {
+      closeStateDatabase(state);
+    }
+  });
+
   it("stores only the sanitized telemetry contract", async () => {
     const dir = await createTempDir();
     const operation = capturedOperation("op_private");
@@ -272,6 +337,25 @@ describe("review execution journal", () => {
       payload: { raw: string };
     };
     journal.record(event);
+    const usage = {
+      tokens: {
+        input: 1,
+        output: 2,
+        reasoning: 3,
+        cache: { read: 4, write: null, note: "SECRET_CACHE_NOTE" },
+        account: "SECRET_ACCOUNT",
+      },
+      cost: null,
+      response: "SECRET_RAW_RESPONSE",
+    };
+    const evidence = {
+      adapterVersion: "0.6.0",
+      structuredOutput: { attempts: 1, acceptedAttempt: null, document: "SECRET_DOCUMENT" },
+      usage,
+      prompt: "SECRET_PROMPT_BODY",
+      environment: { OPENAI_API_KEY: "sk-secret" },
+    };
+    journal.record({ type: "evidence", evidence });
     journal.finish({
       cohortId: null,
       reviewerId: ReviewerIdSchema.parse("single"),
@@ -292,10 +376,8 @@ describe("review execution journal", () => {
         .prepare("SELECT telemetry_json AS telemetryJson FROM review_executions WHERE id = ?")
         .get(journal.executionId);
       const raw = JSON.stringify(row);
-      expect(raw).not.toContain("SECRET_PROMPT_BODY");
-      expect(raw).not.toContain("SECRET_SOURCE_TEXT");
-      expect(raw).not.toContain("sk-secret");
-      expect(raw).not.toContain("SECRET_PROVIDER_PAYLOAD");
+      expect(raw).not.toMatch(/SECRET|sk-secret|OPENAI_API_KEY/);
+      expect(raw).toContain("0.6.0");
     } finally {
       closeStateDatabase(state);
     }
@@ -409,6 +491,7 @@ describe("review execution journal", () => {
       assignment: assignment(),
       telemetry,
     });
+    journal.record({ type: "evidence", evidence: observedEvidence() });
     journal.close();
 
     const stale = await openStateDatabase(dir);
@@ -428,6 +511,7 @@ describe("review execution journal", () => {
           ownerLease: null,
           telemetry: expect.objectContaining({
             terminal: { outcome: "interrupted", phase: "turn-start", at: expect.any(String) },
+            evidence: observedEvidence(),
           }),
         }),
       ]);
@@ -547,6 +631,20 @@ describe("review execution journal", () => {
     }
   });
 });
+
+function observedEvidence(): ReviewExecutionEvidence {
+  return {
+    runtimeVersion: "0.147.0",
+    adapterVersion: "0.6.0",
+    promptSha256: "a".repeat(64),
+    policySha256: "b".repeat(64),
+    structuredOutput: { attempts: 2, acceptedAttempt: null },
+    usage: {
+      tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: null } },
+      cost: null,
+    },
+  };
+}
 
 function assignment() {
   return createSingleReviewAssignment(

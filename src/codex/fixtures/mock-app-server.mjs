@@ -205,6 +205,27 @@ function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
+/** Cancelled turns report usage while they run and once more as the interrupt lands. */
+const reportsUsageWhenCancelled = ["cancel-active", "spike-cancel-active"].includes(mode);
+function sendCancelledTurnUsage(turnId, outputTokens) {
+  const usage = {
+    totalTokens: 100 + outputTokens,
+    inputTokens: 100,
+    cachedInputTokens: 10,
+    cacheWriteInputTokens: 2,
+    outputTokens,
+    reasoningOutputTokens: 0,
+  };
+  send({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId: "thread-1",
+      turnId,
+      tokenUsage: { total: usage, last: usage, modelContextWindow: null },
+    },
+  });
+}
+
 function markerError(message) {
   if (isNumber(message.id)) {
     send({
@@ -525,6 +546,7 @@ function handleMarker(message) {
       return markerError(message);
     const sendInterruption = () => {
       send({ id: message.id, result: {} });
+      if (reportsUsageWhenCancelled) sendCancelledTurnUsage(params.turnId, 7);
       send({
         method: "turn/completed",
         params: {
@@ -632,6 +654,7 @@ function handleMarker(message) {
         writeFileSync(process.env.MOCK_ACTIVE_TURN_FILE, turnId);
       if (["cancel-active-mutates", "timeout-active-mutates-restores"].includes(mode))
         writeFileSync("codex-mutated.txt", "provider mutation\n");
+      if (reportsUsageWhenCancelled) sendCancelledTurnUsage(turnId, 5);
       if (mode !== "timeout-silent") {
         send({
           method: "item/agentMessage/delta",

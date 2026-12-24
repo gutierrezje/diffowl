@@ -201,6 +201,8 @@ async function runReviewInCheckout(
       ? null
       : await deps.readReviewCheckout(directory, { disposable });
   const executionTelemetry = createReviewExecutionTelemetry();
+  const policySha256 = reviewPolicySha256(input.config, input.depth);
+  executionTelemetry.record({ type: "evidence", evidence: { policySha256 } });
   executionTelemetry.record({ type: "phase", phase: "context-build" });
   const { executor } = input;
   const executionJournal = await deps.startReviewExecutionJournal(input.diffOwlDir, {
@@ -365,7 +367,7 @@ async function runReviewInCheckout(
       input.onWarning?.(diagnostic);
     }
     coverage = {
-      policySha256: reviewPolicySha256(input.config, input.depth),
+      policySha256,
       inputVerified:
         checkoutBefore.status === "" &&
         checkoutAfter?.status === "" &&

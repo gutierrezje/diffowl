@@ -7,6 +7,16 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `diffowl review --format json` now reports what a review ran with in
+  `review.execution.evidence`, so you can tell whether two reviews are comparable. Codex
+  reviews record the Codex and adapter versions, a hash of the prompt, the review policy
+  hash, the number of attempts and which one was accepted, and token usage. Failed,
+  cancelled, and timed-out reviews keep what was observed before they ended. Other backends
+  record only the policy hash so far. Unknown facts are `null`. The execution's
+  `schema_version` is now 6. See [Comparing two reviews](docs/reference.md#comparing-two-reviews).
+
 ### Changed
 
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the
@@ -15,8 +25,9 @@ increments that may include backward-compatible features and fixes.
   `.diffowl/reviews/` stay in place, and DiffOwl does not read them.
 - The review JSON no longer has `report_path`, and its `schema_version` is now 10. Use
   `review.id` to identify a review.
-- An older DiffOwl that shares a database with this version reports `review-failed` for
-  the new version's reviews. Update every DiffOwl install and hook that uses the same checkout.
+- An older DiffOwl that shares a database with this version cannot check readiness once the
+  new version has run a review there. `diffowl readiness` fails with `invalid telemetry JSON`.
+  Update every DiffOwl install and hook that uses the same checkout.
 
 ### Fixed
 

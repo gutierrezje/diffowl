@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  ReviewExecutionEvidenceSchema,
+  UNKNOWN_REVIEW_EXECUTION_EVIDENCE,
+  type ReviewExecutionEvidence,
+} from "./execution-evidence.js";
+import {
   ReviewExecutionTerminalOutcomeSchema,
   type ReviewExecutionTerminalOutcome,
 } from "./provenance.js";
@@ -87,6 +92,8 @@ export const ReviewExecutionTelemetrySchema = z
         repairs: z.number().int().nonnegative(),
       })
       .strict(),
+    /** Executions recorded before evidence existed load with every fact unknown. */
+    evidence: ReviewExecutionEvidenceSchema.default(UNKNOWN_REVIEW_EXECUTION_EVIDENCE),
   })
   .strict();
 
@@ -98,6 +105,8 @@ export type ReviewExecutionTelemetryEvent =
   | { type: "activity"; activity: "provider" | "tool" }
   | { type: "provider-finished" }
   | { type: "validation"; outcome: "accepted" | "retry" | "failed" }
+  /** Facts are recorded as they are observed, so an execution that ends early keeps them. */
+  | { type: "evidence"; evidence: Partial<ReviewExecutionEvidence> }
   | { type: "terminal"; outcome: ReviewExecutionTerminalOutcome };
 
 export interface ReviewExecutionTelemetryClock {
@@ -226,6 +235,7 @@ export function createReviewExecutionTelemetry(
   let executionMs = 0;
   let validationAttempts = 0;
   let repairAttempts = 0;
+  let evidence = UNKNOWN_REVIEW_EXECUTION_EVIDENCE;
 
   const read = (): TelemetryClockReading => {
     latest = normalizeReading(clock.read(), latest.elapsedMs);
@@ -318,6 +328,9 @@ export function createReviewExecutionTelemetry(
           validationAttempts += 1;
           if (event.outcome === "retry") repairAttempts += 1;
           return;
+        case "evidence":
+          evidence = ReviewExecutionEvidenceSchema.parse({ ...evidence, ...event.evidence });
+          return;
         case "terminal": {
           closeProviderWindow(reading.elapsedMs);
           const current = transitions.at(-1);
@@ -390,6 +403,7 @@ export function createReviewExecutionTelemetry(
           attempts: validationAttempts,
           repairs: repairAttempts,
         },
+        evidence,
       });
     },
   };

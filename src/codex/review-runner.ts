@@ -260,7 +260,8 @@ export class CodexReviewCancelledError extends ReviewCancelledError {
 type TokenUsageTotal = {
   inputTokens: number;
   cachedInputTokens: number;
-  cacheWriteInputTokens: number;
+  /** `null` when Codex omits it. */
+  cacheWriteInputTokens: number | null;
   outputTokens: number;
   reasoningOutputTokens: number;
 };
@@ -378,6 +379,8 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   const promptSha256 = sha256(prompts.user);
   const localContextSha256 = sha256(input.localContext ?? "");
   const developerInstructionsSha256 = sha256(developerInstructions);
+  // Codex is asked with both, so reviews that differ in either one must not look comparable.
+  const submittedPromptSha256 = sha256(JSON.stringify([developerInstructions, prompts.user]));
   const timed = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
     const started = performance.now();
     try {
@@ -609,6 +612,13 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       let turnId: string;
       try {
         input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turnNumber });
+        input.onTelemetry?.({
+          type: "evidence",
+          evidence: {
+            promptSha256: submittedPromptSha256,
+            structuredOutput: { attempts: turnNumber, acceptedAttempt: null },
+          },
+        });
         turnId = await timed("turn-start", () =>
           startTurn(peer, executionInput, threadId, prompt, deadline, events, capabilities.variant),
         );
@@ -627,6 +637,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
             threadId,
             turnId,
             input.interruptTimeoutMs,
+            input.onTelemetry,
           );
           interruptEvidence = interrupt;
           cancelled = { kind: "active-cancellation", threadId, turnId, interrupt };
@@ -671,6 +682,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
         switch (decision.kind) {
           case "accept":
             input.onTelemetry?.({ type: "validation", outcome: "accepted" });
+            input.onTelemetry?.({
+              type: "evidence",
+              evidence: {
+                structuredOutput: { attempts: turnNumber, acceptedAttempt: turnNumber },
+              },
+            });
             validationAttempts.push({ turnId, outcome: "accepted", issues: [] });
             report = decision.report;
             break;
@@ -1025,6 +1042,7 @@ async function collectTurn(
         case "usage":
           recordProviderActivity(input.onTelemetry, attempt);
           usage = mapUsage(event.total);
+          recordUsage(input.onTelemetry, event.total);
           break;
         case "turn-completed": {
           recordProviderActivity(input.onTelemetry, attempt);
@@ -1067,6 +1085,7 @@ async function collectTurn(
         threadId,
         turnId,
         input.interruptTimeoutMs,
+        input.onTelemetry,
       );
       throw {
         kind: "active-cancellation",
@@ -1078,7 +1097,14 @@ async function collectTurn(
     if (error instanceof CodexTimeoutError && error.phase === "turn") {
       let interrupt: CodexInterruptEvidence;
       try {
-        interrupt = await interruptTurn(peer, reader, threadId, turnId, input.interruptTimeoutMs);
+        interrupt = await interruptTurn(
+          peer,
+          reader,
+          threadId,
+          turnId,
+          input.interruptTimeoutMs,
+          input.onTelemetry,
+        );
       } catch (interruptError) {
         attachErrorCause(error, { diagnostic: interruptError });
         throw error;
@@ -1104,12 +1130,27 @@ function recordToolActivity(onTelemetry: CodexReviewInput["onTelemetry"], attemp
   onTelemetry?.({ type: "activity", activity: "tool" });
 }
 
+/** Codex reports the thread's running total, so the latest report covers every attempt. */
+function recordUsage(onTelemetry: CodexReviewInput["onTelemetry"], total: TokenUsageTotal): void {
+  const { tokens, cost } = mapUsage(total);
+  onTelemetry?.({
+    type: "evidence",
+    evidence: {
+      usage: {
+        tokens: { ...tokens, cache: { ...tokens.cache, write: total.cacheWriteInputTokens } },
+        cost,
+      },
+    },
+  });
+}
+
 async function interruptTurn(
   peer: AppServerPeer,
   reader: NotificationReader,
   threadId: string,
   turnId: string,
   timeoutMs: number,
+  onTelemetry: CodexReviewInput["onTelemetry"],
 ): Promise<CodexInterruptEvidence> {
   const started = performance.now();
   const deadline = started + timeoutMs;
@@ -1127,6 +1168,7 @@ async function interruptTurn(
     if (notification === undefined) throw protocolError("interrupted turn completion");
     const event = parseMarkerEvent(notification);
     if (event === undefined || event.threadId !== threadId || event.turnId !== turnId) continue;
+    if (event.kind === "usage") recordUsage(onTelemetry, event.total);
     if (event.kind !== "turn-completed") continue;
     if (event.status !== "interrupted")
       throw protocolError(`turn/interrupt status ${event.status}`);
@@ -1355,7 +1397,7 @@ function mapUsage(total: TokenUsageTotal): ReviewUsage {
       input: total.inputTokens,
       output: total.outputTokens,
       reasoning: total.reasoningOutputTokens,
-      cache: { read: total.cachedInputTokens, write: total.cacheWriteInputTokens },
+      cache: { read: total.cachedInputTokens, write: total.cacheWriteInputTokens ?? 0 },
     },
     cost: null,
   };
@@ -1400,8 +1442,8 @@ function requiredNumber(value: CodexJsonObject, key: string, context: string): n
   return result;
 }
 
-function optionalNumber(value: CodexJsonObject, key: string, context: string): number {
-  if (value[key] === undefined) return 0;
+function optionalNumber(value: CodexJsonObject, key: string, context: string): number | null {
+  if (value[key] === undefined) return null;
   return requiredNumber(value, key, context);
 }
 

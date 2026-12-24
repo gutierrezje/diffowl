@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
+import { createReviewExecutionTelemetry } from "../review/execution-telemetry.js";
+import packageJson from "../../package.json" with { type: "json" };
 import { createCodexReviewExecutor } from "./executor.js";
 
 const cliFixture = fileURLToPath(new URL("./fixtures/mock-codex-cli.mjs", import.meta.url));
@@ -27,6 +29,7 @@ const config: DiffOwlConfig = {
 describe("createCodexReviewExecutor", () => {
   it("checks compatibility and waits for clean shutdown after a native-schema review", async () => {
     const statuses: string[] = [];
+    const telemetry = createReviewExecutionTelemetry();
     const executor = createCodexReviewExecutor({
       command: {
         executable: process.execPath,
@@ -55,6 +58,7 @@ describe("createCodexReviewExecutor", () => {
         userPrompt: "review this change",
       },
       onStatus: (status) => statuses.push(status),
+      onTelemetry: telemetry.record,
     });
 
     expect(execution.review).toMatchObject({
@@ -72,6 +76,40 @@ describe("createCodexReviewExecutor", () => {
       }),
       expect.objectContaining({ phase: "review-run", label: "Codex review run" }),
     ]);
+    expect(telemetry.snapshot().evidence).toMatchObject({
+      runtimeVersion: "0.147.0",
+      adapterVersion: packageJson.version,
+      structuredOutput: { attempts: 1, acceptedAttempt: 1 },
+    });
+  });
+
+  it("keeps the versions it observed when the compatibility check then fails", async () => {
+    const telemetry = createReviewExecutionTelemetry();
+    const executor = createCodexReviewExecutor({
+      command: {
+        executable: process.execPath,
+        prefixArgs: [cliFixture],
+        env: { MOCK_CLI_MODE: "fail-generate" },
+      },
+      model: "gpt-5-codex",
+      protocolTimeoutMs: 10_000,
+    });
+
+    await expect(
+      executor.execute({
+        review: { target: { kind: "staged" }, directory: process.cwd(), config, depth: "default" },
+        onTelemetry: telemetry.record,
+      }),
+    ).rejects.toMatchObject({ kind: "generation-failed" });
+
+    expect(telemetry.snapshot().evidence).toEqual({
+      runtimeVersion: "0.147.0",
+      adapterVersion: packageJson.version,
+      promptSha256: null,
+      policySha256: null,
+      structuredOutput: { attempts: 0, acceptedAttempt: null },
+      usage: null,
+    });
   });
 
   it("stops before App Server startup when compatibility fails", async () => {

@@ -72,6 +72,32 @@ A large text file also prevents readiness when Git's diff hides part of its chan
 
 `--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related files, and import references.
 
+## Comparing two reviews
+
+`diffowl review --format json` reports what a review ran with in `review.execution`. A failed, cancelled, or timed-out review reports it in the top-level `execution` of the error document. DiffOwl also saves it with the review in `.diffowl/state.db`.
+
+Two reviews ran under the same conditions when all of these match and none is `null`:
+
+| Field                              | What it identifies                                                                           |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `input`, `context_manifest_sha256` | The reviewed change and the local context collected for it                                   |
+| `backend`, `effective_model`       | The backend and the model it reported                                                        |
+| `evidence.runtime_version`         | The version of the backend's CLI or server                                                   |
+| `evidence.adapter_version`         | The DiffOwl version that ran the backend                                                     |
+| `evidence.prompt_sha256`           | The instructions and prompt sent on the first attempt                                        |
+| `evidence.policy_sha256`           | The [review policy](readiness-contract.md), including rules, focus, file patterns, and depth |
+
+Also compare `reasoning_effort`, where `null` means the backend's default.
+
+The other evidence describes what happened, so a difference does not make two reviews incomparable:
+
+- `evidence.structured_output.attempts` counts how often DiffOwl asked for a review document, and `accepted_attempt` is the one it used. If `attempts` is known and `accepted_attempt` is `null`, no attempt was accepted.
+- `evidence.usage` is the token usage the provider reported across every attempt.
+
+`null` means DiffOwl did not observe the fact. It never fills one in from the model you requested. Only Codex reviews record all of these today. The other backends record `policy_sha256` and leave the rest `null`, as do reviews from earlier versions for every field.
+
+DiffOwl stores hashes, versions, and counts here. It does not store the prompt, credentials, account details, environment values, repository contents, or raw provider responses.
+
 ## Findings
 
 ### Identity
