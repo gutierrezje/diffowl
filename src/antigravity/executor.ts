@@ -211,6 +211,7 @@ async function executeReview(
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
   const directory = await createAntigravityWorkspace(input.review.directory);
+  let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
     const cwd = await realpath(directory);
     const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
@@ -292,8 +293,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
         user = `${context}\n\nPrevious review document:\n${JSON.stringify(terminal.structured_output ?? null)}\n\n${decision.userMessage}`;
         continue;
       }
-      await removeAntigravityWorkspace(directory);
-      return {
+      result = {
         review: { report: decision.report, sessionId: terminal.conversation_id },
         timings: [
           {
@@ -303,6 +303,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
           },
         ],
       };
+      break;
     }
   } catch (error) {
     const cause =
@@ -313,6 +314,10 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
     });
     throw failure;
   }
+  await removeAntigravityWorkspace(directory).catch((error: Error) => {
+    throw new AntigravityCleanupError(error, error);
+  });
+  return result;
 }
 
 async function runAttempt(

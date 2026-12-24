@@ -156,8 +156,9 @@ export async function createAntigravityWorkspace(repository?: string) {
 }
 
 export async function removeAntigravityWorkspace(directory: string): Promise<void> {
-  // Windows can briefly hold a directory open after the process using it exits.
-  await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // Windows can briefly hold a directory open after the process using it exits. Each wait is
+  // 100ms longer than the last, so this gives up after about 3.6 seconds.
+  await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 }
 
 async function checkAncestorCustomizations(directory: string): Promise<void> {

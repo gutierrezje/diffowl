@@ -609,6 +609,7 @@ describe("Antigravity review executor", () => {
       ).rejects.toMatchObject({
         message: "Review cancelled by user. Cleanup failed: synthetic removal failure",
       });
+      await expect(run(setup, "success")).rejects.toMatchObject({ message: cleanup.message });
     } finally {
       spy.mockRestore();
     }

@@ -1,13 +1,15 @@
-import fs, { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fs, { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { execa } from "execa";
 import { antigravityTemporaryRoot } from "../test/helpers.js";
 import {
   antigravityEnvironment,
   getAntigravityExecutable,
   getInstalledAntigravityVersion,
+  removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
 import * as windowsProcesses from "./windows-processes.js";
@@ -306,3 +308,24 @@ function isRunning(pid: number): boolean {
     return false;
   }
 }
+
+it.runIf(process.platform === "win32")(
+  "removes a workspace once another process stops using it",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "agy-lock-test-"));
+    // Windows does not remove a directory while a process runs in it.
+    const user = execa(
+      process.execPath,
+      ["-e", "console.log('ready'); setTimeout(() => {}, 2_000)"],
+      { cwd: directory },
+    );
+    try {
+      await new Promise((resolve) => user.stdout.once("data", resolve));
+      await removeAntigravityWorkspace(directory);
+      await expect(readdir(directory)).rejects.toThrow("ENOENT");
+    } finally {
+      await user;
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

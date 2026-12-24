@@ -64,9 +64,19 @@ Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, ru
 
 It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. On Windows the default temporary directory is inside your home directory, so a `.agents` folder there blocks reviews. To review without changing your own profile, point `USERPROFILE`, `TEMP` and `TMP` at clean directories outside your home directory for that terminal. Windows keeps the `agy` sign-in when `USERPROFILE` changes.
 
+DiffOwl puts copies of the code under review in the temporary directory, and other users of the computer can read a new folder in `C:\`. Create the folder once and limit it to your account. If the first command reports that the folder already exists and you did not create it, choose another name.
+
 ```powershell
 $clean = "C:\diffowl-agy"
-New-Item -ItemType Directory -Force "$clean\home", "$clean\tmp" | Out-Null
+New-Item -ItemType Directory $clean -ErrorAction Stop | Out-Null
+icacls $clean /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
+New-Item -ItemType Directory "$clean\home", "$clean\tmp" | Out-Null
+```
+
+Then, in each terminal where you run reviews:
+
+```powershell
+$clean = "C:\diffowl-agy"
 $env:USERPROFILE = "$clean\home"; $env:TEMP = "$clean\tmp"; $env:TMP = "$clean\tmp"
 ```
 
