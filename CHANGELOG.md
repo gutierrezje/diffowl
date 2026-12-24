@@ -26,6 +26,12 @@ increments that may include backward-compatible features and fixes.
   new review after upgrading. To keep skipping tests, exclude `**/*.{test,spec}.*`.
   A snapshot over 512 KiB, or a large one marked `-diff`, now blocks `ready`. Exclude
   it, or set its `diff` attribute if Git hides the change.
+- Your backend, model, reasoning, and reviewer choices now share one file,
+  `.git/diffowl/preferences.yml`. The first command that needs them moves
+  `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml` there. Older DiffOwl
+  versions do not read the new file, so update every install and hook that uses the
+  repository. Projects in subfolders of one repository now share these choices. If they
+  used different ones, DiffOwl keeps those of the first project you run it in.
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the
   summary, numbered findings with their IDs and full text, notes about files outside the change, and
   diagnostics. Hook reviews write the same text to `.diffowl/hook.log`. Existing files in
@@ -37,6 +43,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
+  saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
+  when Git tracks it. If you committed yours on purpose, choose your backend and model again.
 - Commands run in a repository or worktree that has no `.diffowl.yml` no longer use
   one from a folder above it. In a worktree nested inside another checkout, `review`,
   `readiness`, and `agent-hook install` acted on that other checkout. They now act on

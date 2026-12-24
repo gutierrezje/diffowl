@@ -1,9 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { execa } from "execa";
-import { parse, stringify } from "yaml";
 import { z } from "zod";
-import { disposableCheckoutGit } from "./git/environment.js";
 import { isModelLine } from "./review/model-lines.js";
 import {
   BackendModelSelectionSchema,
@@ -73,36 +68,6 @@ export function selectReviewer(reviewers: BackendModelSelection[], author: strin
   };
 }
 
-export async function reviewersPath(
-  checkout?: { directory: string; disposableDirectory?: boolean },
-  signal?: AbortSignal,
-): Promise<string> {
-  // A checkout must never be able to opt a clone into another provider.
-  const git = checkout?.disposableDirectory
-    ? disposableCheckoutGit(checkout.directory)
-    : { cwd: checkout?.directory ?? process.cwd() };
-  const { stdout } = await execa("git", ["rev-parse", "--git-common-dir"], {
-    ...git,
-    ...(signal && { cancelSignal: signal, forceKillAfterDelay: 100 }),
-  }).catch((error: Error) => {
-    signal?.throwIfAborted();
-    throw error;
-  });
-  return resolve(git.cwd, stdout, "diffowl", "reviewers.yml");
-}
-
-export async function loadReviewers(): Promise<BackendModelSelection[]> {
-  const path = await reviewersPath();
-  try {
-    return ReviewersSchema.parse(parse(await readFile(path, "utf8")));
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-    throw new Error(
-      `Cannot read ${path}. Fix it or run \`diffowl reviewers --reset\`. ${String(error)}`,
-    );
-  }
-}
-
 export function parseReviewers(entries: string[]): BackendModelSelection[] {
   return ReviewersSchema.parse(
     entries.map((entry) => {
@@ -111,20 +76,4 @@ export function parseReviewers(entries: string[]): BackendModelSelection[] {
       return { backend: entry.slice(0, separator), model: entry.slice(separator + 1) };
     }),
   );
-}
-
-export async function saveReviewers(reviewers: BackendModelSelection[]): Promise<void> {
-  const path = await reviewersPath();
-  if (reviewers.length === 0) {
-    await rm(path, { force: true });
-    return;
-  }
-  await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.${process.pid}.tmp`;
-  try {
-    await writeFile(temporaryPath, stringify(reviewers), { mode: 0o600 });
-    await rename(temporaryPath, path);
-  } finally {
-    await rm(temporaryPath, { force: true });
-  }
 }

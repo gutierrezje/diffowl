@@ -3,18 +3,9 @@
 import { Command, InvalidArgumentError } from "commander";
 import chalk from "chalk";
 import ora from "ora";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
-import {
-  authorFamily,
-  canRouteReviewer,
-  loadReviewers,
-  parseReviewers,
-  reviewersPath,
-  saveReviewers,
-  selectReviewer,
-} from "./reviewers.js";
+import { authorFamily, canRouteReviewer, parseReviewers, selectReviewer } from "./reviewers.js";
 import {
   loadConfigWithDiagnostics,
   saveConfig,
@@ -40,6 +31,7 @@ import {
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
+  saveReviewers,
 } from "./review-preference.js";
 import {
   backendNames,
@@ -423,7 +415,8 @@ program
       canSelectModelInteractively(process.stdin.isTTY, process.stdout.isTTY) &&
       options.model === undefined &&
       !process.env["DIFFOWL_MODEL"]?.trim() &&
-      (options.backend !== undefined || !existsSync(await reviewersPath()))
+      (options.backend !== undefined ||
+        (await loadReviewPreferencesOrExit()).reviewers.length === 0)
     ) {
       console.log(chalk.yellow("No .diffowl.yml found. Running first-time setup...\n"));
       try {
@@ -1011,7 +1004,7 @@ program
           ? []
           : entries.length
             ? parseReviewers(entries)
-            : await loadReviewers();
+            : (await loadReviewPreferences()).reviewers;
         const author = authorFamily(process.env, options.author);
         const override = process.env["DIFFOWL_MODEL"]?.trim() || undefined;
         const route = canRouteReviewer(undefined, override)

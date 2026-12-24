@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
-import { PREFERENCES_FILENAME } from "../review-preference.js";
-import { reviewersPath } from "../reviewers.js";
+import { getReviewPreferenceSources } from "../review-preference.js";
 import {
   decideReviewAttempt,
   REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -119,14 +118,10 @@ async function execute(
     timeoutMs,
   );
   try {
-    const preferencePaths = [await reviewersPath(input.review, controller.signal)];
-    if (input.review.sharedStateDirectory) {
-      preferencePaths.push(join(input.review.sharedStateDirectory, PREFERENCES_FILENAME));
-    }
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
       ignoredPaths: "metadata" as const,
-      preferencePaths,
+      preferencePaths: await getReviewPreferenceSources(input.review, controller.signal),
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,
