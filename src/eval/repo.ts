@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -76,6 +76,10 @@ export async function initEvalGitRepo(workDir: string): Promise<void> {
   await execa("git", ["init"], { cwd: workDir });
   await execa("git", ["config", "user.email", "eval@diffowl.local"], { cwd: workDir });
   await execa("git", ["config", "user.name", "DiffOwl Eval"], { cwd: workDir });
+  // Reviews keep state here, and later steps commit with `git add -A`.
+  const infoDir = join(workDir, ".git", "info");
+  await mkdir(infoDir, { recursive: true });
+  await writeFile(join(infoDir, "exclude"), ".diffowl/\n", "utf-8");
 }
 
 export async function commitEvalBaseline(workDir: string, message: string): Promise<void> {
