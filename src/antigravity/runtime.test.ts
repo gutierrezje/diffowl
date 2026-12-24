@@ -2,7 +2,13 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { antigravityEnvironment, getAntigravityExecutable, runCommand } from "./runtime.js";
+import { antigravityTemporaryRoot } from "../test/helpers.js";
+import {
+  antigravityEnvironment,
+  getAntigravityExecutable,
+  getInstalledAntigravityVersion,
+  runCommand,
+} from "./runtime.js";
 import * as windowsProcesses from "./windows-processes.js";
 
 // Each command on Windows also starts PowerShell to look for leftover processes.
@@ -215,6 +221,24 @@ describe("streamed Antigravity commands", () => {
     }
   });
 });
+
+it.runIf(process.platform === "win32")(
+  "reports a failed cleanup after a version check",
+  async () => {
+    const failure = new Error("synthetic cleanup failure");
+    const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(failure);
+    const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
+    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, root);
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
+    try {
+      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({ cleanup: failure });
+    } finally {
+      stop.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
 
 it.runIf(process.platform === "win32")("starts only the native executable on Windows", async () => {
   const directory = await mkdtemp(join(tmpdir(), "agy-shim-test-"));

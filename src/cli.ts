@@ -1027,12 +1027,12 @@ program
     console.log(`${chalk.bold("Current backend:")} ${formatReviewBackend(backend)}`);
     console.log(`Preference source: ${source}`);
     console.log(`Model: ${model ?? "not selected"}`);
-    for (const { backend: runtimeBackend, version } of runtimes) {
+    for (const { backend: runtimeBackend, version, error } of runtimes) {
+      const status = version !== null ? `available (${version})` : "unavailable";
       console.log(
-        `${formatReviewBackend(runtimeBackend)} runtime: ${
-          version !== null ? `available (${version})` : "unavailable"
-        }`,
+        `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,
       );
+      if (error) console.error(chalk.red(`  ${error.message}`));
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
   });

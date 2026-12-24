@@ -131,9 +131,12 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
       if (result.failed) return null;
       return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
     } finally {
-      await removeAntigravityWorkspace(cwd);
+      // This must not hide a failed process cleanup, which can also be why removal fails.
+      await removeAntigravityWorkspace(cwd).catch(() => undefined);
     }
-  } catch {
+  } catch (error) {
+    // A process may still be running, which is more than a missing or broken installation.
+    if (error instanceof AntigravityCleanupError) throw error;
     return null;
   }
 }

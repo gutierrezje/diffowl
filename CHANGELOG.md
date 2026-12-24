@@ -63,6 +63,8 @@ increments that may include backward-compatible features and fixes.
 - Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
   To detect files changed during a review, DiffOwl ran several Git commands at once, and one
   could replace the Git index while another was opening it.
+- `diffowl backend` now says when it could not stop a process that `agy` started during the
+  version check. It previously reported Antigravity as unavailable.
 
 ## [0.6.0] - 2026-12-14
 
