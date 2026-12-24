@@ -13,7 +13,7 @@ export interface ReviewCoverageEvidence {
 }
 
 /** Increment when review scope, prompt contract, or input interpretation changes. */
-const REVIEW_POLICY_VERSION = 15;
+const REVIEW_POLICY_VERSION = 17;
 
 const BOUNDED_CONTEXT_EXCERPTS = new Set<ReviewContextDegradation["code"]>([
   "changed-file-truncated",

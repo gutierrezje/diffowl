@@ -110,6 +110,17 @@ describe("renderReviewContextDocument input budget", () => {
     expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
   });
 
+  it("keeps a full copy that the diff does not replace", () => {
+    const context = budgetContext();
+    const { content } = context.changedFiles[0]!;
+    if (content.status !== "loaded") throw new Error("Expected a loaded file");
+    content.required = true;
+    const rendered = renderReviewContextDocument(context, { maxChars: 1 });
+
+    expect(rendered.text).toContain("FILE_COPY");
+    expect(rendered.text).not.toContain("BIG_RELATED");
+  });
+
   it("omits nothing without a budget", () => {
     const rendered = renderReviewContextDocument(budgetContext());
 

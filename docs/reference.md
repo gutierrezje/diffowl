@@ -66,6 +66,10 @@ DiffOwl also looks for related tests at the default depth. For example, it pairs
 
 For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. It leaves out unchanged `.test` and `.spec` files so they don’t crowd out production callers. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
+DiffOwl does not review the raw contents of common binary formats, such as images, fonts, and archives, when the first 8,000 bytes contain a NUL byte. The reviewer sees that the file changed, and the report lists it under **Diagnostics**. A binary file does not prevent [readiness](#readiness). A file in any other format that DiffOwl can't read does, for example UTF-16 text or a text file over 512 KiB. Convert the file to UTF-8, split it, or [exclude it](#project-configuration). Formats that can run, such as `.wasm`, `.exe`, and `.jar`, also prevent readiness, because their code was not reviewed. To accept one, exclude it.
+
+A large text file also prevents readiness when Git's diff hides part of its change, because of a `-diff` attribute or a textconv driver. The review names the file. To show the full change, add a line such as `path/to/file diff` to `.gitattributes` or `.git/info/attributes`, or exclude the file.
+
 `--depth shallow` caps the diff at 12K characters, puts `.test` and `.spec` files last, and skips nearby line excerpts, related files, and import references.
 
 ## Findings
