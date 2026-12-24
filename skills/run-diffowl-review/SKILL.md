@@ -48,7 +48,7 @@ The runner executes only the agreed command in the selected workspace and waits 
 
 Treat cleanup as `finally`, including failure or interruption. For a run-owned worktree, verify its canonical path is beneath the recorded temporary parent and appears in `git worktree list`, then run `git worktree remove --force <worktree-path>` and remove the parent only when empty. If worktree creation never completed, remove only empty run-owned directories. Leave reused worktrees untouched.
 
-The review output is the handoff artifact. Return: exit status, exact command, cwd, workspace ownership, the review output from its summary to its finding counts, failure details when present, and cleanup status. Copy that output unchanged: DiffOwl stores findings that have an `fnd_*` ID, but it stores neither the `Outside Changed Files` notes nor the text of findings without an ID. When OpenCode is unavailable, return the observed error promptly. This step is complete only when the command has exited or failed to launch, every evidence field is present, and temporary cleanup is confirmed.
+The review output is the handoff artifact. Return: exit status, exact command, cwd, workspace ownership, the review output from its summary to its finding counts, failure details when present, and cleanup status. Copy that output unchanged: DiffOwl does not store the `Outside Changed Files` notes or the text of findings without an `fnd_*` ID, and a later review can replace the text that `diffowl findings show` prints. When OpenCode is unavailable, return the observed error promptly. This step is complete only when the command has exited or failed to launch, every evidence field is present, and temporary cleanup is confirmed.
 
 ## 4. Report the result
 
@@ -56,4 +56,4 @@ Re-query readiness from the original handoff checkout after the runner settles;
 return that proof or blocker. The review output is finding context, not a
 readiness calculation. A successful runner exit alone does not establish ready.
 
-Report completion or failure, target/base, and concise findings from the returned output. Use `diffowl findings show <id>` for the details of a finding. Preserve supplied `fnd_*` IDs and lifecycle states; use DiffOwl's `new`, `existing`, and `regressed` states for follow-up reviews. The report is complete when it distinguishes DiffOwl's result from the parent's assessment.
+Report completion or failure, target/base, and concise findings from the returned output. Preserve supplied `fnd_*` IDs and lifecycle states; use DiffOwl's `new`, `existing`, and `regressed` states for follow-up reviews. The report is complete when it distinguishes DiffOwl's result from the parent's assessment.

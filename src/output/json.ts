@@ -489,7 +489,8 @@ function mapJsonInputIdentity(input: ReviewInputIdentity): ReviewJsonInputIdenti
   }
 }
 
-function writeFully(stream: NodeJS.WritableStream, chunk: string): Promise<void> {
+/** Wait until the stream has taken the chunk. `process.exit` drops output still queued for a pipe. */
+export function writeFully(stream: NodeJS.WritableStream, chunk: string): Promise<void> {
   return new Promise((resolve, reject) => {
     stream.write(chunk, "utf8", (error) => {
       if (error) {

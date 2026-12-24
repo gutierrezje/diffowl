@@ -10,7 +10,7 @@ increments that may include backward-compatible features and fixes.
 ### Changed
 
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the
-  summary, numbered findings with their IDs, notes about files outside the change, and
+  summary, numbered findings with their IDs and full text, notes about files outside the change, and
   diagnostics. Hook reviews write the same text to `.diffowl/hook.log`. Existing files in
   `.diffowl/reviews/` stay in place, and DiffOwl does not read them.
 - The review JSON no longer has `report_path`, and its `schema_version` is now 10. Use

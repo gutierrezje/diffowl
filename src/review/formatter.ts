@@ -8,7 +8,7 @@ const OUTSIDE_CHANGED_FILES_HEADING = "Outside Changed Files";
  * which is what `latest:N` counts.
  */
 export function formatReview(report: ReviewReport): string {
-  const sections = [report.summary.trim() || "No summary provided."];
+  const sections = [printable(report.summary).trim() || "No summary provided."];
   if (report.findings.length > 0) {
     sections.push(
       report.findings.map((finding, index) => formatFinding(finding, `${index + 1}.`)).join("\n"),
@@ -35,28 +35,36 @@ export function formatReview(report: ReviewReport): string {
     sections.push(
       [
         chalk.bold("Diagnostics"),
-        ...report.diagnostics.map((diagnostic) => `- ${diagnostic}`),
+        ...report.diagnostics.map((diagnostic) => `- ${printable(diagnostic)}`),
       ].join("\n"),
     );
   }
   sections.push(formatFindingCounts(report.findings));
-  if (report.findings.some((finding) => finding.durable)) {
-    sections.push(chalk.dim("Read a finding: diffowl findings show <id or latest:N>"));
-  }
   return sections.join("\n\n");
 }
 
-/** `diffowl findings show` has the details of a stored finding. Nothing else has the others. */
+/**
+ * Print the whole finding. `diffowl findings show` reads the newest review that reported it, and
+ * findings without an ID are not stored, so this output is the only record of what this review said.
+ */
 function formatFinding(finding: ReviewFinding, marker: string): string {
   const { durable } = finding;
-  const heading = `${marker} ${colorSeverity(finding.severity)} ${finding.file}:${finding.line} ${finding.title.trim()}`;
+  const details: string[] = [];
   if (durable) {
     const state = durable.lifecycleSuppressed ? durable.status : durable.classification;
-    return `${heading}\n   ${chalk.dim(`${durable.id} (${state})`)}`;
+    details.push(chalk.dim(`${durable.id} (${state})`));
   }
-  const details = [finding.body.trim()];
-  if (finding.evidence) details.unshift(`Evidence: ${finding.evidence.trim()}`);
+  if (finding.evidence) details.push(`Evidence: ${printable(finding.evidence).trim()}`);
+  details.push(printable(finding.body).trim());
+  const heading = `${marker} ${colorSeverity(finding.severity)} ${printable(finding.file)}:${finding.line} ${printable(finding.title).trim()}`;
   return `${heading}\n${details.join("\n").replace(/^(?=.)/gm, "   ")}`;
+}
+
+/** Show control characters from the model or the repository instead of sending them to the terminal. */
+function printable(text: string): string {
+  return text
+    .replaceAll("\r\n", "\n")
+    .replace(/[^\P{Cc}\n\t]/gu, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
 function colorSeverity(severity: ReviewFinding["severity"]): string {

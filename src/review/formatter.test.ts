@@ -36,14 +36,35 @@ describe("formatReview", () => {
 
 1. error src/first.ts:1 Tracked issue
    fnd_first (regressed)
+   Evidence: first()
+   Tracked body.
 2. warning src/second.ts:2 Untracked issue
    First line.
 
    Second line.
 
-Found 1 error, 1 warning
+Found 1 error, 1 warning`);
+  });
 
-Read a finding: diffowl findings show <id or latest:N>`);
+  it("shows control characters from the reviewer instead of sending them to the terminal", () => {
+    const hostile = "\u001b[2J\u009bhidden\rover\u0007";
+    const output = formatReview({
+      summary: hostile,
+      findings: [
+        {
+          ...untracked,
+          file: hostile,
+          title: hostile,
+          body: `a\r\n\tb${hostile}`,
+          evidence: hostile,
+        },
+      ],
+      diagnostics: [hostile],
+    });
+    // Only DiffOwl's own colors may remain.
+    expect(stripVTControlCharacters(output)).not.toMatch(/[^\P{Cc}\n\t]/u);
+    expect(output.match(/\\x1b\[2J\\x9bhidden\\x0dover\\x07/g)).toHaveLength(6);
+    expect(output).toContain("   a\n   \tb");
   });
 
   it("prints notes outside the changed files in full, because nothing stores them", () => {

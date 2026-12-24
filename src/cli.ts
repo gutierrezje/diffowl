@@ -106,6 +106,7 @@ import {
   parseReviewOutputFormat,
   reviewStatusFromPersisted,
   writeJsonError,
+  writeFully,
   writeReviewJsonSuccess,
   type BuildReviewJsonInput,
   type ReviewOutputFormat,
@@ -579,7 +580,7 @@ program
           execution: outcome.execution,
         });
       } else {
-        console.log(`${formatReview(report)}\n`);
+        await writeFully(process.stdout, `${formatReview(report)}\n\n`);
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }

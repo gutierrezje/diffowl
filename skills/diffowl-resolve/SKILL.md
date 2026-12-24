@@ -9,7 +9,10 @@ Treat DiffOwl findings as candidates, not facts. Verify each finding against the
 
 ## Prerequisite
 
-Run this skill from a repository where `diffowl findings` lists durable findings, or where an older DiffOwl left `review-*.md` reports under `.diffowl/reviews/`. In a linked worktree, that directory is in the main checkout. If neither exists, explain that the user must first run `diffowl review` or install the post-commit hook with `diffowl hook install`; do not create an empty resolution report.
+Run this skill from a repository where `diffowl findings` lists durable findings, or where an older DiffOwl left `review-*.md` reports under `.diffowl/reviews/`. In a linked worktree, that directory is in the main checkout. If neither exists, look for review output from this conversation or in the checkout's `.diffowl/hook.log`:
+
+- If a review ran, an empty backlog means that it left no unresolved findings with an ID. A finding that quoted no code has no `fnd_*` ID, so it appears only in that output and can still block readiness. Investigate it from there; only a new review after the fix clears it.
+- If no review ran, explain that the user must first run `diffowl review` or install the post-commit hook with `diffowl hook install`. Do not create an empty resolution report.
 
 ## Two Workflows
 
@@ -41,7 +44,7 @@ For **durable** findings, use `diffowl findings` as the unresolved backlog. A fi
 
 1. Read repository instructions and determine the exact scope above.
 2. Run `diffowl findings`. If unresolved durable findings exist, follow the **Durable Findings Workflow** below and do not edit markdown reports.
-3. Otherwise follow the **Legacy Report Workflow** below.
+3. Otherwise, if legacy reports exist, follow the **Legacy Report Workflow** below.
 4. Select legacy reports only by their timestamped `review-*.md` filenames. Never select, edit, or archive a `latest.md` copy.
 5. Process only findings. Outside-file notes, diagnostics, and suppressed candidates are not findings unless the user explicitly asks to investigate them.
 6. Investigate each finding against the current worktree, surrounding code, tests, and relevant history.
