@@ -1,5 +1,14 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
@@ -118,6 +127,28 @@ describe("review preferences", () => {
     await expect(loadReviewPreferences()).resolves.toEqual(saved);
   });
 
+  it("leaves another repository's file alone when .diffowl links to it", async () => {
+    const other = await createRepo("diffowl-review-preference-link-target-");
+    const theirs = join(other, ".diffowl/preferences.yml");
+    await writeFile(theirs, "model: other/model\n");
+    const repo = await createRepo("diffowl-review-preference-link-");
+    await rm(join(repo, ".diffowl"), { recursive: true });
+    await symlink(join(other, ".diffowl"), join(repo, ".diffowl"), "junction");
+    process.chdir(repo);
+
+    await expect(loadReviewPreferences()).resolves.toEqual({ models: [], reviewers: [] });
+    await expect(readFile(theirs, "utf8")).resolves.toBe("model: other/model\n");
+  });
+
+  it("reports a Git failure instead of saving where a working Git would not look", async () => {
+    const repo = await createRepo("diffowl-review-preference-broken-git-");
+    process.chdir(repo);
+    await writeFile(join(repo, ".git/config"), "[broken\n");
+
+    await expect(saveReviewBackendPreference("codex")).rejects.toThrow("bad config");
+    expect(existsSync(join(repo, ".diffowl/preferences.yml"))).toBe(false);
+  });
+
   it("does not bring back an earlier file after every choice is reset", async () => {
     const repo = await createRepo("diffowl-review-preference-reset-all-");
     process.chdir(repo);
@@ -155,10 +186,15 @@ describe("review preferences", () => {
     await writeFile(join(root, ".diffowl.yml"), "rules: []\n");
     process.chdir(root);
     await saveReviewBackendPreference("codex");
+    await saveReviewers([{ backend: "claude", model: "opus" }]);
     await execa("git", ["init"], { cwd: root });
     resetSharedDiffOwlDirForTests();
 
-    await expect(loadReviewPreferences()).resolves.toMatchObject({ selectedBackend: "codex" });
+    await expect(loadReviewPreferences()).resolves.toEqual({
+      selectedBackend: "codex",
+      models: [],
+      reviewers: [{ backend: "claude", model: "opus" }],
+    });
     expect(existsSync(join(root, ".git/diffowl/preferences.yml"))).toBe(true);
   });
 

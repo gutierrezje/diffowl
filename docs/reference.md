@@ -269,7 +269,7 @@ Focus and rules are part of the review policy. Changing either one requires a ne
 
 The backend, model, reasoning, and [automatic reviewer](#automatic-reviewer-selection) choices live in `diffowl/preferences.yml` under Git’s common directory, usually `.git/diffowl/preferences.yml`. They are never read from `.diffowl.yml`. Each repository has one preference file, which its linked worktrees and subfolder projects share. Checking out a branch cannot change it. `diffowl init` prints its path. Outside a Git repository, DiffOwl uses `.diffowl/preferences.yml` until you run `git init`.
 
-DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks, because a branch could have supplied it. Older versions do not read the new file.
+DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks or that sits behind a symlinked folder, because a branch could have supplied it. Older versions do not read the new file.
 
 | Command                       | Effect                                                           |
 | ----------------------------- | ---------------------------------------------------------------- |

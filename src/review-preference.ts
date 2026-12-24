@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { execa, ExecaError } from "execa";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
 import { OpenCodeModelSchema } from "./config.js";
 import { childEnvironment, disposableCheckoutGit } from "./git/environment.js";
-import { getSharedDiffOwlDir, isRecoverableGitLookupError } from "./git/state-root.js";
+import { getSharedDiffOwlDir } from "./git/state-root.js";
 import {
   backendNames,
   BackendModelSelectionSchema,
@@ -145,17 +145,24 @@ export async function getReviewPreferencesPath(
   try {
     const { stdout } = await execa("git", ["rev-parse", "--git-common-dir"], {
       ...git,
+      // `isOutsideRepository` reads Git's message.
+      env: { ...("env" in git && git.env), LC_ALL: "C" },
       ...(signal && { cancelSignal: signal, forceKillAfterDelay: 100 }),
     });
     return resolve(git.cwd, stdout, "diffowl", PREFERENCES_FILENAME);
   } catch (error) {
     signal?.throwIfAborted();
     // Preferences can be chosen before `git init`. The next load after it imports them.
-    if (!checkout && error instanceof ExecaError && isRecoverableGitLookupError(error)) {
+    if (!checkout && error instanceof ExecaError && isOutsideRepository(error)) {
       return getEarlierPreferencesPath();
     }
     throw error;
   }
+}
+
+/** Other failures, such as an ownership refusal, mean the repository's own file is out of reach. */
+function isOutsideRepository(error: ExecaError): boolean {
+  return error.code === "ENOENT" || /not a git repository \(or any/.test(error.message);
 }
 
 /** Every file that could change the next load, including the ones it would import. */
@@ -181,9 +188,8 @@ async function importEarlierPreferences(path: string): Promise<ReviewPreferences
   // Outside a Git repository there is only one location.
   if (preferencesPath === path) return { models: [], reviewers: [] };
   const reviewersPath = join(dirname(path), EARLIER_REVIEWERS_FILENAME);
-  // The earlier location is in the working tree, so a tracked file is a branch's choice.
   const earlier =
-    existsSync(preferencesPath) && !(await isTracked(preferencesPath))
+    existsSync(preferencesPath) && (await isOwnedByUser(preferencesPath))
       ? await readPreferences(preferencesPath)
       : undefined;
   const reviewers = await readExisting(reviewersPath, (text) => ReviewersSchema.parse(parse(text)));
@@ -191,7 +197,7 @@ async function importEarlierPreferences(path: string): Promise<ReviewPreferences
   const imported = await readPreferences(path);
   if (imported) return imported;
 
-  const preferences = { models: [], ...earlier, reviewers: reviewers ?? [] };
+  const preferences = { models: [], ...earlier, reviewers: reviewers ?? earlier?.reviewers ?? [] };
   if (!earlier && !reviewers) return preferences;
   try {
     await writePreferences(path, preferences);
@@ -204,16 +210,19 @@ async function importEarlierPreferences(path: string): Promise<ReviewPreferences
   return preferences;
 }
 
-async function isTracked(path: string): Promise<boolean> {
+/** The earlier location is in the working tree, where a branch can supply a file or a link. */
+async function isOwnedByUser(path: string): Promise<boolean> {
+  const directory = dirname(path);
+  if ((await realpath(directory)) !== directory) return false;
   // Inherited Git bindings can name another worktree, whose index says nothing about this file.
-  const git = { cwd: dirname(path), ...childEnvironment("none") };
+  const git = { cwd: directory, ...childEnvironment("none") };
   const { stdout } = await execa("git", ["rev-parse", "--is-inside-git-dir", "--show-prefix"], git);
   const [insideGitDir, prefix = ""] = stdout.split("\n");
-  if (insideGitDir === "true") return false;
+  if (insideGitDir === "true") return true;
   // Ignore case: on a case-insensitive disk, a differently cased tracked file is this file.
   const pathspec = `:(top,literal,icase)${prefix}${PREFERENCES_FILENAME}`;
   const tracked = await execa("git", ["--no-literal-pathspecs", "ls-files", "--", pathspec], git);
-  return tracked.stdout !== "";
+  return tracked.stdout === "";
 }
 
 async function readPreferences(path: string): Promise<ReviewPreferences | undefined> {
