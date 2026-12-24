@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
@@ -24,6 +24,8 @@ export type ContextSourceModuleRead = { path: string } & ContextSourceRead;
 
 interface ContextSourceBase {
   read(path: string, maxBytes: number): Promise<ContextSourceRead>;
+  /** Up to `maxBytes` from the start of a file of any size, or undefined if it cannot be read. */
+  readStart(path: string, maxBytes: number): Promise<Uint8Array | undefined>;
   /** Only regular files are candidates. Metadata checks also see symlink names, never their targets. */
   readCandidates?(
     select: (paths: Iterable<string>, hasPath: (path: string) => boolean) => string[],
@@ -70,6 +72,22 @@ export function createFilesystemContextSource(root: string): WorktreeContextSour
         return { status: "loaded", content: await readFile(absolutePath, "utf-8") };
       } catch (err) {
         return { status: "skipped", reason: formatReadError(err) };
+      }
+    },
+    async readStart(path, maxBytes) {
+      try {
+        const absolutePath = join(root, path);
+        // Opening a named pipe would wait for a writer.
+        if (!(await stat(absolutePath)).isFile()) return undefined;
+        const file = await open(absolutePath);
+        try {
+          const { buffer, bytesRead } = await file.read(Buffer.alloc(maxBytes), 0, maxBytes, 0);
+          return buffer.subarray(0, bytesRead);
+        } finally {
+          await file.close();
+        }
+      } catch {
+        return undefined;
       }
     },
     async *readModules(entries, maxBytes, signal) {
@@ -138,6 +156,18 @@ export function createGitContextSource(
       ? { kind: "git-index" as const, ...(target.pinned && { pinned: target.pinned }) }
       : { kind: "git-commit" as const, sha: target.sha }),
     read,
+    async readStart(path, maxBytes) {
+      const result = await execa("git", ["cat-file", "blob", `${treeish}${path}`], {
+        cwd: root,
+        env,
+        encoding: "buffer",
+        maxBuffer: maxBytes,
+        stripFinalNewline: false,
+        reject: false,
+      });
+      // Reaching the limit stops Git and keeps the bytes read so far.
+      return result.failed && !result.isMaxBuffer ? undefined : result.stdout;
+    },
     async *readCandidates(select, maxBytes, signal) {
       const links = new Set<string>();
       const files = new Map<string, string>();

@@ -53,6 +53,9 @@ const unusedContextSource: ReviewContextSource = {
   async read() {
     return { status: "skipped", reason: "unused test source" };
   },
+  async readStart() {
+    return undefined;
+  },
   async *readModules() {},
   async listModules() {
     return new Map();

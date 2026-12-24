@@ -910,6 +910,7 @@ describe("Git patches in the default review context", () => {
     expect(context.changedFiles.find((file) => file.file.path === "new name")?.content).toEqual({
       status: "skipped",
       reason: "Git file mode unavailable",
+      uncovered: true,
     });
     expect(context.degradations).toContainEqual({ code: "changed-file-unavailable", count: 1 });
   });

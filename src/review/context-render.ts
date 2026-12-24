@@ -152,6 +152,8 @@ export function renderReviewContextDocument(
 
     if (fileContext.content.status === "skipped") {
       lines.push(`_File content skipped: ${fileContext.content.reason}._`);
+    } else if (fileContext.content.status === "binary") {
+      lines.push("_Binary file: raw contents not shown._");
     } else {
       const render = fileContext.content.render;
       switch (shallow && render === "nearby" ? "diff-only" : render) {
@@ -167,6 +169,10 @@ export function renderReviewContextDocument(
             render === "nearby"
               ? "Nearby lines (numbered):\n" + fence(renderedFile.text)
               : fence(renderedFile.text, languageForPath(fileContext.file.path));
+          if (fileContext.content.required) {
+            lines.push(fileText);
+            break;
+          }
           pushExcerpt({
             text: fileContext.content.truncated
               ? `${fileText}\n_File content truncated._`
