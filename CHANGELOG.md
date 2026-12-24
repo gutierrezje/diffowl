@@ -38,8 +38,8 @@ more context in every language.
   server running under your account before it sends review data. Launchers that hand the
   server to a separate process need an upgrade.
 - The new `antigravity` backend runs reviews through Google's `agy` CLI on macOS and
-  Linux, with your existing sign-in. It needs a clean `agy` profile without global hooks,
-  plugins, or MCP servers. Select it with `diffowl backend antigravity`, or add an entry
+  Linux, with your existing sign-in. It does not start if it finds global hooks, plugins,
+  MCP servers, rules, or skills, including any in `~/.agents/skills`. Select it with `diffowl backend antigravity`, or add an entry
   such as `antigravity:gemini-neon-high` to `diffowl reviewers`.
 - Short model names, such as `codex:luna` or `openai/luna` in OpenCode, follow the newest
   stable release of that model. Full IDs, such as `gpt-6-luna`, stay pinned. If a name has
