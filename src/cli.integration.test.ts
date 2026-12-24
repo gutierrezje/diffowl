@@ -528,10 +528,10 @@ describe("readiness CLI", () => {
 });
 
 beforeAll(async () => {
-  // Commands such as `model` and `backend` start the reviewers' own tools. Point them at nothing, so
-  // no test depends on what this computer has installed. Tests that need a tool pass a fake one.
+  // Commands such as `model` and `backend` start the reviewers' own tools. Point these at nothing, so
+  // tests don't wait on the ones installed here. Tests that need a tool pass a fake one.
   for (const tool of ["ANTIGRAVITY", "CLAUDE", "CODEX"])
-    vi.stubEnv(`DIFFOWL_${tool}_EXECUTABLE`, join(tmpdir(), "diffowl-tool-not-installed"));
+    vi.stubEnv(`DIFFOWL_${tool}_EXECUTABLE`, join(projectRoot, "reviewer-not-installed"));
   await execa("pnpm", ["run", "build"], { cwd: projectRoot });
 }, 30_000);
 
