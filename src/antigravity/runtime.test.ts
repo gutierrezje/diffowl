@@ -1,4 +1,4 @@
-import fs, { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import fs, { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -309,23 +309,41 @@ function isRunning(pid: number): boolean {
   }
 }
 
-it.runIf(process.platform === "win32")(
-  "removes a workspace once another process stops using it",
-  async () => {
+describe.runIf(process.platform === "win32")("a workspace that another process is using", () => {
+  // Windows does not remove a directory while a process runs in it.
+  const occupy = async (script: string) => {
     const directory = await mkdtemp(join(tmpdir(), "agy-lock-test-"));
-    // Windows does not remove a directory while a process runs in it.
-    const user = execa(
-      process.execPath,
-      ["-e", "console.log('ready'); setTimeout(() => {}, 2_000)"],
-      { cwd: directory },
-    );
+    const cwd = join(directory, ".agents", "agents");
+    await mkdir(cwd, { recursive: true });
+    const user = execa(process.execPath, ["-e", `console.log("ready"); ${script}`], {
+      cwd,
+      reject: false,
+    });
+    await new Promise((resolve) => user.stdout.once("data", resolve));
+    return { directory, user };
+  };
+
+  it("is removed once that process stops", async () => {
+    const { directory, user } = await occupy("setTimeout(() => {}, 2_000)");
     try {
-      await new Promise((resolve) => user.stdout.once("data", resolve));
       await removeAntigravityWorkspace(directory);
       await expect(readdir(directory)).rejects.toThrow("ENOENT");
     } finally {
       await user;
       await rm(directory, { recursive: true, force: true });
     }
-  },
-);
+  });
+
+  it("is reported in time to finish a cancelled review", async () => {
+    const { directory, user } = await occupy("setInterval(() => {}, 1_000)");
+    try {
+      const started = performance.now();
+      await expect(removeAntigravityWorkspace(directory)).rejects.toThrow(directory);
+      expect(performance.now() - started).toBeLessThan(10_000);
+    } finally {
+      user.kill();
+      await user;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
