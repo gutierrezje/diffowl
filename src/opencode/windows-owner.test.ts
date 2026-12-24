@@ -104,6 +104,28 @@ describe("Windows owner lookup", () => {
     expect(launched).toHaveBeenCalledTimes(2);
   });
 
+  it("lets other lookups finish when one deadline expires", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    await lookup(10, 10_000);
+    const expired = lookup(2, 20);
+    const slow = lookup(1, 10_000);
+    await expect(expired).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(slow).resolves.toBe("image-1");
+    // The old helper is stopped once nothing waits for it.
+    await children[0];
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
+  it("tries again after a helper hangs before its first answer", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    const hung = await Promise.allSettled([lookup(2, 50), lookup(2, 50)]);
+    expect(hung.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    await children[0];
+    await expect(lookup(10, 10_000)).resolves.toBe("image-10");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
   it("reports a helper that cannot start and does not retry it", async () => {
     const { lookup, launched } = lookupWith(() =>
       launchOwnerHelper(process.execPath, ["-e", "process.exit(1)"]),

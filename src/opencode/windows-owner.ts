@@ -16,7 +16,7 @@ export type WindowsOwnerLookup = (
 ) => Promise<string | null>;
 
 type Pending = { resolve: (image: string | null) => void; reject: (reason: Error) => void };
-type Helper = { ask: (pid: number, signal: AbortSignal) => Promise<string | null>; stop(): void };
+type Helper = { ask: (pid: number, signal: AbortSignal) => Promise<string | null>; retire(): void };
 
 /**
  * PowerShell takes about a second to start, so keep one running and ask it about
@@ -31,7 +31,8 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     const pending = new Map<string, Pending>();
     let nextId = 0;
     let answered = false;
-    let stopped = false;
+    let retired = false;
+    let killed = false;
     // The helper must not keep DiffOwl running, except while a lookup needs it.
     const hold = (needed: boolean) => {
       for (const handle of [child, child.stdin, child.stdout]) {
@@ -54,14 +55,20 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
         } finally {
           listener?.[Symbol.dispose]();
           pending.delete(id);
-          if (!pending.size) hold(false);
+          settle();
         }
       },
-      stop() {
-        stopped = true;
+      // Take no new lookups, but let the others finish under their own deadlines.
+      retire() {
+        retired = true;
         if (helper === self) helper = undefined;
-        child.kill();
+        settle();
       },
+    };
+    const settle = () => {
+      if (pending.size) return;
+      hold(false);
+      if (retired) killed ||= child.kill();
     };
     // A write can fail when the helper exits. Its exit settles the lookups below.
     child.stdin.on("error", () => {});
@@ -75,7 +82,7 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
       if (helper === self) helper = undefined;
       // A helper that never answered cannot start here, for example because
       // compiling is blocked. After an answer, an exit is a failed lookup.
-      const blocked = !answered && !stopped;
+      const blocked = !answered && !killed;
       if (blocked) unavailable = true;
       for (const reply of pending.values()) {
         if (blocked) reply.resolve(null);
@@ -95,7 +102,7 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     } catch (error) {
       // Replace a hung helper instead of asking it again. The caller's own deadline
       // covers more than this lookup, so it can expire first.
-      if (error instanceof Error && isTimeout(error)) current.stop();
+      if (error instanceof Error && isTimeout(error)) current.retire();
       throw error;
     }
   };
