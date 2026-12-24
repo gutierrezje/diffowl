@@ -180,7 +180,8 @@ describe.runIf(process.platform === "win32")("Windows owner helper", { timeout: 
       await once(child, "spawn");
       const pid = z.number().parse(child.pid);
       const image = z.string().parse(await lookup(pid, 30_000));
-      expect(image.toLowerCase()).toBe((await realpath(program)).toLowerCase());
+      // Windows reports the path as launched, which can use short names such as RUNNER~1.
+      expect(await realpath(image)).toBe(await realpath(program));
       // The System process belongs to another account.
       await expect(lookup(4, 5000)).resolves.toBe("");
       child.kill();

@@ -54,7 +54,11 @@ describe("Windows executable lifecycle", () => {
     ["never overrides a refusal from", "", null],
   ])("%s the owner helper", async (_kind, image, expected) => {
     // The one-shot check would accept, so only the helper can refuse here.
-    const listener = { ...withListener(), windowsProcessImage: async () => image };
+    const listener = {
+      ...withListener(),
+      windowsOpenCode: async () => "C:\\bin\\opencode.exe",
+      windowsProcessImage: async () => image,
+    };
     for (const identity of ["owner", "installed"] as const) {
       await expect(
         listenerProcessId(4096, identity, listener, undefined, { pid: 11111, clientPort: 55555 }),
