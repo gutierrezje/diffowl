@@ -48,7 +48,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Compare eval runs vs baseline                     | `src/eval/compare.ts`, `--compare` on `diffowl eval`    |
 | Change review prompt / agent behavior             | `src/review/prompt.ts`                                  |
 | Tweak diff parser                                 | `src/git/diff.ts`                                       |
-| Change report format                              | `src/review/formatter.ts`                               |
+| Change review text output                         | `src/review/formatter.ts`                               |
 | Reviewer routing and backend registration         | `src/reviewers.ts`, `src/review/backend-selection.ts`   |
 | Review pipeline engine                            | `src/review/run.ts`                                     |
 | Add context source (AST, refs)                    | `src/review/context.ts`, `src/review/ast/`              |
@@ -70,12 +70,12 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 - Config defaults in `DEFAULT_CONFIG`; always deep-merge.
 - Spinner: start → update → stop/succeed/fail. Never leave spinning.
 - CLI errors: `chalk.red` + `process.exit(1)`. Hook mode exits 0 even on failure.
-- Report timestamps: `ISOString().replace(/[:.]/g, "-")`.
 
 ## Style
 
 - Use conventional commit messages and PR titles: `type(scope): summary`.
 - Valid types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`. Scopes are optional; use the affected area when helpful.
+- Add a `CHANGELOG.md` entry under `[Unreleased]` in the same PR when a change affects DiffOwl users: commands, output, review results, supported platforms, or fixes they could have hit. Skip it for CI, tests, refactors, and the eval harness.
 - Prefer `const`, early returns, type inference, and dot notation.
 - Avoid `any`, unnecessary destructuring, and premature single-use helpers.
 - Keep logic inline unless a helper is reused, hides a complex boundary, or names a clear independent concept.

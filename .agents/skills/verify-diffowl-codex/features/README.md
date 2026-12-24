@@ -28,7 +28,7 @@ receipt alone does not prove protocol acknowledgment or descendant teardown.
 ## Proof and cleanup
 
 - Provider-backed runs capture Git state immediately before and after the turn.
-- Successful-review claims require structured JSON, immutable report, database
+- Successful-review claims require structured JSON, database
   state, repository safety, model evidence, and child teardown. Failure and
   cancellation recipes use their specified terminal outcomes.
 - `console` emits JSON Lines; `wait-settle` and `cancel` use only recorded PIDs.

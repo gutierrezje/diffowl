@@ -70,7 +70,6 @@ export interface ReviewRecord {
   depth: ReviewContextDepth;
   sessionId: string;
   summary: string;
-  reportPath: string | null;
   diagnostics: string[];
   timings: ReviewTiming[];
   skippedReason: string | null;
@@ -80,7 +79,6 @@ interface InsertReviewCommonInput {
   id?: string;
   createdAt?: string;
   summary: string;
-  reportPath?: string | null;
   diagnostics?: string[];
   timings?: ReviewTiming[];
 }

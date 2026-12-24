@@ -96,7 +96,7 @@ or prerequisite change; keep the new attempt distinct. Follow progress and
 terminal state rather than fixed sleeps. A queue or hook is complete only when
 the exact triggering commit has a terminal outcome and its owned worker settles.
 
-Before cleanup, copy any manual logs, reports, hook files, and required database
+Before cleanup, copy any manual logs, hook files, and required database
 evidence out of the scratch; use a consistent SQLite backup if writers remain.
 Confirm retained paths remain readable after cleanup. Keep raw evidence local
 by default and link a concise receipt; committing bulky evidence is a separate

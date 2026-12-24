@@ -475,7 +475,7 @@ describe("review readiness", () => {
       await git("commit", "-am", "another change");
       await recordHead();
       await reviewBranch();
-      await reviewCommit(ancestor, { ...publication, untrackedActionableCount: 1 });
+      await reviewCommit(ancestor, { ...publication, untracked: 1 });
       expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
         reason: "finding-blocked",
         blockers: { untracked: 1 },
@@ -523,9 +523,15 @@ describe("review readiness", () => {
     });
 
     // Without a coverage row nothing accounts for the review's untracked findings, so it blocks.
-    await reviewCommit(sides[1]!, { recordCoverage: false });
+    await reviewCommit(sides[1]!, { legacy: "published" });
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "incompatible-policy",
+    });
+
+    // Older DiffOwl could stop between saving a review and publishing it.
+    await reviewCommit(sides[1]!, { legacy: "unpublished" });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "review-failed",
     });
   });
 

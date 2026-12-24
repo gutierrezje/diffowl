@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { getReadiness } from "./readiness.js";
@@ -281,7 +281,7 @@ describe("review readiness", () => {
       });
       if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
       const readiness = await getReadiness({ projectRoot: root, base: "main" });
-      const report = await readFile(pipeline.reportPath, "utf8");
+      const report = pipeline.persisted.diagnostics.join("\n");
       return { patch, context, readiness, report };
     }
 
@@ -516,7 +516,7 @@ describe("review readiness", () => {
         `### File Context: ${path}\nStatus: added; additions: 0; deletions: 0\n\n_Binary file: raw contents not shown._`,
       );
     }
-    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
     );
   });
@@ -537,8 +537,7 @@ describe("review readiness", () => {
     });
     if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
     expect(prompt).toContain("+converted");
-    const report = await readFile(pipeline.reportPath, "utf8");
-    expect(report).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"guide.docx"`, `"og-image.png"`',
     );
     expect(warnings).toEqual([
@@ -597,7 +596,7 @@ describe("review readiness", () => {
     for (const path of ["modified.png", "renamed.png", "deleted.png"]) {
       expect(prompt).toContain(`### File Context: ${path}`);
     }
-    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"modified.png"`, `"renamed.png"`',
     );
   });

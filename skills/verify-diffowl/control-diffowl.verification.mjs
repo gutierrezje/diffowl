@@ -1,11 +1,11 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execa } from "execa";
 import { describe, expect, it } from "vitest";
-import { resolveOwnedArtifact, validateReviewReport } from "./controller/provider-state.mjs";
+import { parseReviewDocument } from "./controller/provider-document.mjs";
 import { captureSourceIdentity } from "./controller/source-identity.mjs";
 
 const projectRoot = join(import.meta.dirname, "../..");
@@ -72,71 +72,24 @@ describe("control-diffowl", () => {
     expect(
       existsSync(join(projectRoot, "artifacts", "verification", "runs", `${runId}.json`)),
     ).toBe(false);
-
-    const scratch = await mkdtemp(join(tmpdir(), "control-diffowl-owned-"));
-    const outside = await mkdtemp(join(tmpdir(), "control-diffowl-outside-"));
-    try {
-      const owned = join(scratch, "report.md");
-      const unowned = join(outside, "report.md");
-      const empty = join(scratch, "empty.md");
-      const directory = join(scratch, "directory.md");
-      await Promise.all([
-        writeFile(owned, "owned\n"),
-        writeFile(unowned, "unowned\n"),
-        writeFile(empty, ""),
-        mkdir(directory),
-      ]);
-      expect(await resolveOwnedArtifact(scratch, owned)).not.toBeNull();
-      expect(await resolveOwnedArtifact(scratch, unowned)).toBeNull();
-      expect(await resolveOwnedArtifact(scratch, empty)).toBeNull();
-      expect(await resolveOwnedArtifact(scratch, directory)).toBeNull();
-    } finally {
-      await Promise.all([
-        rm(scratch, { recursive: true, force: true }),
-        rm(outside, { recursive: true, force: true }),
-      ]);
-    }
   });
 
-  it("validates report identity instead of accepting an arbitrary non-empty file", async () => {
-    const scratch = await mkdtemp(join(tmpdir(), "control-diffowl-report-"));
-    try {
-      const report = join(scratch, "review.md");
-      const expected = {
-        reviewId: "rev_test",
-        sessionId: "session_test",
-        targetKind: "staged",
-      };
-      await writeFile(
-        report,
-        [
-          "---",
-          "diffowl:",
-          "  schema_version: 2",
-          "  review_id: rev_test",
-          "  session_id: session_test",
-          `  project_root: ${scratch}`,
-          "  target:",
-          "    kind: staged",
-          "---",
-          "# DiffOwl Review",
-          "",
-          "### Status",
-          "Passed",
-          "",
-        ].join("\n"),
-      );
-      await expect(validateReviewReport(scratch, report, expected)).resolves.toMatchObject({
-        path: expect.stringMatching(/review\.md$/),
-        bytes: expect.any(Number),
-        hash: expect.stringMatching(/^[0-9a-f]{64}$/),
-      });
-
-      await writeFile(report, "not a DiffOwl report\n");
-      await expect(validateReviewReport(scratch, report, expected)).resolves.toBeNull();
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+  it("rejects a review document without its status or findings", () => {
+    const review = {
+      id: "rev_1",
+      backend: "codex",
+      requested_model: "m",
+      effective_model: "m",
+      target: { kind: "staged" },
+      session_id: "s",
+      status: "resolved",
+    };
+    const parse = (document) => parseReviewDocument(JSON.stringify(document));
+    expect(parse({ schema_version: 10, review, findings: [] })).not.toBeNull();
+    expect(parse({ schema_version: 10, review })).toBeNull();
+    expect(parse({ schema_version: 10, review, findings: [{}] })).toBeNull();
+    const { status: _, ...unfinished } = review;
+    expect(parse({ schema_version: 10, review: unfinished, findings: [] })).toBeNull();
   });
 
   it("fingerprints dirty source contents, not only the number of changed paths", async () => {
@@ -292,7 +245,6 @@ describe("control-diffowl", () => {
           git: { head: expect.stringMatching(/^[0-9a-f]{40}$/) },
           database: { present: false },
           processes: [],
-          reviews: [],
         },
       });
 
@@ -480,7 +432,6 @@ describe("control-diffowl", () => {
       receipt: expect.stringContaining("receipt.json"),
       verification: {
         behavior: true,
-        report: "not-required",
         database: "not-required",
         repositoryImmutable: true,
         teardown: true,
@@ -765,7 +716,7 @@ describe("control-diffowl", () => {
     }
   }, 30_000);
 
-  it("binds a Codex response to report, database, repository, and child teardown evidence", async () => {
+  it("binds a Codex response to database, repository, and child teardown evidence", async () => {
     const runId = `controller-codex-test-${process.pid}-${Date.now()}`;
     const mockBin = await mkdtemp(join(tmpdir(), "control-diffowl-codex-"));
     const mockExecutable = join(mockBin, "codex");
@@ -817,7 +768,6 @@ describe("control-diffowl", () => {
         result: "VERIFIED",
         verification: {
           behavior: true,
-          report: true,
           database: true,
           repositoryImmutable: true,
           teardown: true,
@@ -835,15 +785,11 @@ describe("control-diffowl", () => {
         ]),
         observed: expect.arrayContaining([
           expect.objectContaining({ check: "structured review document", ok: true }),
-          expect.objectContaining({ check: "immutable report identity agrees", ok: true }),
           expect.objectContaining({ check: "database review agrees", ok: true }),
           expect.objectContaining({ check: "owned process teardown", ok: true }),
         ]),
         cleanup: { running: [] },
-        artifacts: expect.arrayContaining([
-          expect.stringMatching(/durable\/\d+-review-.*\.md$/),
-          expect.stringMatching(/durable\/\d+-state\.db$/),
-        ]),
+        artifacts: expect.arrayContaining([expect.stringMatching(/durable\/\d+-state\.db$/)]),
       });
       expect(JSON.parse(receipt.target.runtime)).toMatchObject({
         toolVersion: "codex-cli 0.147.0",

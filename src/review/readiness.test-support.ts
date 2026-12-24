@@ -7,7 +7,7 @@ import { removeTempDir } from "../test/helpers.js";
 import { getBranchDiff, getCommitComparison } from "../git/diff.js";
 import { loadConfigFromRoot } from "../config.js";
 import { persistTestReview } from "../state/test-helpers.js";
-import { computeDiffHash, updatePersistedReview } from "../state/persist.js";
+import { computeDiffHash } from "../state/persist.js";
 import { reviewPolicySha256 } from "./coverage.js";
 import type { ReviewFinding } from "./types.js";
 import { openStateDatabase, closeStateDatabase } from "../state/db.js";
@@ -98,14 +98,7 @@ export async function reviewBranch(
     sessionId: "test",
     summary: "Reviewed",
     findings,
-  });
-  await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
-    reportPath: "review.md",
-    coverage: {
-      policySha256: effectivePolicySha256,
-      inputVerified,
-      untrackedActionableCount: 0,
-    },
+    coverage: { policySha256: effectivePolicySha256, inputVerified },
   });
   return persisted.reviewId;
 }
@@ -116,15 +109,16 @@ export async function reviewCommit(
     inputVerified = true,
     findings = [],
     policySha256,
-    recordCoverage = true,
-    untrackedActionableCount = 0,
+    untracked = 0,
+    legacy,
   }: {
     inputVerified?: boolean;
     findings?: ReviewFinding[];
     policySha256?: string;
-    untrackedActionableCount?: number;
-    /** False leaves no coverage row, like a publication from before schema 8. */
-    recordCoverage?: boolean;
+    /** Findings that quoted no code, so they block readiness without an ID. */
+    untracked?: number;
+    /** Before schema 8 a review had no coverage row, only the report path once published. */
+    legacy?: "published" | "unpublished";
   } = {},
 ) {
   const snapshot = await getCommitComparison(commit, root);
@@ -139,18 +133,34 @@ export async function reviewCommit(
     depth: "default",
     sessionId: "test",
     summary: "Repair reviewed",
-    findings,
-  });
-  await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
-    reportPath: "repair.md",
-    ...(recordCoverage && {
+    findings: [
+      ...findings,
+      ...Array.from(
+        { length: untracked },
+        (): ReviewFinding => ({
+          file: "price.ts",
+          line: 1,
+          severity: "warning",
+          confidence: "high",
+          title: "Unquoted concern",
+          body: "This finding quotes no code.",
+        }),
+      ),
+    ],
+    ...(legacy === undefined && {
       coverage: {
         policySha256: policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
         inputVerified,
-        untrackedActionableCount,
       },
     }),
   });
+  if (legacy === "published") {
+    const state = await openStateDatabase(join(root, ".diffowl"));
+    state.db
+      .prepare("UPDATE reviews SET report_path = 'review.md' WHERE id = ?")
+      .run(persisted.reviewId);
+    closeStateDatabase(state);
+  }
   return persisted.reviewId;
 }
 
@@ -224,11 +234,6 @@ export async function pipelineReview(
         const pending = defaultReviewPipelineDeps.persistCanonicalReview(dir, input);
         cancel?.abort();
         return pending;
-      },
-      async writeMarkdownReport(_diffOwlDir, markdown) {
-        const path = join(root, ".diffowl", "review.md");
-        await writeFile(path, markdown);
-        return path;
       },
     },
   );

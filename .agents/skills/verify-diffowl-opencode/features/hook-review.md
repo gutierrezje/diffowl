@@ -25,7 +25,7 @@ controller ID. Preserve the selected provider throughout the journey.
 ## How to get to it (user POV)
 
 - Install the hook, then create a commit in the configured repository.
-- Inspect the later hook log, report, and findings.
+- Inspect the later hook log and findings.
 
 ## Driving it with the capture harness
 
@@ -39,7 +39,7 @@ Preconditions:
   completion.
 - **Wait.** Wait on a concrete hook-log or queue-result pattern for that SHA, not
   a fixed sleep.
-- **Outcome.** Capture `.diffowl/hook.log`, the timestamped report, findings JSON,
+- **Outcome.** Capture `.diffowl/hook.log`, findings JSON,
   and hook status. Correlate the triggering SHA with the queue result, persisted
   operation/execution, and terminal outcome. The reviewed commit must match even
   if HEAD moves afterward; installed/current hook status is not completion.
