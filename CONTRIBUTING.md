@@ -10,8 +10,12 @@ git clone https://github.com/gutierrezje/diffowl.git
 cd diffowl
 pnpm install
 pnpm run build
-pnpm link --global
+node dist/cli.js --version
 ```
+
+Run this checkout with `node dist/cli.js`. Don't link it globally: other projects
+would then run your unreleased build. To review DiffOwl with DiffOwl, see
+[Dogfooding](AGENTS.md#dogfooding).
 
 Run the checks:
 
@@ -20,8 +24,8 @@ pnpm run lint
 pnpm run test
 ```
 
-After you change `src/**`, rebuild before you test the globally linked `diffowl`
-command.
+After you change `src/**`, run `pnpm run build` before you test with
+`node dist/cli.js`.
 
 ## From idea to merge
 
