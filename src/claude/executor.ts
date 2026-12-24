@@ -359,8 +359,10 @@ async function runAttempt(
   try {
     exit = await within(exitPromise, closeTimeoutMs);
   } catch {
-    forced = true;
-    if (child.pid !== undefined) await killTree(child.pid);
+    // After a stall this deadline can fire before an exit that already happened is delivered.
+    await delay(25);
+    forced = !exited;
+    if (forced && child.pid !== undefined) await killTree(child.pid);
     exit = await within(exitPromise, closeTimeoutMs);
   }
   if (child.pid !== undefined && process.platform !== "win32" && isAlive(-child.pid)) {

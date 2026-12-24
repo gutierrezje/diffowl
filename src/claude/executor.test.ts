@@ -213,6 +213,39 @@ describe("Claude review executor", () => {
     }
   });
 
+  it("accepts a clean exit that a stalled event loop delivers after the close deadline", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    let stalled = false;
+    const executor = createClaudeReviewExecutor({
+      model: "sonnet",
+      command: {
+        executable: process.execPath,
+        prefixArgs: [fixture],
+        env: { MOCK_CLAUDE_MODE: "slow-exit" },
+      },
+      closeTimeoutMs: 250,
+    });
+    const result = await executor.execute({
+      review: {
+        target: { kind: "staged" },
+        directory,
+        config: DiffOwlConfigSchema.parse({}),
+        depth: "default",
+        onProgress: () => {
+          if (stalled) return;
+          stalled = true;
+          // Stall after stdout closes but before the CLI exits, until both events are overdue.
+          // Outside the timer phase, so Node runs the overdue deadline before it sees the exit.
+          const stall = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000);
+          setTimeout(() => setImmediate(stall), 50);
+        },
+      },
+    });
+    expect(stalled).toBe(true);
+    expect(result.review.sessionId).toBe("claude-fixture-session");
+  });
+
   // macOS answers EPERM for a process group whose remaining members are already exiting.
   it.each(["probe", "kill"] as const)(
     "reports descendants when the group %s briefly returns EPERM",
