@@ -15,6 +15,7 @@ import {
   execaHookWorkerProcess,
   formatHookFailure,
   generateManagedSection,
+  getHookCommand,
   installHook,
   isHookInstalled,
   listPendingReviews,
@@ -26,6 +27,7 @@ import {
 } from "./hooks.js";
 
 const originalCwd = process.cwd();
+const { node: hookNode } = await getHookCommand();
 let tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -93,8 +95,8 @@ describe("installHook", () => {
     expect(portableBridge).toContain("# diffowl-managed");
     expect(portableBridge).toContain("git rev-parse --absolute-git-dir");
     expect(portableBridge).toContain("git rev-parse --git-common-dir");
-    expect(portableBridge).not.toContain(process.execPath);
-    await expect(readFile(localLauncher, "utf-8")).resolves.toContain(process.execPath);
+    expect(portableBridge).not.toContain(hookNode);
+    await expect(readFile(localLauncher, "utf-8")).resolves.toContain(hookNode);
     await expect(isHookInstalled()).resolves.toBe(true);
     await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
     await expect(uninstallHook()).resolves.toBe(true);
@@ -124,9 +126,9 @@ describe("installHook", () => {
       const firstLauncher = await readFile(localLauncher, "utf-8");
       expect(portableBridge).toContain("git rev-parse --absolute-git-dir");
       expect(portableBridge).not.toContain(basename(runtimeA));
-      expect(portableBridge).not.toContain(process.execPath);
+      expect(portableBridge).not.toContain(hookNode);
       expect(firstLauncher).toContain(basename(runtimeA));
-      expect(firstLauncher).toContain(process.execPath);
+      expect(firstLauncher).toContain(hookNode);
 
       await execa("git", ["add", ".husky/post-commit"], { cwd: root });
       await commitWithoutHooks(root, "add portable DiffOwl bridge");
@@ -275,11 +277,7 @@ describe("installHook", () => {
     process.chdir(root);
     await installHook();
     const currentLauncher = await readFile(localLauncher, "utf-8");
-    await writeFile(
-      localLauncher,
-      currentLauncher.replaceAll(process.execPath, "/stale/node"),
-      "utf-8",
-    );
+    await writeFile(localLauncher, currentLauncher.replaceAll(hookNode, "/stale/node"), "utf-8");
 
     await expect(checkHookStale()).resolves.toEqual({
       installed: true,

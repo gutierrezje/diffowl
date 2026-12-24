@@ -17,11 +17,20 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
+- Hooks installed with Homebrew's Node or DiffOwl now keep working after `brew upgrade`.
+  The Claude Code session hook stored a versioned path that the upgrade removed, and then
+  failed at every session start. Run `diffowl agent-hook install --client claude` once in
+  each repository to update an existing hook. Git hooks installed this way already fell
+  back to the `diffowl` command. `diffowl hook status` reports them as stale until you
+  rerun `diffowl hook install`.
 - `diffowl readiness` no longer reports `ready` when Git's diff hid all or part
   of a change to a text file, as a `-diff` attribute or a textconv driver can. Set the file's
   `diff` attribute or exclude it. Run a new full branch review after upgrading.
 - Review reports, terminal warnings, and JSON output now name each changed file whose
   contents or changes DiffOwl could not show the reviewer, with the reason.
+- Codex reviews are kept when Codex returns a valid report but then shuts down slowly
+  or with an error. The report notes how Codex ended. DiffOwl previously discarded the
+  finished review and recorded it as failed.
 
 ## [0.6.0] - 2026-12-14
 
