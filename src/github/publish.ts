@@ -31,6 +31,17 @@ export async function publishBranchReview(
   io: PublishIo,
 ): Promise<PublishResult> {
   const { projectRoot, includeFindings } = options;
+  // Config discovery walks past the worktree's own root. In a worktree nested inside another
+  // checkout, it can find that checkout and so publish another branch's review.
+  const [worktree, projectWorktree] = await Promise.all([
+    worktreeRoot(options.cwd ?? projectRoot),
+    worktreeRoot(projectRoot),
+  ]);
+  if (worktree !== projectWorktree) {
+    throw new Error(
+      `This worktree has no .diffowl.yml, and the nearest one belongs to another checkout, ${projectWorktree}. Run \`diffowl init\` here, or publish from that checkout.`,
+    );
+  }
   const github = new GitHubClient(projectRoot);
   const pullRequest =
     options.pullRequest === undefined
@@ -77,16 +88,6 @@ export async function publishBranchReview(
     if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
       if (!io.interactive) return { kind: "not-interactive" };
       if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };
-      // The prompt can stay open for a long time.
-      const current = await github.getPullRequest(pullRequest.number);
-      if (
-        current.state !== "OPEN" ||
-        current.headRefOid !== headCommit ||
-        current.baseRefName !== pullRequest.baseRefName ||
-        (await github.getBaseCommit(current)) !== base
-      ) {
-        throw new Error("The pull request changed while waiting. Publish again.");
-      }
     }
   }
 
@@ -94,18 +95,30 @@ export async function publishBranchReview(
   const existing = (await github.listComments(pullRequest)).find(
     (comment) => comment.user?.id === userId && comment.body?.startsWith(COMMENT_MARKER),
   );
+  // The verdict holds only for this head and base, and either can move while readiness runs or a
+  // person decides.
+  const current = await github.getPullRequest(pullRequest.number);
+  if (
+    current.state !== "OPEN" ||
+    current.headRefOid !== headCommit ||
+    current.baseRefName !== pullRequest.baseRefName ||
+    (await github.getBaseCommit(current)) !== base
+  ) {
+    throw new Error("The pull request changed before the comment was posted. Publish again.");
+  }
   return existing === undefined
     ? { kind: "created", url: await github.createComment(pullRequest, body) }
     : { kind: "updated", url: await github.updateComment(pullRequest, existing.id, body) };
 }
 
+async function worktreeRoot(cwd: string): Promise<string> {
+  return (await execa("git", ["rev-parse", "--show-toplevel"], { cwd })).stdout;
+}
+
 async function findPullRequest(github: GitHubClient, cwd: string): Promise<PullRequest> {
-  const { stdout: branch, exitCode } = await execa(
-    "git",
-    ["symbolic-ref", "--quiet", "--short", "HEAD"],
-    { cwd, reject: false },
-  );
-  if (exitCode !== 0) {
+  // `symbolic-ref --short` would print `heads/<branch>` when a tag has the same name.
+  const { stdout: branch } = await execa("git", ["branch", "--show-current"], { cwd });
+  if (branch === "") {
     throw new Error("HEAD is not on a branch. Name the pull request with --pr <number>.");
   }
   const [pullRequest, ...others] = await github.listOpenPullRequests(branch);

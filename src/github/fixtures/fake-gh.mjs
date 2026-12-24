@@ -43,6 +43,10 @@ if (endpoint.startsWith(`${repo}/git/ref/heads/`)) {
 }
 if (method === "GET" && endpoint === `${repo}/issues/7/comments?per_page=100`) {
   if (flag("--jq") !== ".[] | {id, body, user}") fail(`unexpected call: ${args}`);
+  // Lets a test change GitHub in the middle of a publish.
+  if (state.afterListingComments) {
+    writeFileSync(statePath, JSON.stringify({ ...state, ...state.afterListingComments }));
+  }
   // One comment per page, so a reader that stops at the first page fails.
   const pages = args.includes("--paginate") ? state.comments : state.comments.slice(0, 1);
   process.stdout.write(pages.map((comment) => `${JSON.stringify(comment)}\n`).join(""));

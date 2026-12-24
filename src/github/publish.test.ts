@@ -42,6 +42,7 @@ interface FakeGitHub {
   comments: Comment[];
   failure?: { message: string; code: number };
   writeFailure?: string;
+  afterListingComments?: Partial<FakeGitHub>;
 }
 
 // The fake is an extensionless script on PATH, which Windows does not run.
@@ -327,7 +328,14 @@ describe.skipIf(process.platform === "win32")(
         };
         await expect(
           publish({ includeFindings: true }, { interactive: true, confirm }),
-        ).rejects.toThrow("changed while waiting");
+        ).rejects.toThrow("changed before the comment was posted");
+        expect(await comments()).toEqual([]);
+      });
+
+      it("posts nothing when the base moves during a publish that asks nothing", async () => {
+        await reviewBranch();
+        await updateGitHub({ afterListingComments: { branches: { main: "4".repeat(40) } } });
+        await expect(publish()).rejects.toThrow("changed before the comment was posted");
         expect(await comments()).toEqual([]);
       });
 
@@ -401,6 +409,20 @@ describe.skipIf(process.platform === "win32")(
       it("uses the named pull request when several match", async () => {
         await updateGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 8 })] });
         expect(await publish({ pullRequest: 7 })).toMatchObject({ kind: "created" });
+      });
+
+      it("finds the pull request when a tag has the branch's name", async () => {
+        await reviewBranch();
+        await git("tag", "feature");
+        expect(await publish()).toMatchObject({ kind: "created" });
+      });
+
+      it("refuses to publish an enclosing checkout from a nested worktree", async () => {
+        await reviewBranch();
+        const nested = join(root, "nested");
+        await git("worktree", "add", "-b", "other", nested, "main");
+        await expect(publish({ cwd: nested })).rejects.toThrow("belongs to another checkout");
+        expect(await comments()).toEqual([]);
       });
 
       it("refuses a detached HEAD without a number, and a merged pull request", async () => {
