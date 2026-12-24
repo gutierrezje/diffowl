@@ -1743,7 +1743,7 @@ describe("review readiness", () => {
     it("blocks only the file whose unconverted patch the output limit cut short", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
       await commitBase({
-        ".gitattributes": "*.ts diff=partial\n",
+        ".gitattributes": "*.ts diff=partial\n*.lock diff=partial\n",
         "b.ts": large,
         "z.ts": large,
         "zz.ts": `${large}// moved\n`,
@@ -1759,7 +1759,7 @@ describe("review readiness", () => {
       const cut = 32 * 1024 * 1024 - 8;
       const fillTo = async (padding: number) => {
         const filler = `// secret ${"x".repeat(989)}\n`.repeat(33_000);
-        await writeFile(join(root, "a.test.ts"), `${filler}// secret ${"x".repeat(padding)}\n`);
+        await writeFile(join(root, "a.lock"), `${filler}// secret ${"x".repeat(padding)}\n`);
         await git("add", ".");
         const raw = await git("diff", "--cached", "--stat", "--patch", "--no-textconv", "main");
         return raw.indexOf("\n@@", raw.lastIndexOf("+// CHANGED"));
@@ -1775,8 +1775,8 @@ describe("review readiness", () => {
 
     it("accepts other files when a driver shrinks a diff beyond the review limit", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
-      await commitBase({ ".gitattributes": "*.test.ts diff=partial\n", "z.ts": large });
-      await writeFile(join(root, "a.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
+      await commitBase({ ".gitattributes": "*.lock diff=partial\n", "z.ts": large });
+      await writeFile(join(root, "a.lock"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
       await writeFile(join(root, "z.ts"), changedLarge);
 
       const { context, readiness } = await reviewChange();
