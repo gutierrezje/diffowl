@@ -66,6 +66,10 @@ DiffOwl also looks for related tests at the default depth. For example, it pairs
 
 For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
+DiffOwl does not review the raw contents of common binary formats, such as images, fonts, and archives, when the first 8,000 bytes contain a NUL byte. The reviewer sees that the file changed, and the report lists it under **Diagnostics**. A binary file does not prevent [readiness](#readiness). A file in any other format that DiffOwl can't read does, for example UTF-16 text or a text file over 512 KiB. Convert the file to UTF-8, split it, or [exclude it](#project-configuration). Formats that can run, such as `.wasm`, `.exe`, and `.jar`, also prevent readiness, because their code was not reviewed. To accept one, exclude it.
+
+A large text file also prevents readiness when Git's diff hides part of its change, because of a `-diff` attribute or a textconv driver. The review names the file. To show the full change, add a line such as `path/to/file diff` to `.gitattributes` or `.git/info/attributes`, or exclude the file.
+
 `--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related files, and import references.
 
 ## Findings
@@ -311,7 +315,7 @@ DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for 
 
 ## Backend tool policies
 
-[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 lines or 12,000 characters. A search returns up to 16 matching lines. Shallow reviews skip these requests.
+[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB of distinct Git blobs. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups. Shallow reviews skip these requests.
 
 In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
 

@@ -87,7 +87,7 @@ export interface ReviewResult {
 export interface ReviewExecutorOptions {
   review: ReviewOptions;
   /** Pinned source for backends that read Git objects instead of the checkout. */
-  snapshot?: Pick<LoadedReviewSnapshot, "root" | "source" | "stagedDiffId">;
+  snapshot?: Pick<LoadedReviewSnapshot, "root" | "source">;
   onStatus?: (message: string) => void;
   onWarning?: (message: string) => void;
   onTelemetry?: (event: ReviewExecutionTelemetryEvent) => void;

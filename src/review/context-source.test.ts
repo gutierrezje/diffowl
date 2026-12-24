@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createFilesystemContextSource,
   createGitContextSource,
+  readGitBlobs,
   toPosixGitPath,
 } from "./context-source.js";
 
@@ -137,7 +138,7 @@ describe("ReviewContextSource.listModules", () => {
 });
 
 describe("ReviewContextSource.readModules", () => {
-  it("reads multiple Git blobs in one bulk operation and skips oversized or missing blobs", async () => {
+  it("checks sizes in bulk and reads only eligible Git blobs in one batch", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
     tempDirs.push(root);
     await execa("git", ["init"], { cwd: root });
@@ -174,9 +175,13 @@ describe("ReviewContextSource.readModules", () => {
       else process.env["GIT_TRACE2_EVENT"] = previousTrace;
     }
 
-    expect((await readFile(tracePath, "utf8")).match(/"event":"start".*"cat-file"/g)).toHaveLength(
-      1,
-    );
+    const commands = (await readFile(tracePath, "utf8"))
+      .split("\n")
+      .filter((line) => line.includes('"event":"start"') && line.includes('"cat-file"'));
+    expect(commands).toEqual([
+      expect.stringContaining('"--batch-check"'),
+      expect.stringContaining('"--batch"'),
+    ]);
 
     expect(reads).toEqual([
       { path: "src/small.ts", status: "loaded", content: small.toString("utf8") },
@@ -191,6 +196,28 @@ describe("ReviewContextSource.readModules", () => {
         reason: expect.stringContaining("Git object unavailable"),
       },
     ]);
+  });
+
+  it("charges identical files once and keeps smaller blobs that still fit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-context-source-"));
+    tempDirs.push(root);
+    await execa("git", ["init"], { cwd: root });
+    const blob = async (input: string) =>
+      (await execa("git", ["hash-object", "-w", "--stdin"], { cwd: root, input })).stdout;
+    const shared = await blob("abc");
+    const entries = new Map([
+      ["first.ts", shared],
+      ["copy.ts", shared],
+      ["large.ts", await blob("xyz")],
+      ["last.ts", await blob("d")],
+    ]);
+    const loaded: string[] = [];
+    for await (const result of readGitBlobs(root, entries, 10, new AbortController().signal, {
+      maxTotalBytes: 4,
+    })) {
+      if (result.status === "loaded") loaded.push(...result.paths);
+    }
+    expect(loaded).toEqual(["first.ts", "copy.ts", "last.ts"]);
   });
 
   it("does not emit an unhandled rejection when aborted while a read is paused", async () => {

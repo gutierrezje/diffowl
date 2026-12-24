@@ -9,13 +9,22 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
-- Codex reviews are kept when Codex returns a valid report but then shuts down slowly
-  or with an error. The report notes how Codex ended. DiffOwl previously discarded the
-  finished review and recorded it as failed.
+- A branch that adds or changes a binary file, such as an image, can now reach `ready`.
+  The report lists binary files whose raw contents were not reviewed. Text that DiffOwl
+  can't read and formats that can run, such as `.wasm`, still block. The review policy version changes, so branches need a
+  new full review after upgrading.
 - `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
+- `diffowl readiness` no longer reports `ready` when Git's diff hid all or part
+  of a change to a text file, as a `-diff` attribute or a textconv driver can. Set the file's
+  `diff` attribute or exclude it. Run a new full branch review after upgrading.
+- Review reports, terminal warnings, and JSON output now name each changed file whose
+  contents or changes DiffOwl could not show the reviewer, with the reason.
+- Codex reviews are kept when Codex returns a valid report but then shuts down slowly
+  or with an error. The report notes how Codex ended. DiffOwl previously discarded the
+  finished review and recorded it as failed.
 
 ## [0.6.0] - 2026-12-14
 

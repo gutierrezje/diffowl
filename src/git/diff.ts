@@ -21,10 +21,12 @@ import {
   parseDiff,
   parseDiffPatches,
   unescapePath,
+  type DiffPatch,
   type DiffResult,
 } from "./patch.js";
 
 export {
+  hidesChange,
   parseDiff,
   parseDiffPatches,
   parseGitDiffLine,
@@ -69,6 +71,8 @@ interface TimedSpawnOptions {
 }
 
 const MAX_DIFF_OUTPUT_BYTES = 2 * 1024 * 1024;
+/** Larger than the review limit, because a driver can shrink a large diff until it fits there. */
+const MAX_COMPARISON_OUTPUT_BYTES = 32 * 1024 * 1024;
 const MaxBufferErrorSchema = z.object({
   isMaxBuffer: z.literal(true),
   stdout: z.string(),
@@ -239,6 +243,10 @@ async function readReviewDiff(
       "Git is missing a patch for an included change. Check the repository's textconv drivers.",
     );
   }
+  // A truncated diff already blocks coverage, so comparing it would only cost time and memory.
+  if (!diff.diagnostics?.length) {
+    await markConvertedPatches(diff.patches ?? [], command, cwd, sourceEnv);
+  }
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
@@ -249,7 +257,7 @@ async function readReviewDiff(
 
   // An isolated index of just the old files gives Git a deletion-only diff
   // without pathspecs, argv size limits, or patches for unrelated removals.
-  const scratch = await openPrivateIndex(cwd ?? process.cwd());
+  const scratch = await openPrivateIndex(cwd ?? process.cwd(), "empty");
   try {
     const env = { ...sourceEnv, GIT_INDEX_FILE: scratch.path };
     const git = { cwd: cwd ?? process.cwd(), env };
@@ -291,6 +299,35 @@ async function readReviewDiff(
     };
   } finally {
     await scratch.dispose();
+  }
+}
+
+/**
+ * Marks patches that a textconv driver changed. The reviewer keeps the driver's output, and the
+ * unconverted diff only shows where it differs. Checking `git config` for drivers first would miss
+ * some, because `git config` and `git diff` can read different files.
+ */
+async function markConvertedPatches(
+  patches: DiffPatch[],
+  command: readonly [string, ...string[]],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<void> {
+  const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
+    ...(env && { env }),
+    maxBuffer: MAX_COMPARISON_OUTPUT_BYTES,
+  });
+  // The output limit can cut the last patch where it happens to match the driver's version.
+  const complete = diagnostics.length
+    ? stdout.slice(0, stdout.lastIndexOf("\ndiff --") + 1)
+    : stdout;
+  const unconverted = new Map(
+    parseDiffPatches(complete).map((patch) => [patch.file.path, patch.raw]),
+  );
+  for (const patch of patches) {
+    // Without an index line the contents are the same, so there was nothing to convert.
+    if (!patch.raw.includes("\nindex ")) continue;
+    if (unconverted.get(patch.file.path) !== patch.raw) patch.converted = true;
   }
 }
 
@@ -363,27 +400,50 @@ async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
 }
 
 /** Pin the caller's index for all readers, even if a hook temporarily swaps it. */
-export async function openStagedIndex(root: string) {
-  const { stdout: index } = await execa("git", ["rev-parse", "--git-path", "index"], { cwd: root });
-  return openPrivateIndex(root, resolve(root, index));
+export function openStagedIndex(root: string) {
+  return openPrivateIndex(root, "staged");
 }
 
-async function openPrivateIndex(root: string, original?: string) {
-  const { stdout: gitDir } = await execa("git", ["rev-parse", "--absolute-git-dir"], { cwd: root });
-  const metadata = await realpath(gitDir);
-  if (await outsideWorktrees(root, metadata)) {
-    try {
-      return await createIndex(metadata, original);
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error)) throw error;
-      if (!["EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(String(error.code)))
-        throw error;
-    }
+async function openPrivateIndex(root: string, source: "staged" | "empty") {
+  const { stdout } = await execa(
+    "git",
+    ["rev-parse", "--git-path", "index", "--is-bare-repository"],
+    { cwd: root, stripFinalNewline: false },
+  );
+  // Paths can contain newlines. Only the final line is the bare-repository flag.
+  const match = /^(.*)\n(true|false)\n$/s.exec(stdout);
+  if (!match) throw new Error("Cannot determine the Git index location.");
+  const original = source === "staged" ? resolve(root, match[1]!) : undefined;
+  let worktree: string | undefined;
+  if (match[2] === "false") {
+    const top = await execa("git", ["rev-parse", "--show-toplevel"], {
+      cwd: root,
+      stripFinalNewline: false,
+    });
+    worktree = await realpath(top.stdout.slice(0, -1));
   }
-  const temp = await realpath(tmpdir());
-  if (!(await outsideWorktrees(root, temp)))
+
+  try {
+    const temp = await realpath(tmpdir());
+    if (await outsideWorktrees(temp, worktree)) return await createIndex(temp, original);
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
+    if (
+      !["ENOENT", "ENOTDIR", "EACCES", "EROFS", "EPERM", "ENOSPC", "EDQUOT"].includes(
+        String(error.code),
+      )
+    )
+      throw error;
+  }
+
+  const gitDir = await execa("git", ["rev-parse", "--absolute-git-dir"], {
+    cwd: root,
+    stripFinalNewline: false,
+  });
+  const metadata = await realpath(gitDir.stdout.slice(0, -1));
+  if (!(await outsideWorktrees(metadata, worktree)))
     throw new Error("Set TMPDIR to a directory outside any Git worktree.");
-  return createIndex(temp, original);
+  return createIndex(metadata, original);
 }
 
 async function createIndex(parent: string, original?: string) {
@@ -424,7 +484,7 @@ async function createIndex(parent: string, original?: string) {
 
 // A concurrent git add must never collect the private index. Separate Git
 // directories and temporary directories can both lie inside other checkouts.
-async function outsideWorktrees(root: string, parent: string) {
+async function outsideWorktrees(parent: string, worktree: string | undefined) {
   for (let dir = parent; ; dir = dirname(dir)) {
     const marker = await lstat(join(dir, ".git")).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
@@ -434,10 +494,8 @@ async function outsideWorktrees(root: string, parent: string) {
     if (basename(dir) === ".git" || dir === dirname(dir)) break;
   }
   // An explicit worktree can lack a .git marker.
-  const { stdout: bare } = await execa("git", ["rev-parse", "--is-bare-repository"], { cwd: root });
-  if (bare === "true") return true;
-  const { stdout } = await execa("git", ["rev-parse", "--show-toplevel"], { cwd: root });
-  const path = relative(await realpath(stdout), parent);
+  if (!worktree) return true;
+  const path = relative(worktree, parent);
   return (
     path === ".." ||
     path.startsWith(`..${sep}`) ||
@@ -623,6 +681,7 @@ function separateRawRecords(onRecord: (line: Buffer) => void): Transform {
  * can change that shape: prefix settings rewrite the `a/` and `b/` paths, an external driver
  * replaces the patch, and forced color adds ANSI escapes even when stdout is a pipe. Textconv
  * stays enabled on purpose, so reviews see the same text the repository's diff drivers produce.
+ * `readReviewDiff` marks patches a driver changed, because they may not show the whole change.
  * Submodules must use short patches, because log and diff formats omit or nest file headers.
  */
 async function collectGitDiff(
@@ -635,6 +694,7 @@ async function collectGitDiff(
     legacyFormat,
     onRawRecord,
     gitOptions = [],
+    maxBuffer = MAX_DIFF_OUTPUT_BYTES,
   }: {
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -642,6 +702,7 @@ async function collectGitDiff(
     legacyFormat?: boolean;
     onRawRecord?: (line: Buffer) => void;
     gitOptions?: string[];
+    maxBuffer?: number;
   } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
@@ -660,7 +721,7 @@ async function collectGitDiff(
     ...(onRawRecord ? ["--raw", "--no-abbrev"] : []),
   ];
   const spawnOptions: GitDiffSpawnOptions = {
-    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    maxBuffer,
     stripFinalNewline: false,
   };
   if (onRawRecord) spawnOptions.stdout = { transform: separateRawRecords(onRawRecord) };
@@ -699,7 +760,7 @@ async function collectGitDiff(
         confirmedEmptyId:
           timeoutMs === undefined ? await confirmEmptyBlob(stdout, cwd, env) : undefined,
         diagnostics: [
-          `Git diff output exceeded ${formatBytes(MAX_DIFF_OUTPUT_BYTES)}; review context includes the truncated output captured before the limit.`,
+          `Git diff output exceeded ${formatBytes(maxBuffer)}; review context includes the truncated output captured before the limit.`,
         ],
       };
     }

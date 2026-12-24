@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
-import { currentStagedDiffId, getStagedDiff, parseDiff } from "../git/diff.js";
+import { currentStagedDiffId, getStagedDiff, openStagedIndex, parseDiff } from "../git/diff.js";
 import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
@@ -195,14 +195,17 @@ describe("Git patches in the default review context", () => {
       await writeFile(join(hooks, "post-index-change"), "#!/bin/sh\necho changed > hook-ran\n", {
         mode: 0o755,
       });
+      const index = kind === "staged" ? await openStagedIndex(root) : undefined;
+      if (index) onTestFinished(index.dispose);
       const snapshot = await loadReviewSnapshot(root, target, {
         includePath: reviewFileFilter(config),
+        indexFile: index?.path,
       });
       await expect(readFile(join(root, "hook-ran"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git("ls-files", "--stage", "-z")).toEqual(indexBefore);
       if (kind === "staged") {
         const id = await currentStagedDiffId(root, new AbortController().signal);
-        expect(snapshot.stagedDiffId).toBe(id);
+        expect(snapshot.source).toMatchObject({ kind: "git-index", pinned: { stagedDiffId: id } });
       }
       expect(snapshot.diff.raw).toBe(originalDiff.diff.raw);
       const context = await buildReviewContextFromDiff(snapshot, config);
@@ -907,6 +910,7 @@ describe("Git patches in the default review context", () => {
     expect(context.changedFiles.find((file) => file.file.path === "new name")?.content).toEqual({
       status: "skipped",
       reason: "Git file mode unavailable",
+      uncovered: true,
     });
     expect(context.degradations).toContainEqual({ code: "changed-file-unavailable", count: 1 });
   });

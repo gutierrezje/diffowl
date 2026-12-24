@@ -79,6 +79,40 @@ under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
 
+Review policy version 16 blocks coverage when Git's diff may not show the whole
+change to a text file. Git prints only `Binary files ... differ` when a file has
+the `-diff` attribute, or when text replaces a binary file. A textconv driver can
+drop or rewrite lines. The reviewer still gets the driver's output, but DiffOwl
+also collects the diff without conversion and blocks a file whose two patches
+differ. DiffOwl records these files as `changed-file-unavailable`. The report's
+diagnostics name each file recorded under that code, with the reason.
+A file small enough to show in full does not block, and the input budget cannot
+omit that copy. Renames without edits, mode changes, and empty files have no
+hidden lines and do not block. A full copy shows the new contents, not removed
+lines, and a deleted file does not block either: the reviewer sees that it was
+removed, but not its former contents. To clear the
+block, set the file's `diff` attribute in `.gitattributes` or
+`.git/info/attributes` and review again, or exclude the file. Earlier reviews
+could count such a change as covered, so readiness requires a new checkpoint
+after the upgrade.
+
+Review policy version 15 separates changed binary files from files DiffOwl could
+not read. A binary file has no text to review, so it does not block coverage.
+The reviewer still sees its path and status, and the report says that its raw
+contents were not reviewed, even when a textconv driver gave the reviewer
+converted text. Coverage of a binary file means only that the reviewer saw that
+it changed. A file of any size is binary when its extension names a known binary
+format (`src/review/language.ts`) and its first 8,000 bytes contain a NUL byte,
+which is Git's own test. Everything else fails closed: a NUL byte in any other
+format, oversized text, and failed reads still count as unavailable. The list
+omits formats that can run, such as `.wasm`, `.exe`, and `.jar`, because a
+`ready` result does not say that code went unreviewed. Accepting one takes an
+`exclude` rule, which is a [policy change](#branch-policy-changes) a person must
+acknowledge. Any other unlisted binary format needs an entry in the list or an
+`exclude` rule. The context manifest gains no new degradation code, because
+older clients that share the state database reject codes they do not know. A
+review recorded as incomplete under an earlier version stays incomplete.
+
 Review policy version 14 covers the deletion at the original path when a commit
 moves a file to an excluded path. Earlier reviews could omit that deletion, so
 readiness requires a new checkpoint after the upgrade.
