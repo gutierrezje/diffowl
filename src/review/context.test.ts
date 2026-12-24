@@ -2860,8 +2860,6 @@ async function createGitRepository(...initArgs: string[]): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "diffowl-context-"));
   tempDirs.push(root);
   await execa("git", ["init", ...initArgs], { cwd: root });
-  await execa("git", ["config", "user.name", "DiffOwl Test"], { cwd: root });
-  await execa("git", ["config", "user.email", "diffowl@example.test"], { cwd: root });
   return root;
 }
 
