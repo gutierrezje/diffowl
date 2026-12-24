@@ -1,6 +1,7 @@
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { execa, execaSync } from "execa";
 import { describe, expect, it, vi } from "vitest";
 import { windowsSystemTool } from "../opencode/windows-tools.js";
@@ -26,6 +27,8 @@ it.runIf(process.platform === "win32")(
 
       // Neither an older process nor one created after the check began belongs to the command.
       const checked = check(created + 100, created + 110);
+      // Windows may record both with the same time if they start together.
+      await delay(50);
       const newer = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
         reject: false,

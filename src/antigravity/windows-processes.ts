@@ -36,8 +36,8 @@ $epoch = [DateTimeOffset]::FromUnixTimeMilliseconds(0)
 $parents = [Collections.ArrayList]@(@{
   Id = ${command.pid}
   From = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
-  # One microsecond earlier, the precision of the times below, so that it never includes itself.
-  To = [DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime.AddTicks(-10)
+  # A child can have this exact time, because Windows may record creation times in coarse steps.
+  To = [DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime
   UnsureFrom = $epoch.AddMilliseconds(${command.launchedAt - CLOCK_LAG_MS})
   UnsureTo = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
 })
@@ -48,6 +48,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $seen = [DateTimeOffset]::Now
   $children = @{}
   foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CreationDate FROM Win32_Process').Get()) {
+    if ($p.ProcessId -eq $PID) { continue }
     if (-not $p.CreationDate) {
       $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $null })
       continue
