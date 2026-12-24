@@ -13,7 +13,8 @@ increments that may include backward-compatible features and fixes.
   one from a folder above it. In a worktree nested inside another checkout, `review`,
   `readiness`, and `agent-hook install` acted on that other checkout. They now act on
   the worktree, with the default policy if it has no config. Findings are still shared
-  between linked worktrees.
+  between linked worktrees. Without a config, commands run from a subfolder, including
+  `init`, now use the repository root instead of that subfolder.
 - A branch that adds or changes a binary file, such as an image, can now reach `ready`.
   The report lists binary files whose raw contents were not reviewed. Text that DiffOwl
   can't read and formats that can run, such as `.wasm`, still block. The review policy version changes, so branches need a

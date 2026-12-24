@@ -81,12 +81,14 @@ describe("config", () => {
       await mkdir(join(inner, ".git"));
     }
 
-    process.chdir(inner);
-    expect(getProjectRoot()).toBe(inner);
-    expect((await loadConfig()).timeout).toBe(300);
+    // Without a config of its own, the repository root is the project root, from any subfolder.
+    for (const directory of [inner, join(packageDir, "src")]) {
+      process.chdir(directory);
+      expect(getProjectRoot()).toBe(inner);
+      expect((await loadConfig()).timeout).toBe(300);
+    }
 
     // Inside the repository, the nearest config still wins, up to and including its root.
-    process.chdir(join(packageDir, "src"));
     await writeFile(join(inner, ".diffowl.yml"), "", "utf-8");
     expect(getProjectRoot()).toBe(inner);
     await writeFile(join(packageDir, ".diffowl.yml"), "", "utf-8");
