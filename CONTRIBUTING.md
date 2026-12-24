@@ -38,9 +38,9 @@ After you change `src/**`, run `pnpm run build` before you test with
 4. Make the smallest coherent change that satisfies the issue.
 5. Run focused checks while iterating, then the full checks warranted by the
    change.
-6. Run a full-branch DiffOwl review when you open the pull request, and once more
-   before merge if code changed. Fix each finding or record an explicit dismissal
-   or deferral with evidence.
+6. Run a full-branch DiffOwl review when you open the pull request. Run it once
+   more before merge if the [review loop](AGENTS.md#review-loop) calls for it. Fix
+   each finding or record an explicit dismissal or deferral with evidence.
 7. Complete the pull request template so a reviewer knows where to start, what is
    risky, how the change was verified, and what is intentionally excluded.
 8. Merge only after CI is green and every review thread has a disposition.

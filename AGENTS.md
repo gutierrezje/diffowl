@@ -119,7 +119,8 @@ build.
   `origin/main`. From the checkout under review, run
   `node <dogfood-worktree>/dist/cli.js` for `review`, `readiness`, and `findings`.
 - Do not install the post-commit hook in this repo. All worktrees share it, and
-  it would review every commit. Test hook changes in a disposable repository.
+  it would review every commit. If `hook status` finds one from earlier setup,
+  run `hook uninstall`. Test hook changes in a disposable repository.
 - After merges, refresh it: `git checkout --detach origin/main`,
   `pnpm install --frozen-lockfile`, `pnpm run build`.
 - Verify unreleased migrations in a disposable repository, never against the
