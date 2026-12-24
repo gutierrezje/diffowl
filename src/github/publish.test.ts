@@ -166,7 +166,7 @@ describe.skipIf(process.platform === "win32")(
 
     async function reviewBranch(
       findings: ReviewFinding[] = [],
-      overrides: { from?: string; skippedReason?: string } = {},
+      overrides: { from?: string; targetKind?: "commit"; skippedReason?: string } = {},
     ): Promise<string[]> {
       const { from = base, ...rest } = overrides;
       const stateDir = join(root, ".diffowl");
@@ -174,7 +174,7 @@ describe.skipIf(process.platform === "win32")(
         targetKind: "base",
         targetRef: "main",
         baseCommit: from,
-        mergeBaseCommit: from,
+        ...(rest.targetKind === undefined && { mergeBaseCommit: from }),
         targetCommit: head,
         diffHash: computeDiffHash((await getBranchDiff("main", root)).diff.raw),
         model: "test/model",
@@ -325,6 +325,18 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain("no finished review of this whole branch");
+      });
+
+      it("does not count a commit whose review read no files under other settings", async () => {
+        await reviewBranch();
+        const from = head;
+        head = await commit("export const price = 13;\n");
+        await reviewBranch([], { from, targetKind: "commit", skippedReason: ALL_FILES_EXCLUDED });
+        await writeFile(join(root, ".diffowl.yml"), "min_confidence: high\n");
+        head = await commit("export const price = 14;\n");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain("except 2 commits: no warnings or errors.");
       });
 
       it("says when the settings excluded every changed file", async () => {

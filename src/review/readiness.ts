@@ -693,7 +693,11 @@ function findLatestReview(
   parents: Map<string, string | null>,
   merges: Map<string, MergeCoverage>,
 ): BranchEvidence["review"] {
-  const finished = reviews.filter(isFinishedReview);
+  // A review that read nothing says nothing once the settings that excluded every file change.
+  const finished = reviews.filter(
+    (review) =>
+      isFinishedReview(review) && (review.skippedReason === null || review.policySha256 === policy),
+  );
   let latest: BranchEvidence["review"] = null;
   for (const review of finished) {
     if (
@@ -703,9 +707,7 @@ function findLatestReview(
       // It ends before the branch starts, such as a review of the parent branch in a stack.
       (!parents.has(review.headCommit) && review.headCommit !== target.head_commit) ||
       // It starts partway through the branch, such as a review against `HEAD~1`.
-      ancestry.has(review.mergeBaseCommit) ||
-      // It read nothing, because other settings excluded every file.
-      (review.skippedReason !== null && review.policySha256 !== policy)
+      ancestry.has(review.mergeBaseCommit)
     )
       continue;
     const walk = walkToCheckpoint(target.head_commit, review.headCommit, finished, parents, merges);
