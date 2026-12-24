@@ -437,7 +437,15 @@ async function inspectReadiness(options: ReadinessOptions) {
     const branch: BranchEvidence = {
       review:
         chain === null
-          ? findLatestReview(reviews, policy, result.target, ancestry, parents, merges)
+          ? findLatestReview(
+              reviews,
+              policy,
+              result.target,
+              ancestry,
+              parents,
+              merges,
+              forwardBases,
+            )
           : {
               unreviewedCommits: result.coverage.uncovered_commits.length,
               readNothing: readNothing(reviews, [
@@ -596,14 +604,9 @@ function selectCoverage(
   for (const checkpoint of branchReviews) {
     const walk = walkToCheckpoint(head, checkpoint.headCommit!, valid, parents, merges);
     if (walk.blockedBy !== null) blockingMerge ??= walk.blockedBy;
-    const checkpointMerge = merges.get(checkpoint.headCommit!);
-    // A checkpoint at the base merge itself reviewed everything that merge brought in.
-    const mergedBase =
-      walk.mergedBase ||
-      (checkpointMerge?.kind !== "outside-base" && checkpointMerge?.mergesBaseTip === true);
     const carried = checkpoint.baseCommit !== base || checkpoint.mergeBaseCommit !== mergeBase;
     // A moved base carries a checkpoint only through a merge of exactly that base.
-    if (walk.blockedBy !== null || (carried && !mergedBase)) continue;
+    if (walk.blockedBy !== null || (carried && !walk.mergedBase)) continue;
     if (
       coverage.checkpoint_review_id === null ||
       walk.uncovered.length < coverage.uncovered_commits.length
@@ -634,6 +637,7 @@ interface CheckpointWalk {
   uncovered: string[];
   /** Reviews of single commits after the checkpoint, oldest first. */
   repairs: string[];
+  /** Whether the branch merged the current base at the checkpoint or after it. */
   mergedBase: boolean;
 }
 
@@ -645,13 +649,15 @@ function walkToCheckpoint(
   parents: Map<string, string | null>,
   merges: Map<string, MergeCoverage>,
 ): CheckpointWalk {
+  const checkpointMerge = merges.get(checkpointHead);
   const walk: CheckpointWalk = {
     reached: false,
     blockedBy: null,
     covered: [],
     uncovered: [],
     repairs: [],
-    mergedBase: false,
+    // A checkpoint at the base merge itself reviewed everything that merge brought in.
+    mergedBase: checkpointMerge?.kind !== "outside-base" && checkpointMerge?.mergesBaseTip === true,
   };
   let cursor: string | null = head;
   while (cursor !== null && cursor !== checkpointHead) {
@@ -692,6 +698,7 @@ function findLatestReview(
   ancestry: Map<string, readonly string[]>,
   parents: Map<string, string | null>,
   merges: Map<string, MergeCoverage>,
+  forwardBases: Set<string>,
 ): BranchEvidence["review"] {
   // A review that read nothing says nothing once the settings that excluded every file change.
   const finished = reviews.filter(
@@ -718,8 +725,11 @@ function findLatestReview(
       unreviewedCommits,
       readNothing: readNothing(reviews, [review.id, ...walk.repairs]),
       // A branch that has merged the base needs only that merge reviewed, which the walk counts.
+      // Containing the base is not enough: a stacked branch does so without ever being compared
+      // with it.
       currentBase:
-        review.baseCommit === target.base_commit || target.merge_base_commit === target.base_commit,
+        review.baseCommit === target.base_commit ||
+        (walk.mergedBase && review.baseCommit !== null && forwardBases.has(review.baseCommit)),
       currentPolicy: review.policySha256 === policy,
     };
   }
