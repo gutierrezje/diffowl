@@ -138,7 +138,7 @@ describe("first-run setup CLI", () => {
       expect(result.stderr).not.toContain("Querying available models");
       expect(await readFile(join(repo, ".diffowl.yml"), "utf8")).toContain("timeout:");
       expect(existsSync(join(repo, ".diffowl", "server.pid"))).toBe(false);
-      expect(existsSync(join(repo, ".diffowl", "preferences.yml"))).toBe(false);
+      expect(existsSync(join(repo, ".git", "diffowl", "preferences.yml"))).toBe(false);
     },
   );
 
@@ -581,9 +581,8 @@ describe("diffowl CLI", () => {
     await expect(run("codex:bad/id")).rejects.toMatchObject({ exitCode: 1 });
     expect(JSON.parse((await run("--author", "astra")).stdout).route.candidate.model).toBe("opus");
     expect(JSON.parse((await run("--reset")).stdout).reviewers).toEqual([]);
-    expect(existsSync(join(repo, ".git/diffowl/reviewers.yml"))).toBe(false);
-    expect(await readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).toBe(
-      "model: provider/model\n",
+    expect(await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).toBe(
+      "models:\n  - backend: opencode\n    model: provider/model\n",
     );
   });
 
@@ -720,7 +719,7 @@ describe("diffowl CLI", () => {
       await run("backend", "antigravity");
       await run("model", "gemini-neon-high");
       await run("reasoning", "high");
-      const preferences = await readFile(join(dir, "preferences.yml"), "utf8");
+      const preferences = await readFile(join(repo, ".git", "diffowl", "preferences.yml"), "utf8");
       const preview = await run(
         "reviewers",
         "codex:luna",
@@ -775,7 +774,9 @@ describe("diffowl CLI", () => {
         closeStateDatabase(db);
       }
       await run("reviewers", "--reset");
-      expect(await readFile(join(dir, "preferences.yml"), "utf8")).toBe(preferences);
+      expect(await readFile(join(repo, ".git", "diffowl", "preferences.yml"), "utf8")).toBe(
+        preferences,
+      );
     },
     30_000,
   );
@@ -796,13 +797,13 @@ describe("diffowl CLI", () => {
     await run("model", "gpt-5.4");
     expect((await run("backend", "cursor")).stdout).toContain("Backend set to Cursor");
     expect((await run("model", "composer-2.5")).stdout).toContain("Cursor model set to");
-    const preferences = await readFile(join(repo, ".diffowl/preferences.yml"), "utf8");
+    const preferences = await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8");
     expect(preferences).toContain("backend: cursor");
     expect(preferences).toContain("model: gpt-5.4");
     expect(preferences).toContain("model: composer-2.5");
     await expect(run("model", "cursor/composer-2.5")).rejects.toMatchObject({ exitCode: 1 });
     await run("model", "--reset");
-    expect(await readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).not.toContain(
+    expect(await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).not.toContain(
       "composer-2.5",
     );
   });
@@ -818,7 +819,7 @@ describe("diffowl CLI", () => {
     expect((await run("model", "gpt-5.4")).stdout).toContain("Codex model set to gpt-5.4");
     await run("backend", "claude");
 
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       [
         "backend: claude",
         "models:",
@@ -990,7 +991,7 @@ describe("diffowl CLI", () => {
   it("does not load model overrides for unrelated commands", async () => {
     const repo = await createRepo("diffowl-cli-server-model-");
     await writeFile(
-      join(repo, ".diffowl", "preferences.yml"),
+      join(repo, ".git", "diffowl", "preferences.yml"),
       "model: provider/local\nunknown: true\n",
       "utf8",
     );
@@ -1014,7 +1015,7 @@ describe("diffowl CLI", () => {
 
     expect(stdout).toContain("Model set to provider/local");
     await expect(readFile(configPath, "utf8")).resolves.toBe(originalConfig);
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       ["models:", "  - backend: opencode", "    model: provider/local", ""].join("\n"),
     );
   });
@@ -1074,7 +1075,7 @@ describe("diffowl CLI", () => {
 
     expect(set.stdout).toContain("Reasoning variant set to thinking");
     await expect(readFile(configPath, "utf8")).resolves.toBe(originalConfig);
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       [
         "models:",
         "  - backend: opencode",
@@ -1088,7 +1089,7 @@ describe("diffowl CLI", () => {
     const reset = await execa("node", [cliPath, "reasoning", "--reset"], { cwd: repo });
 
     expect(reset.stdout).toContain("Reasoning preference reset to backend default");
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       ["models:", "  - backend: opencode", "    model: provider/model", ""].join("\n"),
     );
   });
@@ -1100,7 +1101,7 @@ describe("diffowl CLI", () => {
 
     expect(result.stdout).toContain("Reasoning variant set to auto");
     expect(result.stderr).toBe("");
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       [
         "models:",
         "  - backend: opencode",
@@ -1129,7 +1130,7 @@ describe("diffowl CLI", () => {
 
     expect(selected.stdout).toContain("Backend set to Codex");
     expect(model.stdout).toContain("Codex model set to gpt-5.4");
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       [
         "backend: opencode",
         "models:",
@@ -1150,19 +1151,20 @@ describe("diffowl CLI", () => {
     const { stdout } = await execa("node", [cliPath, "backend", "--reset"], { cwd: repo });
 
     expect(stdout).toContain("Backend preference reset to OpenCode default");
-    const preference = await readFile(join(repo, ".diffowl/preferences.yml"), "utf8");
+    const preference = await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8");
     expect(preference).not.toContain("backend: codex\nmodels:");
     expect(preference).toContain("backend: opencode\n    model: provider/model");
     expect(preference).toContain("backend: codex\n    model: gpt-5.4");
   });
 
   it("reports a legacy model-only preference as an OpenCode backend selection", async () => {
-    const repo = await createRepo("diffowl-cli-backend-legacy-");
+    const repo = await createRepo("diffowl-cli-backend-legacy-", { localModel: false });
+    await writeFile(join(repo, ".diffowl/preferences.yml"), "model: provider/model\n", "utf8");
 
     const { stdout } = await execa("node", [cliPath, "backend"], { cwd: repo });
 
     expect(stdout).toContain("Current backend: OpenCode");
-    expect(stdout).toContain("Preference source: legacy");
+    expect(stdout).toContain("Preference source: local");
     expect(stdout).toContain("Model: provider/model");
     expect(stdout).toContain("OpenCode runtime:");
     expect(stdout).toContain("Codex runtime:");
@@ -1203,7 +1205,9 @@ describe("diffowl CLI", () => {
     const { stdout } = await execa("node", [cliPath, "model", "--reset"], { cwd: repo });
 
     expect(stdout).toContain("Local model preference reset");
-    await expect(access(join(repo, ".diffowl/preferences.yml"))).rejects.toThrow();
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
+      "models: []\n",
+    );
   });
 
   it("requires a personal model even when legacy project config has one", async () => {
@@ -1237,7 +1241,7 @@ describe("diffowl CLI", () => {
 
     expect(stderr).toBe("");
     expect(document.diagnostics).toContain(
-      'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in .diffowl/preferences.yml, then remove the deprecated reasoning block from .diffowl.yml.',
+      'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in your saved preferences, then remove the deprecated reasoning block from .diffowl.yml.',
     );
   });
 
@@ -1250,7 +1254,7 @@ describe("diffowl CLI", () => {
     await writeFile(join(repo, "docs", "model.md"), "documentation\n", "utf8");
     await commitAll(repo, "docs");
     const configBefore = await readFile(join(repo, ".diffowl.yml"), "utf8");
-    const preferenceBefore = await readFile(join(repo, ".diffowl/preferences.yml"), "utf8");
+    const preferenceBefore = await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8");
 
     const { stdout } = await execa(
       "node",
@@ -1261,7 +1265,7 @@ describe("diffowl CLI", () => {
 
     expect(document.review).toMatchObject({ model: "provider/command", status: "skipped" });
     await expect(readFile(join(repo, ".diffowl.yml"), "utf8")).resolves.toBe(configBefore);
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       preferenceBefore,
     );
   });
@@ -1273,7 +1277,7 @@ describe("diffowl CLI", () => {
     await mkdir(join(repo, "docs"));
     await writeFile(join(repo, "docs", "backend.md"), "documentation\n", "utf8");
     await commitAll(repo, "docs");
-    const preferenceBefore = await readFile(join(repo, ".diffowl/preferences.yml"), "utf8");
+    const preferenceBefore = await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8");
 
     const { stdout } = await execa(
       "node",
@@ -1292,7 +1296,7 @@ describe("diffowl CLI", () => {
       execution: null,
       status: "skipped",
     });
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toBe(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toBe(
       preferenceBefore,
     );
   });
@@ -2007,7 +2011,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
 
     await execa(process.execPath, [cliPath, "backend", "codex"], { cwd: worktree });
 
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toContain(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toContain(
       "backend: codex",
     );
   });
@@ -3347,7 +3351,12 @@ async function createRepo(
     "utf8",
   );
   if (options.localModel !== false) {
-    await writeFile(join(repo, ".diffowl", "preferences.yml"), "model: provider/model\n", "utf8");
+    await mkdir(join(repo, ".git", "diffowl"));
+    await writeFile(
+      join(repo, ".git", "diffowl", "preferences.yml"),
+      "models:\n  - backend: opencode\n    model: provider/model\n",
+      "utf8",
+    );
   }
   return repo;
 }

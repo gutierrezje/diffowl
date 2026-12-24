@@ -35,7 +35,7 @@ Preconditions:
   next named prompt before sending another answer.
 - **Integrations.** Answer each yes/no prompt according to the feature under
   test. Capture the final screen and process exit.
-- **State proof.** Inspect `.diffowl.yml`, `.diffowl/preferences.yml`, AGENTS.md,
+- **State proof.** Inspect `.diffowl.yml`, `.git/diffowl/preferences.yml`, AGENTS.md,
   and hook files. Each selected integration exists once; skipped integrations
   are absent. The managed AGENTS.md block queries readiness before completion,
   follows `next_action`, requires lifecycle dispositions, and emits exact proof.

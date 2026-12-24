@@ -4,7 +4,7 @@ These guides assume DiffOwl is installed and `diffowl init` has run in your repo
 
 ## Set up a review backend
 
-DiffOwl uses OpenCode unless you select another backend. The backend and model choice stay in the gitignored `.diffowl/preferences.yml`, so each person picks their own. To select a backend before you run `diffowl init`, run `diffowl backend <name>` first.
+DiffOwl uses OpenCode unless you select another backend. The backend and model choice stay in `.git/diffowl/preferences.yml`, which Git never commits, so each person picks their own. To select a backend before you run `diffowl init`, run `diffowl backend <name>` first.
 
 ### OpenCode
 

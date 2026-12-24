@@ -267,7 +267,9 @@ Focus and rules are part of the review policy. Changing either one requires a ne
 
 ## Local preferences
 
-The backend, model, and reasoning choices live in the gitignored `.diffowl/preferences.yml`, never in `.diffowl.yml`. Linked worktrees share one preference file. `diffowl init` prints its path.
+The backend, model, reasoning, and [automatic reviewer](#automatic-reviewer-selection) choices live in `diffowl/preferences.yml` under Git’s common directory, usually `.git/diffowl/preferences.yml`. They are never read from `.diffowl.yml`. Each repository has one preference file, which its linked worktrees and subfolder projects share. Checking out a branch cannot change it. `diffowl init` prints its path. Outside a Git repository, DiffOwl uses `.diffowl/preferences.yml` until you run `git init`.
+
+DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks, because a branch could have supplied it. Older versions do not read the new file.
 
 | Command                       | Effect                                                           |
 | ----------------------------- | ---------------------------------------------------------------- |
@@ -281,11 +283,11 @@ The backend, model, and reasoning choices live in the gitignored `.diffowl/prefe
 | `diffowl reasoning <variant>` | Set the reasoning variant for the selected model                 |
 | `diffowl reasoning --reset`   | Use the backend default for the selected model                   |
 
-With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. A legacy preference file that contains only `model: provider/model` selects OpenCode.
+With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. An older preference file that contains only `model: provider/model` selects OpenCode.
 
 ### Automatic reviewer selection
 
-Opt in once per repository. Linked worktrees share the ordered choices under Git’s common directory at `diffowl/reviewers.yml`. Checking out a branch cannot change this list. Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
+Opt in once per repository. The ordered choices are saved as `reviewers` in your [local preferences](#local-preferences). Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
 
 ```sh
 diffowl reviewers codex:gpt-6.2-astra claude:opus
@@ -364,8 +366,7 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 
 ```text
 .diffowl.yml                                  # Committed project policy
-.diffowl/preferences.yml                      # Gitignored backend, model, and reasoning choices
-.git/diffowl/reviewers.yml                    # Optional reviewers in the common Git directory
+.git/diffowl/preferences.yml                  # Local backend, model, reasoning, and reviewer choices
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/hook.log                             # Post-commit hook output
 ```
