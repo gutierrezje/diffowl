@@ -75,6 +75,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 
 - Use conventional commit messages and PR titles: `type(scope): summary`.
 - Valid types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`. Scopes are optional; use the affected area when helpful.
+- Add a `CHANGELOG.md` entry under `[Unreleased]` in the same PR when a change affects DiffOwl users: commands, output, review results, supported platforms, or fixes they could have hit. Skip it for CI, tests, refactors, and the eval harness.
 - Prefer `const`, early returns, type inference, and dot notation.
 - Avoid `any`, unnecessary destructuring, and premature single-use helpers.
 - Keep logic inline unless a helper is reused, hides a complex boundary, or names a clear independent concept.
