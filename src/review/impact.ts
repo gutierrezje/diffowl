@@ -4,7 +4,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { execa } from "execa";
 import { z } from "zod";
 import type { DiffResult } from "../git/diff.js";
-import { getSharedDiffOwlDir } from "../git/state-root.js";
+import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import {
   asBlobOid,
   BlobOidSchema,
@@ -172,7 +172,7 @@ async function openImpactGraph(
   }
 
   const key = await snapshotKey(snapshot, files, signal);
-  const impactDir = join(await getSharedDiffOwlDir(), "impact");
+  const impactDir = join(await resolveSharedDiffOwlDir(snapshot.root), "impact");
   signal.throwIfAborted();
   const cachedTree = await readTreeFile(impactDir, key);
   signal.throwIfAborted();
