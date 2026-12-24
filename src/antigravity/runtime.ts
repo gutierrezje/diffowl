@@ -114,31 +114,26 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
   return environment;
 }
 
+/** Returns null when the CLI is missing or broken. Throws when the check left something behind. */
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  try {
-    const cwd = await createAntigravityWorkspace();
-    try {
-      // Runtime discovery needs neither the user's profile nor their sign-in.
-      const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
-      const result = await runCommand(
-        undefined,
-        ["--version"],
-        cwd,
-        env,
-        // The check for leftover processes takes about a second on Windows.
-        AbortSignal.timeout(process.platform === "win32" ? 15_000 : 5_000),
-      );
-      if (result.failed) return null;
-      return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
-    } finally {
-      // This must not hide a failed process cleanup, which can also be why removal fails.
-      await removeAntigravityWorkspace(cwd).catch(() => undefined);
-    }
-  } catch (error) {
-    // A process may still be running, which is more than a missing or broken installation.
-    if (error instanceof AntigravityCleanupError) throw error;
-    return null;
-  }
+  const cwd = await createAntigravityWorkspace().catch(() => undefined);
+  if (cwd === undefined) return null;
+  // Runtime discovery needs neither the user's profile nor their sign-in.
+  const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
+  // The check for leftover processes takes about a second on Windows.
+  const signal = AbortSignal.timeout(process.platform === "win32" ? 15_000 : 5_000);
+  const result = await runCommand(undefined, ["--version"], cwd, env, signal).catch(
+    (error: Error) => error,
+  );
+  const removalError = await removeAntigravityWorkspace(cwd).then(
+    () => undefined,
+    (error: Error) => error,
+  );
+  // A process that is still running can also be why removal failed.
+  if (result instanceof AntigravityCleanupError) throw result;
+  if (removalError) throw removalError;
+  if (result instanceof Error || result.failed) return null;
+  return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
 }
 
 export async function createAntigravityWorkspace(repository?: string) {

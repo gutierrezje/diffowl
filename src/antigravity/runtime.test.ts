@@ -1,4 +1,5 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fs, { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -222,23 +223,28 @@ describe("streamed Antigravity commands", () => {
   });
 });
 
-it.runIf(process.platform === "win32")(
-  "reports a failed cleanup after a version check",
-  async () => {
-    const failure = new Error("synthetic cleanup failure");
-    const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(failure);
-    const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
-    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, root);
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
-    try {
-      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({ cleanup: failure });
-    } finally {
+it("reports a version check that leaves its workspace or a process behind", async () => {
+  const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
+  for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
+  vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
+  const removalError = new Error("synthetic removal failure");
+  const remove = vi.spyOn(fs, "rm").mockRejectedValue(removalError);
+  syncBuiltinESMExports();
+  try {
+    await expect(getInstalledAntigravityVersion()).rejects.toBe(removalError);
+    if (process.platform === "win32") {
+      const cleanup = new Error("synthetic cleanup failure");
+      const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(cleanup);
+      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({ cleanup });
       stop.mockRestore();
-      vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true, maxRetries: 5 });
     }
-  },
-);
+  } finally {
+    remove.mockRestore();
+    syncBuiltinESMExports();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 it.runIf(process.platform === "win32")("starts only the native executable on Windows", async () => {
   const directory = await mkdtemp(join(tmpdir(), "agy-shim-test-"));
