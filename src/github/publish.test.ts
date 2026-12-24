@@ -7,6 +7,7 @@ import { z } from "zod";
 import { loadConfigFromRoot } from "../config.js";
 import { getBranchDiff } from "../git/diff.js";
 import { reviewPolicySha256 } from "../review/coverage.js";
+import { getReadiness, verifyPreExistingFinding } from "../review/readiness.js";
 import type { ReviewFinding } from "../review/types.js";
 import { closeStateDatabase, openStateDatabase } from "../state/db.js";
 import { deferFinding, dismissFinding, fixFinding } from "../state/lifecycle.js";
@@ -132,6 +133,26 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
     return state.comments;
   }
 
+  /** Reviews the branch with one finding and attests that the base branch has the same bug. */
+  async function reviewWithPreExistingFinding(): Promise<void> {
+    const [id] = await reviewBranch([finding("merged bug")]);
+    const { blocking_findings } = await getReadiness({ projectRoot: root, base });
+    await verifyPreExistingFinding(
+      { projectRoot: root, base },
+      id!,
+      {
+        finding_id: id!,
+        review_id: blocking_findings[0]!.review_id,
+        issue: "https://github.com/acme/shop/issues/1",
+        verified_by: "node check.js",
+        expected: "The price is right.",
+        baseline: { commit: base, observed: "The price is wrong." },
+        head: { commit: head, observed: "The price is wrong." },
+      },
+      "user",
+    );
+  }
+
   async function reviewBranch(findings: ReviewFinding[] = []): Promise<string[]> {
     const stateDir = join(root, ".diffowl");
     const persisted = await persistTestReview(stateDir, {
@@ -253,8 +274,8 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
       expect(comment?.body).not.toContain("Body of");
     });
 
-    it("needs a person to confirm on a public repository", async () => {
-      await reviewBranch([finding("open")]);
+    it("needs a person to confirm a pre-existing finding on a public repository", async () => {
+      await reviewWithPreExistingFinding();
       expect(await publish({ includeFindings: true })).toEqual({ kind: "not-interactive" });
       const declined = vi.fn<PublishIo["confirm"]>().mockResolvedValue(false);
       expect(
@@ -265,12 +286,22 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
       const accepted = vi.fn<PublishIo["confirm"]>().mockResolvedValue(true);
       await publish({ includeFindings: true }, { interactive: true, confirm: accepted });
       const [comment] = await comments();
-      expect(comment?.body).toContain("Title of open");
+      expect(comment?.body).toContain("- pre-existing error: ` Title of merged bug `");
       expect(accepted.mock.calls[0]?.[0].body).toBe(comment?.body);
     });
 
-    it("does not ask on a public repository when there is no finding to expose", async () => {
-      await reviewBranch();
+    it("does not ask on a public repository about findings in unmerged code", async () => {
+      await reviewBranch([finding("open")]);
+      expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
+      expect((await comments())[0]?.body).toContain("Title of open");
+    });
+
+    it("does not ask about a pre-existing finding when the comment has only counts or the repository is private", async () => {
+      await reviewWithPreExistingFinding();
+      expect(await publish()).toMatchObject({ kind: "created" });
+      expect((await comments())[0]?.body).toContain("1 pre-existing");
+      expect((await comments())[0]?.body).not.toContain("merged bug");
+      await updateGitHub({ private: true });
       expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
     });
 
@@ -292,7 +323,7 @@ describe.skipIf(process.platform === "win32")("publishing a branch review", () =
     await reviewBranch([finding("open")]);
     const dryRun = await publish({ dryRun: true, includeFindings: true });
     expect(await comments()).toEqual([]);
-    await publish({ includeFindings: true }, { interactive: true, confirm: async () => true });
+    await publish({ includeFindings: true });
     const [comment] = await comments();
     expect(dryRun).toMatchObject({ kind: "dry-run", body: comment?.body });
   });

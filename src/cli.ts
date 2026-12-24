@@ -318,7 +318,9 @@ program
           async confirm({ body, url }) {
             console.log(body);
             console.log(
-              chalk.yellow(`\nAnyone can read ${url}. The findings above will be public.`),
+              chalk.yellow(
+                `\nAnyone can read ${url}. The findings marked pre-existing describe bugs that are already in the base branch.`,
+              ),
             );
             return confirmByTyping("publish", "to post this comment");
           },
@@ -331,7 +333,7 @@ program
           case "not-interactive":
             console.error(
               chalk.red(
-                "Publishing findings to a public repository requires an interactive terminal. A person must confirm it. Nothing was posted.",
+                "A pre-existing finding describes a bug that is already in the base branch. Publishing it to a public repository requires a person to confirm in an interactive terminal. Nothing was posted.",
               ),
             );
             process.exitCode = 1;

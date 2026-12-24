@@ -21,6 +21,7 @@ import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { runReviewPipeline } from "./review/run.js";
+import { verifyPreExistingFinding } from "./review/readiness.js";
 import type { ReviewFinding } from "./review/types.js";
 import * as processLease from "./state/process-lease.js";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
@@ -2504,9 +2505,9 @@ describe.skipIf(process.platform === "win32")("diffowl publish", () => {
     expect(await comments()).toEqual([{ body: dryRun.stdout }]);
   });
 
-  it("posts nothing when findings need a person or the pull request number is invalid", async () => {
+  it("posts nothing when a pre-existing finding needs a person to confirm", async () => {
     const { repo, base, head, publish, comments } = await createPullRequest();
-    await persistTestReview(join(repo, ".diffowl"), {
+    const review = await persistTestReview(join(repo, ".diffowl"), {
       targetKind: "base",
       targetRef: "main",
       baseCommit: base,
@@ -2530,9 +2531,29 @@ describe.skipIf(process.platform === "win32")("diffowl publish", () => {
         },
       ],
     });
+    const findingId = review.reconcile.observations[0]!.finding.id;
+    await verifyPreExistingFinding(
+      { projectRoot: repo, base },
+      findingId,
+      {
+        finding_id: findingId,
+        review_id: review.reviewId,
+        issue: "https://github.com/acme/shop/issues/1",
+        verified_by: "node check.js",
+        expected: "The price is right.",
+        baseline: { commit: base, observed: "The price is wrong." },
+        head: { commit: head, observed: "The price is wrong." },
+      },
+      "user",
+    );
     const refused = await publish("--include-findings");
     expect(refused.exitCode).toBe(1);
-    expect(refused.stderr).toContain("requires an interactive terminal");
+    expect(refused.stderr).toContain("already in the base branch");
+    expect(await comments()).toEqual([]);
+  });
+
+  it("rejects an invalid pull request number", async () => {
+    const { publish, comments } = await createPullRequest();
     const invalid = await publish("--pr", "7x");
     expect(invalid.exitCode).toBe(1);
     expect(invalid.stderr).toContain("Expected a pull request number");

@@ -253,7 +253,7 @@ The [agent handoff workflow](agent-handoff.md) has the full loop and adapters fo
 
 DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment.
 
-The comment holds the result, the commit, and counts. To add the title and location of each finding, use `--include-findings`. On a public repository, a person must confirm that in a terminal, because a finding can describe a bug that is not fixed yet. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
+The comment holds the result, the commit, and counts. To add the title and location of each finding, use `--include-findings`. On a public repository, anyone can read those details. If you verified a finding as pre-existing, its bug is already in the base branch, so a person must confirm in a terminal before DiffOwl posts it. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
 
 ## Use DiffOwl in scripts and CI
 

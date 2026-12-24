@@ -15,7 +15,7 @@ export interface PublishOptions extends Omit<ReadinessOptions, "base"> {
 export interface PublishIo {
   /** Whether a person is at a terminal and can answer `confirm`. */
   interactive: boolean;
-  /** Asks a person to allow finding details on a repository that anyone can read. */
+  /** Asks a person to allow details of a bug in already merged code where anyone can read them. */
   confirm(comment: { body: string; url: string }): Promise<boolean>;
 }
 
@@ -64,8 +64,11 @@ export async function publishBranchReview(
   });
   if (options.dryRun) return { kind: "dry-run", body, url: pullRequest.url };
 
-  const exposesFindings = includeFindings && branch.findings.length > 0;
-  if (exposesFindings && !(await github.isPrivateRepository(pullRequest))) {
+  // Most findings are about code that is proposed in a public diff and not merged. A pre-existing
+  // one describes a bug in the base branch, which people may already be running.
+  const exposesMergedBug =
+    includeFindings && branch.findings.some((finding) => finding.disposition === "pre-existing");
+  if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
     if (!io.interactive) return { kind: "not-interactive" };
     if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };
   }
