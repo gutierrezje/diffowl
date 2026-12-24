@@ -13,7 +13,7 @@ import { acceptPolicyChange, type PolicyConfirmationIo } from "./policy-change.j
 import { getBranchDiff, getCommitComparison } from "../git/diff.js";
 import { loadConfigFromRoot } from "../config.js";
 import { persistTestReview } from "../state/test-helpers.js";
-import { computeDiffHash, updatePersistedReview } from "../state/persist.js";
+import { computeDiffHash } from "../state/persist.js";
 import { reviewPolicySha256 } from "./coverage.js";
 import type { ReviewFinding } from "./types.js";
 import {
@@ -104,14 +104,7 @@ describe("review readiness", () => {
       sessionId: "test",
       summary: "Reviewed",
       findings,
-    });
-    await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
-      reportPath: "review.md",
-      coverage: {
-        policySha256: effectivePolicySha256,
-        inputVerified,
-        untrackedActionableCount: 0,
-      },
+      coverage: { policySha256: effectivePolicySha256, inputVerified },
     });
     return persisted.reviewId;
   }
@@ -122,15 +115,16 @@ describe("review readiness", () => {
       inputVerified = true,
       findings = [],
       policySha256,
-      recordCoverage = true,
-      untrackedActionableCount = 0,
+      untracked = 0,
+      legacy,
     }: {
       inputVerified?: boolean;
       findings?: ReviewFinding[];
       policySha256?: string;
-      untrackedActionableCount?: number;
-      /** False leaves no coverage row, like a publication from before schema 8. */
-      recordCoverage?: boolean;
+      /** Findings that quoted no code, so they block readiness without an ID. */
+      untracked?: number;
+      /** Before schema 8 a review had no coverage row, only the report path once published. */
+      legacy?: "published" | "unpublished";
     } = {},
   ) {
     const snapshot = await getCommitComparison(commit, root);
@@ -145,19 +139,35 @@ describe("review readiness", () => {
       depth: "default",
       sessionId: "test",
       summary: "Repair reviewed",
-      findings,
-    });
-    await updatePersistedReview(join(root, ".diffowl"), persisted.reviewId, {
-      reportPath: "repair.md",
-      ...(recordCoverage && {
+      findings: [
+        ...findings,
+        ...Array.from(
+          { length: untracked },
+          (): ReviewFinding => ({
+            file: "price.ts",
+            line: 1,
+            severity: "warning",
+            confidence: "high",
+            title: "Unquoted concern",
+            body: "This finding quotes no code.",
+          }),
+        ),
+      ],
+      ...(legacy === undefined && {
         coverage: {
           policySha256:
             policySha256 ?? reviewPolicySha256(await loadConfigFromRoot(root), "default"),
           inputVerified,
-          untrackedActionableCount,
         },
       }),
     });
+    if (legacy === "published") {
+      const state = await openStateDatabase(join(root, ".diffowl"));
+      state.db
+        .prepare("UPDATE reviews SET report_path = 'review.md' WHERE id = ?")
+        .run(persisted.reviewId);
+      closeStateDatabase(state);
+    }
     return persisted.reviewId;
   }
 
@@ -839,7 +849,7 @@ describe("review readiness", () => {
       await git("commit", "-am", "another change");
       head = await git("rev-parse", "HEAD");
       await reviewBranch();
-      await reviewCommit(ancestor, { ...publication, untrackedActionableCount: 1 });
+      await reviewCommit(ancestor, { ...publication, untracked: 1 });
       expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
         reason: "finding-blocked",
         blockers: { untracked: 1 },
@@ -887,9 +897,15 @@ describe("review readiness", () => {
     });
 
     // Without a coverage row nothing accounts for the review's untracked findings, so it blocks.
-    await reviewCommit(sides[1]!, { recordCoverage: false });
+    await reviewCommit(sides[1]!, { legacy: "published" });
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "incompatible-policy",
+    });
+
+    // Older DiffOwl could stop between saving a review and publishing it.
+    await reviewCommit(sides[1]!, { legacy: "unpublished" });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "review-failed",
     });
   });
 
@@ -1178,11 +1194,6 @@ describe("review readiness", () => {
           const pending = defaultReviewPipelineDeps.persistCanonicalReview(dir, input);
           cancel?.abort();
           return pending;
-        },
-        async writeMarkdownReport(_diffOwlDir, markdown) {
-          const path = join(root, ".diffowl", "review.md");
-          await writeFile(path, markdown);
-          return path;
         },
       },
     );
@@ -1590,7 +1601,7 @@ describe("review readiness", () => {
       });
       if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
       const readiness = await getReadiness({ projectRoot: root, base: "main" });
-      const report = await readFile(pipeline.reportPath, "utf8");
+      const report = pipeline.persisted.diagnostics.join("\n");
       return { patch, context, readiness, report };
     }
 
@@ -1825,7 +1836,7 @@ describe("review readiness", () => {
         `### File Context: ${path}\nStatus: added; additions: 0; deletions: 0\n\n_Binary file: raw contents not shown._`,
       );
     }
-    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
     );
   });
@@ -1846,8 +1857,7 @@ describe("review readiness", () => {
     });
     if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
     expect(prompt).toContain("+converted");
-    const report = await readFile(pipeline.reportPath, "utf8");
-    expect(report).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"guide.docx"`, `"og-image.png"`',
     );
     expect(warnings).toEqual([
@@ -1906,7 +1916,7 @@ describe("review readiness", () => {
     for (const path of ["modified.png", "renamed.png", "deleted.png"]) {
       expect(prompt).toContain(`### File Context: ${path}`);
     }
-    expect(await readFile(pipeline.reportPath, "utf8")).toContain(
+    expect(pipeline.persisted.diagnostics).toContain(
       'Raw binary contents were not reviewed: `"modified.png"`, `"renamed.png"`',
     );
   });

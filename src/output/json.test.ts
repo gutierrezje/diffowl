@@ -35,7 +35,6 @@ const review: ReviewRecord = {
   depth: "default",
   sessionId: "session-1",
   summary: "Needs work.",
-  reportPath: ".diffowl/reviews/latest.md",
   diagnostics: ["context warning"],
   timings: [{ phase: "total", label: "Total", ms: 42 }],
   skippedReason: null,
@@ -63,7 +62,7 @@ const persisted: PersistReviewRunResult = {
   execution: null,
   actionableFindings: [],
   lifecycleSuppressedFindings: [],
-  identityDiagnostics: [],
+  diagnostics: [],
   reconcile: {
     observations: [
       {
@@ -339,7 +338,7 @@ describe("buildReviewJsonDocument", () => {
       suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
-    expect(document.schema_version).toBe(9);
+    expect(document.schema_version).toBe(10);
     expect(document.review.target).toEqual({
       kind: "base",
       ref: "origin/main",
@@ -365,7 +364,7 @@ describe("buildReviewJsonDocument", () => {
       suppressed: { outsideChangedFiles: [], belowConfidence: 0 },
     });
 
-    expect(document.schema_version).toBe(9);
+    expect(document.schema_version).toBe(10);
     expect(document.review.target).toEqual({
       kind: "commit",
       ref: "merge-head",
@@ -376,7 +375,7 @@ describe("buildReviewJsonDocument", () => {
     });
   });
 
-  it("renders schema version 9 with review metadata and findings", () => {
+  it("renders schema version 10 with review metadata and findings", () => {
     const document = buildDocument({
       review,
       persisted,
@@ -400,7 +399,7 @@ describe("buildReviewJsonDocument", () => {
       },
     });
 
-    expect(document.schema_version).toBe(9);
+    expect(document.schema_version).toBe(10);
     expect(document.review.id).toBe("rev_test");
     expect(document.review.status).toBe("open");
     expect(document.findings).toHaveLength(1);
@@ -470,7 +469,7 @@ describe("buildReviewJsonDocument", () => {
         execution: null,
         actionableFindings: [],
         lifecycleSuppressedFindings: [],
-        identityDiagnostics: [],
+        diagnostics: [],
         reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
       },
       occurrenceCounts: new Map(),
@@ -695,7 +694,7 @@ describe("renderReviewJsonDocument", () => {
 
     expect(rendered.endsWith("\n")).toBe(true);
     expect(JSON.parse(rendered.trim())).toMatchObject({
-      schema_version: 9,
+      schema_version: 10,
       review: { id: "rev_test" },
     });
   });
@@ -705,7 +704,7 @@ describe("renderJsonErrorDocument", () => {
   it("renders a versioned error envelope", () => {
     const rendered = renderJsonErrorDocument("Review failed.");
     expect(JSON.parse(rendered.trim())).toEqual({
-      schema_version: 9,
+      schema_version: 10,
       error: { message: "Review failed." },
     });
   });
@@ -713,7 +712,7 @@ describe("renderJsonErrorDocument", () => {
   it("includes terminal execution telemetry for failed review commands", () => {
     const rendered = renderJsonErrorDocument("Review failed.", telemetryExecution());
     expect(JSON.parse(rendered.trim())).toMatchObject({
-      schema_version: 9,
+      schema_version: 10,
       error: { message: "Review failed." },
       execution: {
         schema_version: 5,

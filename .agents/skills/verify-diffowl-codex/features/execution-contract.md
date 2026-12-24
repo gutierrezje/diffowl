@@ -43,7 +43,7 @@ provider should not produce.
   rejects the whole document.
 - **Failure persistence.** Inspect JSON and SQLite after the injected failure.
   The operation records the exact target and terminal failure without a false
-  success report or reconciled findings. If failure persistence is not part of
+  published review or reconciled findings. If failure persistence is not part of
   the current product contract, state that boundary instead of expecting rows
   the product cannot create.
 - **Live bracket.** Finish with one real successful review only when the changed

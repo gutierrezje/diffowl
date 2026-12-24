@@ -19,7 +19,11 @@ const CoverageRowSchema = z.object({
     .nullable(),
   inputVerified: z.union([z.literal(0), z.literal(1)]).nullable(),
   untrackedActionableCount: z.number().int().nonnegative().nullable(),
-  reportPath: z.string().nullable(),
+  /**
+   * A coverage row is saved with its review. Before schema 8 there was none, and a review was
+   * published once DiffOwl had stored the path of its Markdown report.
+   */
+  published: z.union([z.literal(0), z.literal(1)]),
   skippedReason: z.string().nullable(),
   outcome: z.string().nullable(),
 });
@@ -79,7 +83,8 @@ export function readCoverageReviews(db: SqliteDatabase): CoverageReview[] {
     .prepare(`SELECT r.id, r.operation_id AS operationId, r.source_execution_id AS sourceExecutionId, r.created_at AS createdAt,
     o.target_kind AS targetKind, o.base_commit AS baseCommit, o.merge_base_commit AS mergeBaseCommit,
     o.head_commit AS headCommit, c.policy_sha256 AS policySha256, c.input_verified AS inputVerified,
-    c.untracked_actionable_count AS untrackedActionableCount, r.report_path AS reportPath,
+    c.untracked_actionable_count AS untrackedActionableCount,
+    (c.review_id IS NOT NULL OR r.report_path IS NOT NULL) AS published,
     r.skipped_reason AS skippedReason, e.terminal_outcome AS outcome
     FROM reviews r JOIN review_operations o ON o.id = r.operation_id
     LEFT JOIN review_coverage c ON c.review_id = r.id

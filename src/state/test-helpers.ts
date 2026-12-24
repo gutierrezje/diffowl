@@ -13,6 +13,7 @@ import {
   type ReviewExecutionRuntimeProvenance,
   type ReviewInputIdentity,
 } from "../review/provenance.js";
+import type { ReviewInputCoverage } from "../review/coverage.js";
 import type { ReviewFinding, ReviewTiming } from "../review/types.js";
 import {
   persistCanonicalReview,
@@ -66,7 +67,6 @@ export interface TestReviewInput {
   depth: string;
   sessionId: string;
   summary: string;
-  reportPath?: string | null;
   diagnostics?: string[];
   timings?: ReviewTiming[];
   skippedReason?: string | null;
@@ -84,6 +84,7 @@ interface LegacyTestPersistReviewInput extends Omit<
 export type TestPersistReviewInput = (TestReviewInput | LegacyTestPersistReviewInput) & {
   findings: ReviewFinding[];
   symbolKeys?: Array<string | null>;
+  coverage?: ReviewInputCoverage;
 };
 
 export function insertTestReview(db: SqliteDatabase, input: TestReviewInput): ReviewRecord {
@@ -136,6 +137,7 @@ export async function persistTestReview(
       timings: normalized.timings ?? [],
       findings: input.findings,
       skippedReason: normalized.skippedReason,
+      coverage: input.coverage ?? null,
     };
     if (input.symbolKeys !== undefined) skippedInput.symbolKeys = input.symbolKeys;
     return persistSkippedReview(diffOwlDir, skippedInput);
@@ -153,6 +155,7 @@ export async function persistTestReview(
     diagnostics: normalized.diagnostics ?? [],
     timings: normalized.timings ?? [],
     findings: input.findings,
+    coverage: input.coverage ?? null,
   };
   if (input.symbolKeys !== undefined) canonicalInput.symbolKeys = input.symbolKeys;
   return persistCanonicalReview(diffOwlDir, canonicalInput);
@@ -221,7 +224,6 @@ function normalizeTestPersistInput(input: TestPersistReviewInput): TestReviewInp
   if (input.targetRef !== undefined) normalized.targetRef = input.targetRef;
   if (input.id !== undefined) normalized.id = input.id;
   if (input.createdAt !== undefined) normalized.createdAt = input.createdAt;
-  if (input.reportPath !== undefined) normalized.reportPath = input.reportPath;
   if (input.diagnostics !== undefined) normalized.diagnostics = input.diagnostics;
   if (input.timings !== undefined) normalized.timings = input.timings;
   if (input.skippedReason !== undefined) normalized.skippedReason = input.skippedReason;
@@ -230,19 +232,15 @@ function normalizeTestPersistInput(input: TestPersistReviewInput): TestReviewInp
 
 function testInsertMetadata(
   input: TestReviewInput,
-): Pick<
-  InsertReviewInput,
-  "id" | "createdAt" | "summary" | "reportPath" | "diagnostics" | "timings"
-> {
+): Pick<InsertReviewInput, "id" | "createdAt" | "summary" | "diagnostics" | "timings"> {
   const metadata: Pick<
     InsertReviewInput,
-    "id" | "createdAt" | "summary" | "reportPath" | "diagnostics" | "timings"
+    "id" | "createdAt" | "summary" | "diagnostics" | "timings"
   > = {
     summary: input.summary,
   };
   if (input.id !== undefined) metadata.id = input.id;
   if (input.createdAt !== undefined) metadata.createdAt = input.createdAt;
-  if (input.reportPath !== undefined) metadata.reportPath = input.reportPath;
   if (input.diagnostics !== undefined) metadata.diagnostics = input.diagnostics;
   if (input.timings !== undefined) metadata.timings = input.timings;
   return metadata;

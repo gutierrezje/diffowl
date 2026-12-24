@@ -12,7 +12,6 @@ import {
   mapReviewTarget,
   splitFindingsByLifecycleSuppression,
   toFindingCandidate,
-  updatePersistedReview,
 } from "./persist.js";
 import { computeFindingFingerprint } from "./fingerprint.js";
 import { listAllFindings } from "./repositories/findings.js";
@@ -98,7 +97,7 @@ describe("review output persistence", () => {
       expect(result.reconcile?.observations).toHaveLength(1);
       expect(result.actionableFindings).toHaveLength(1);
       expect(result.lifecycleSuppressedFindings).toHaveLength(0);
-      expect(result.identityDiagnostics).toEqual([]);
+      expect(result.diagnostics).toEqual(["context warning"]);
       expect(result.execution).toMatchObject({
         backend: "codex",
         requestedModel: "gpt-5.6-luna",
@@ -162,7 +161,7 @@ describe("review output persistence", () => {
       reviewInput: stagedReviewInput("changed guard"),
     });
     expect(next.actionableFindings).toHaveLength(1);
-    expect(next.identityDiagnostics).toEqual([]);
+    expect(next.diagnostics).toEqual(["context warning"]);
     const after = await openStateDatabase(dir);
     try {
       expect(after.db.prepare("SELECT 1 FROM finding_possible_duplicates").get()).toBeUndefined();
@@ -201,7 +200,7 @@ describe("review output persistence", () => {
       expect(review?.targetCommit).toBe("abc123def");
       expect(listReviewExecutionsByReviewId(state.db, result.reviewId)).toEqual([]);
       expect(result.reconcile?.observations).toHaveLength(0);
-      expect(result.identityDiagnostics).toEqual([]);
+      expect(result.diagnostics).toEqual([]);
     } finally {
       closeStateDatabase(state);
     }
@@ -383,10 +382,10 @@ describe("review output persistence", () => {
       closeStateDatabase(state);
     }
     expect(result.reconcile.observations).toHaveLength(2);
-    expect(result.identityDiagnostics).toEqual([]);
+    expect(result.diagnostics).toEqual(["context warning"]);
   });
 
-  it("keeps findings with no evidence in the report without tracking them", async () => {
+  it("returns findings with no evidence without tracking them", async () => {
     const dir = await createTempDir();
     const unquoted: ReviewFinding = {
       severity: "warning",
@@ -401,7 +400,8 @@ describe("review output persistence", () => {
 
     expect(result.actionableFindings).toEqual([unquoted]);
     expect(result.reconcile.observations).toHaveLength(0);
-    expect(result.identityDiagnostics).toEqual([
+    expect(result.diagnostics).toEqual([
+      "context warning",
       "1 finding(s) quoted no code and were not tracked.",
     ]);
 
@@ -437,7 +437,8 @@ describe("review output persistence", () => {
     }
     expect(result.reconcile.observations).toHaveLength(1);
     expect(result.actionableFindings).toHaveLength(1);
-    expect(result.identityDiagnostics).toEqual([
+    expect(result.diagnostics).toEqual([
+      "context warning",
       "1 reported finding(s) shared a code anchor and were merged into one.",
     ]);
   });
@@ -612,38 +613,47 @@ describe("persist helpers", () => {
     });
   });
 
-  it("updates persisted review report path and diagnostics", async () => {
+  it("saves a review with its coverage and final diagnostics", async () => {
     const dir = await createTempDir();
-    const persisted = await persistReviewRun(dir, basePersistInput([sampleFinding]));
-
-    await updatePersistedReview(dir, persisted.reviewId, {
-      reportPath: ".diffowl/reviews/latest.md",
-      diagnostics: ["context warning", "Report write failed: disk full."],
+    const { evidence: _, ...unquoted } = sampleFinding;
+    const result = await persistReviewRun(dir, {
+      ...basePersistInput([unquoted, { ...unquoted, severity: "info" }]),
+      coverage: { policySha256: "a".repeat(64), inputVerified: true },
     });
 
     const state = await openStateDatabase(dir);
     try {
-      const review = getReviewById(state.db, persisted.reviewId);
-      expect(review?.reportPath).toBe(".diffowl/reviews/latest.md");
-      expect(review?.diagnostics).toEqual(["context warning", "Report write failed: disk full."]);
+      expect(state.db.prepare("SELECT * FROM review_coverage").all()).toEqual([
+        {
+          review_id: result.reviewId,
+          policy_sha256: "a".repeat(64),
+          input_verified: 1,
+          untracked_actionable_count: 1,
+        },
+      ]);
+      expect(getReviewById(state.db, result.reviewId)?.diagnostics).toEqual([
+        "context warning",
+        "2 finding(s) quoted no code and were not tracked.",
+      ]);
     } finally {
       closeStateDatabase(state);
     }
   });
 
-  it("preserves diagnostics when only the report path is updated", async () => {
+  it("keeps nothing from a review whose coverage cannot be saved", async () => {
     const dir = await createTempDir();
-    const persisted = await persistReviewRun(dir, basePersistInput([sampleFinding]));
-
-    await updatePersistedReview(dir, persisted.reviewId, {
-      reportPath: ".diffowl/reviews/latest.md",
-    });
+    await expect(
+      persistReviewRun(dir, {
+        ...basePersistInput([sampleFinding]),
+        coverage: { policySha256: "not a hash", inputVerified: true },
+      }),
+    ).rejects.toThrow();
 
     const state = await openStateDatabase(dir);
     try {
-      const review = getReviewById(state.db, persisted.reviewId);
-      expect(review?.reportPath).toBe(".diffowl/reviews/latest.md");
-      expect(review?.diagnostics).toEqual(["context warning"]);
+      expect(state.db.prepare("SELECT id FROM reviews").all()).toEqual([]);
+      expect(state.db.prepare("SELECT id FROM review_executions").all()).toEqual([]);
+      expect(listAllFindings(state.db)).toEqual([]);
     } finally {
       closeStateDatabase(state);
     }
