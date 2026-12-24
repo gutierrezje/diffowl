@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -297,13 +297,32 @@ async function resolveHookCommand(): Promise<HookCommand> {
   const opencode = await resolveCommand("opencode");
   // Pin the exact Node runtime that launched this CLI. Hook environments can
   // resolve a different `node` from PATH than the user's interactive shell.
-  const node = process.execPath;
+  const node = await resolveUpgradeSafePath(process.execPath);
   return {
     diffowl,
     node,
-    cli: fileURLToPath(import.meta.url),
+    cli: await resolveUpgradeSafePath(fileURLToPath(import.meta.url)),
     pathDirs: uniqueDirs([node, diffowl, opencode]),
   };
+}
+
+/**
+ * Homebrew installs into `<prefix>/Cellar/<formula>/<version>` and deletes that directory on
+ * upgrade. `<prefix>/opt/<formula>` always links to the current version, so a hook that stores
+ * the link keeps working. Other paths are returned as they are: a link found on PATH is not
+ * necessarily lasting, since fnm creates one per shell.
+ */
+async function resolveUpgradeSafePath(path: string): Promise<string> {
+  const match = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/(.+)$/.exec(path);
+  if (!match) return path;
+  const [, prefix = "", formula = "", file = ""] = match;
+  const linked = join(prefix, "opt", formula, file);
+  try {
+    // The link can point to another installed version, which would change the pinned runtime.
+    return (await realpath(linked)) === (await realpath(path)) ? linked : path;
+  } catch {
+    return path;
+  }
 }
 
 async function resolveCommand(command: string): Promise<string> {
