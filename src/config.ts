@@ -58,6 +58,9 @@ const DEFAULT_CONFIG = {
   gate: {
     fail_on_findings: false,
   },
+  publish: {
+    attribution: true,
+  },
   timeout: 300, // 5 minutes
   min_confidence: ReviewConfidenceSchema.enum.medium,
   include: ["**/*"],
@@ -130,6 +133,12 @@ export const DiffOwlConfigSchema = z
       })
       .strict()
       .default(DEFAULT_CONFIG.gate),
+    publish: z
+      .object({
+        attribution: z.boolean().default(DEFAULT_CONFIG.publish.attribution),
+      })
+      .strict()
+      .default(DEFAULT_CONFIG.publish),
     timeout: z.number().int().positive().default(DEFAULT_CONFIG.timeout),
     min_confidence: ReviewConfidenceSchema.default(DEFAULT_CONFIG.min_confidence),
     include: stringArraySchema.default(DEFAULT_CONFIG.include),

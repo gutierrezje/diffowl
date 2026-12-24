@@ -44,6 +44,7 @@ const config: DiffOwlConfig = {
   gate: {
     fail_on_findings: false,
   },
+  publish: { attribution: true },
   timeout: 300,
   min_confidence: "medium",
   include: ["**/*"],

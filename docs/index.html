@@ -1301,7 +1301,7 @@
                 </tr>
                 <tr>
                   <td>Posts pull-request comments</td>
-                  <td class="us" data-label="DiffOwl"><span class="n"></span>No</td>
+                  <td class="us" data-label="DiffOwl">Only when you publish</td>
                   <td data-label="Hosted bots"><span class="y"></span>Yes</td>
                   <td data-label="Agent self-review"><span class="n"></span>No</td>
                 </tr>
@@ -1309,9 +1309,10 @@
             </table>
           </div>
           <p class="cmp-note">
-            A hosted bot comments on your pull request. DiffOwl does not, and it does not change
-            your code. It stores findings in your checkout. It reviews any text diff and extracts
-            changed declarations in Python, Go, Rust, Java, JavaScript, and TypeScript.
+            A hosted bot comments on your pull request. DiffOwl posts a summary there only when you
+            run <code>diffowl publish</code>, and it does not change your code. It stores findings
+            in your checkout. It reviews any text diff and extracts changed declarations in Python,
+            Go, Rust, Java, JavaScript, and TypeScript.
           </p>
         </div>
       </section>

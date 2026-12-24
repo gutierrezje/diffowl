@@ -28,6 +28,7 @@ import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { formatReview } from "./review/formatter.js";
 import { runReviewPipeline } from "./review/run.js";
+import { verifyPreExistingFinding } from "./review/readiness.js";
 import type { ReviewFinding } from "./review/types.js";
 import * as processLease from "./state/process-lease.js";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
@@ -45,6 +46,7 @@ import type { FindingCandidate, ReviewSeverity } from "./state/types.js";
 const projectRoot = join(import.meta.dirname, "..");
 const cliPath = join(projectRoot, "dist/cli.js");
 const mockCodexCliPath = join(projectRoot, "src/codex/fixtures/mock-codex-cli.mjs");
+const fakeGhPath = join(projectRoot, "src/github/fixtures/fake-gh.mjs");
 const mockClaudeCliPath = join(projectRoot, "src/claude/fixtures/mock-claude.mjs");
 const ReviewTargetDocumentSchema = z.object({
   kind: z.enum(["staged", "commit", "last-commit", "base"]),
@@ -2507,6 +2509,136 @@ describe("numbered report findings", () => {
       "No review of this checkout's HEAD commit",
     );
   }, 30_000);
+});
+
+// The fake GitHub CLI is an extensionless script on PATH, which Windows does not run.
+describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_000 }, () => {
+  async function createPullRequest() {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "diffowl-cli-publish-")));
+    tempDirs.push(scratch);
+    const repo = join(scratch, "repo");
+    const bin = join(scratch, "bin");
+    const statePath = join(scratch, "github.json");
+    await mkdir(repo);
+    await mkdir(bin);
+    await writeFile(join(bin, "gh"), await readFile(fakeGhPath), { mode: 0o755 });
+    const git = async (...args: string[]) =>
+      (await execa("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo })).stdout;
+    await git("init", "-b", "main");
+    await git("config", "user.email", "test@example.com");
+    await git("config", "user.name", "Publish Test");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await git("add", ".");
+    await git("commit", "-m", "base");
+    const base = await git("rev-parse", "HEAD");
+    await git("checkout", "-b", "feature");
+    await writeFile(join(repo, "price.ts"), "export const price = 12;\n");
+    await git("add", ".");
+    await git("commit", "-m", "change");
+    const head = await git("rev-parse", "HEAD");
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        userId: 1,
+        private: false,
+        branches: { main: base },
+        pullRequests: [
+          {
+            number: 7,
+            state: "OPEN",
+            url: "https://github.com/acme/shop/pull/7",
+            headRefName: "feature",
+            headRefOid: head,
+            baseRefName: "main",
+          },
+        ],
+        comments: [],
+      }),
+    );
+    return {
+      repo,
+      base,
+      head,
+      publish: (...args: string[]) =>
+        execa(process.execPath, [cliPath, "publish", ...args], {
+          cwd: repo,
+          reject: false,
+          env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath },
+        }),
+      comments: async () =>
+        z
+          .object({ comments: z.array(z.object({ body: z.string() })) })
+          .parse(JSON.parse(await readFile(statePath, "utf8"))).comments,
+    };
+  }
+
+  it("prints only the comment on a dry run, then posts it for the current branch", async () => {
+    const { publish, comments } = await createPullRequest();
+    const dryRun = await publish("--pr", "7", "--dry-run");
+    expect(dryRun.exitCode, dryRun.stderr).toBe(0);
+    expect(dryRun.stderr).toContain("Nothing was posted");
+    expect(await comments()).toEqual([]);
+
+    // The branch has no review, so this also covers publishing before there is one.
+    const published = await publish("--pr");
+    expect(published.exitCode, published.stderr).toBe(0);
+    expect(await comments()).toEqual([{ body: dryRun.stdout }]);
+  });
+
+  it("posts nothing when a pre-existing finding needs a person to confirm", async () => {
+    const { repo, base, head, publish, comments } = await createPullRequest();
+    const review = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "base",
+      targetRef: "main",
+      baseCommit: base,
+      mergeBaseCommit: base,
+      targetCommit: head,
+      diffHash: "hash",
+      model: "test/model",
+      reasoning: null,
+      depth: "default",
+      sessionId: "test",
+      summary: "Reviewed",
+      findings: [
+        {
+          file: "price.ts",
+          line: 1,
+          severity: "error",
+          confidence: "high",
+          title: "Wrong price",
+          body: "The price is wrong.",
+          evidence: "export const price = 12;",
+        },
+      ],
+    });
+    const findingId = review.reconcile.observations[0]!.finding.id;
+    await verifyPreExistingFinding(
+      { projectRoot: repo, base },
+      findingId,
+      {
+        finding_id: findingId,
+        review_id: review.reviewId,
+        issue: "https://github.com/acme/shop/issues/1",
+        verified_by: "node check.js",
+        expected: "The price is right.",
+        baseline: { commit: base, observed: "The price is wrong." },
+        head: { commit: head, observed: "The price is wrong." },
+      },
+      "user",
+    );
+    const refused = await publish("--include-findings");
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("already in the base branch");
+    expect(await comments()).toEqual([]);
+  });
+
+  it("rejects an invalid pull request number", async () => {
+    const { publish, comments } = await createPullRequest();
+    const invalid = await publish("--pr", "7x");
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain("Expected a pull request number");
+    expect(await comments()).toEqual([]);
+  });
 });
 
 describe("diffowl findings summary", () => {
