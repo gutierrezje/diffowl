@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
 import { describe, expect, it } from "vitest";
 import type { DiffOwlConfig } from "../../config.js";
+import { resetSharedDiffOwlDirForTests } from "../../git/state-root.js";
 import { commandProvenanceFor, runCodexAppServerSpike, type SpikeInput } from "./spike.js";
 
 const codexFixture = fileURLToPath(
@@ -200,6 +201,31 @@ describe("runCodexAppServerSpike", () => {
         }
       } finally {
         await rm(root, { recursive: true, force: true });
+      }
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps review files out of the project the process was started in",
+    async () => {
+      const root = await makeRepo();
+      const startedIn = await makeRepo();
+      const originalCwd = process.cwd();
+      try {
+        process.chdir(startedIn);
+        resetSharedDiffOwlDirForTests();
+        const outcome = await runCodexAppServerSpike(input(root, join(root, "artifacts")));
+        expect(outcome.kind, JSON.stringify(outcome)).toBe("completed");
+        if (outcome.kind !== "completed") return;
+        expect(await readdir(startedIn)).not.toContain(".diffowl");
+        expect(dirname(outcome.pipeline.reportPath)).toBe(join(root, ".diffowl", "reviews"));
+        expect(await readdir(join(root, ".diffowl"))).toContain("impact");
+      } finally {
+        process.chdir(originalCwd);
+        resetSharedDiffOwlDirForTests();
+        await rm(root, { recursive: true, force: true });
+        await rm(startedIn, { recursive: true, force: true });
       }
     },
     SLOW_INTEGRATION_TEST_TIMEOUT_MS,
