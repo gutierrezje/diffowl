@@ -56,6 +56,9 @@ increments that may include backward-compatible features and fixes.
   report `kill EPERM` instead. It now says that descendants were left running.
 - A Claude review is now rejected when the CLI exits but leaves a process holding its
   error output open. DiffOwl stopped that process but accepted the review.
+- Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
+  To detect files changed during a review, DiffOwl ran several Git commands at once, and one
+  could replace the Git index while another was opening it.
 
 ## [0.6.0] - 2026-12-14
 

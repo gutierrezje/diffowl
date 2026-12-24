@@ -50,50 +50,52 @@ export async function captureRepositoryState(
   options: RepositoryStateOptions = {},
 ): Promise<RepositoryState> {
   options.signal?.throwIfAborted();
+  const locks = { GIT_OPTIONAL_LOCKS: "0" };
   // A live checkout is guarded through the default index, the one a reviewer process can reach.
   const git: GitOptions =
     options.disposable === true
-      ? disposableCheckoutGit(directory)
-      : { cwd: directory, ...childEnvironment("repository") };
+      ? disposableCheckoutGit(directory, locks)
+      : { cwd: directory, ...childEnvironment("repository", locks) };
   const headOptions = { ...git, reject: false };
   if (options.signal)
     Object.assign(headOptions, { cancelSignal: options.signal, forceKillAfterDelay: 100 });
   const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
-  const [statusOutput, ignoredOutput, stagedDiff, unstagedDiff, headSha, prefix] =
-    await settleOperations([
-      runGit(git, statusArgs, options.signal),
-      options.ignoredPaths
-        ? runGit(
-            git,
-            // The repository-wide pathspec is ours, even in a literal-pathspec shell.
-            [
-              "--no-literal-pathspecs",
-              "ls-files",
-              "--others",
-              "--ignored",
-              "--exclude-standard",
-              "-z",
-              "--",
-              ":/",
-            ],
-            options.signal,
-          )
-        : Promise.resolve(""),
-      runGit(
-        git,
-        ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-        options.signal,
-      ),
-      runGit(
-        git,
-        ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
-        options.signal,
-      ),
-      execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
-        result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
-      ),
-      runGit(git, ["rev-parse", "--show-prefix"], options.signal),
-    ]);
+  // Windows denies opening the index while another Git process replaces it. The working tree
+  // diff can rewrite the index even without optional locks, so it runs before the other reads.
+  const unstagedDiff = await runGit(
+    git,
+    ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+    options.signal,
+  );
+  const [statusOutput, ignoredOutput, stagedDiff, headSha, prefix] = await settleOperations([
+    runGit(git, statusArgs, options.signal),
+    options.ignoredPaths
+      ? runGit(
+          git,
+          // The repository-wide pathspec is ours, even in a literal-pathspec shell.
+          [
+            "--no-literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ":/",
+          ],
+          options.signal,
+        )
+      : Promise.resolve(""),
+    runGit(
+      git,
+      ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+      options.signal,
+    ),
+    execa("git", ["rev-parse", "HEAD"], headOptions).then((result) =>
+      result.exitCode === 0 ? result.stdout.trim() : "<NO_HEAD>",
+    ),
+    runGit(git, ["rev-parse", "--show-prefix"], options.signal),
+  ]);
   options.signal?.throwIfAborted();
   const { statuses, metadataPaths } = parseStatus(statusOutput, prefix);
   // An ignored replacement can share a staged deletion or rename's path.
@@ -291,10 +293,12 @@ function hashSnapshot(
     hash.update(entry.sha256);
     hash.update("\0");
   }
+  // The two labels are swapped. They only separate the diffs, and review evidence records this
+  // hash, so correcting them would change every value for no gain.
   hash.update("staged\0");
-  hash.update(stagedDiff);
-  hash.update("\0unstaged\0");
   hash.update(unstagedDiff);
+  hash.update("\0unstaged\0");
+  hash.update(stagedDiff);
   hash.update("\0head\0");
   hash.update(headSha);
   return hash.digest("hex");
