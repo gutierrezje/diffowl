@@ -155,6 +155,9 @@ export async function createAntigravityWorkspace(repository?: string) {
   return mkdtemp(join(root, "diffowl-agy-"));
 }
 
+// The errors that rm itself would retry.
+const TRANSIENT_REMOVAL_ERRORS = new Set(["EBUSY", "EMFILE", "ENFILE", "ENOTEMPTY", "EPERM"]);
+
 export async function removeAntigravityWorkspace(directory: string): Promise<void> {
   // Windows can briefly hold a directory open after the process using it exits. The retries built
   // into rm multiply with each nested directory and can take minutes.
@@ -163,7 +166,8 @@ export async function removeAntigravityWorkspace(directory: string): Promise<voi
     try {
       return await rm(directory, { recursive: true, force: true });
     } catch (error) {
-      if (performance.now() >= deadline) throw error;
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      if (!TRANSIENT_REMOVAL_ERRORS.has(code) || performance.now() >= deadline) throw error;
     }
     await delay(100);
   }

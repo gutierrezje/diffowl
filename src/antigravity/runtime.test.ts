@@ -347,3 +347,9 @@ describe.runIf(process.platform === "win32")("a workspace that another process i
     }
   });
 });
+
+it("reports a workspace that can never be removed without waiting", async () => {
+  const started = performance.now();
+  await expect(removeAntigravityWorkspace("invalid\0path")).rejects.toThrow("null bytes");
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
