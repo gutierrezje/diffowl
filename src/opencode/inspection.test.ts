@@ -157,6 +157,24 @@ describe("Windows executable lifecycle", () => {
     await expect(result).rejects.not.toThrow(/installed/);
   });
 
+  it("says that the OpenCode 2 executable check timed out instead of asking for a password", async () => {
+    mocks.fetch.mockImplementation(async (url) => ({
+      ok: true,
+      json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 11111 } : null),
+    }));
+    const listener = withListener(image);
+    const result = getRunningServer(4096, {
+      ...listener,
+      // The executable check is the first inspection after both health requests.
+      execa: (command, args, options) =>
+        command === "powershell" && mocks.fetch.mock.calls.length === 2
+          ? Promise.reject(Object.assign(new Error("Command timed out"), { timedOut: true }))
+          : listener.execa(command, args, options),
+    });
+
+    await expect(result).rejects.toThrow(/timed out.*port 4096.*try again/i);
+  });
+
   it("ends a stalled Windows PATH search at the verification deadline", async () => {
     const caller = new AbortController();
     const timeout = new AbortController();
@@ -169,7 +187,7 @@ describe("Windows executable lifecycle", () => {
       () =>
         new Promise<void>((resolve) => {
           finishAccess = resolve;
-          queueMicrotask(() => timeout.abort(new Error("lookup expired")));
+          queueMicrotask(() => timeout.abort(new DOMException("lookup expired", "TimeoutError")));
         }),
     );
     const realpath = vi.fn(async (path: string) => path);
@@ -194,7 +212,7 @@ describe("Windows executable lifecycle", () => {
       },
       caller.signal,
     );
-    await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
+    await expect(health).rejects.toThrow(/timed out.*port 4096/i);
     expect(caller.signal.aborted).toBe(false);
     expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 5000)).toHaveLength(1);
     expect(access).toHaveBeenCalledExactlyOnceWith("C:\\slow\\opencode.exe");

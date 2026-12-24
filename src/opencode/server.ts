@@ -133,6 +133,7 @@ export async function getServerHealth(
   signal?.throwIfAborted();
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   let preserveListener = false;
+  let checkingExecutable = false;
   const probe: ListenerProbe = { signal };
   const unavailable = (): ServerHealth | null => {
     if (preserveListener) return denied;
@@ -185,9 +186,11 @@ export async function getServerHealth(
     let info = v2Info.safeParse(response.ok ? body : null);
     if (!challenge && !info.success) return unavailable();
     preserveListener = true;
+    checkingExecutable = true;
     const pid = await listenerProcessId(port, "installed", dependencies, signal, {
       pid: probe.pid,
     });
+    checkingExecutable = false;
     signal?.throwIfAborted();
     if (!pid) return denied;
     probe.pid = pid;
@@ -214,13 +217,14 @@ export async function getServerHealth(
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof DeletedListenerImageError) throw error;
+    // An HTTP request can time out too, so only name the listener while inspecting it.
+    if ((probe.inspecting || checkingExecutable) && error instanceof Error && isTimeout(error)) {
+      throw new Error(
+        `Timed out identifying the process listening on port ${port}. The computer may be busy. Try again.`,
+        { cause: error },
+      );
+    }
     if (probe.inspecting) {
-      if (error instanceof Error && isTimeout(error)) {
-        throw new Error(
-          `Timed out identifying the process listening on port ${port}. The computer may be busy. Try again.`,
-          { cause: error },
-        );
-      }
       const tools = process.platform === "win32" ? "netstat and PowerShell are" : "lsof is";
       throw new Error(
         `Could not verify the OpenCode listener on port ${port}. Check that ${tools} installed and your account owns the loopback listener.`,
