@@ -1017,9 +1017,6 @@
             <div class="term-body">
               <div><span class="p">$</span> <span class="c">diffowl</span></div>
               <div class="o">Found 1 error, 1 warning</div>
-              <div class="o">
-                Report saved: .diffowl/reviews/review-&lt;timestamp&gt;-&lt;id&gt;.md
-              </div>
               <div><span class="p">$</span> <span class="c">diffowl findings</span></div>
               <div class="o">Open findings: 2</div>
               <div class="o wa">
@@ -1075,10 +1072,9 @@
               <div class="n">04</div>
               <h3>No service in the middle</h3>
               <p>
-                Reports and findings are files in your checkout, and there is no DiffOwl account.
-                DiffOwl sends the diff and its context to the backend you pick: OpenCode, the Codex
-                CLI, the Claude Code CLI, or the Cursor SDK. Your code goes wherever that provider
-                runs.
+                Findings are stored in your checkout, and there is no DiffOwl account. DiffOwl sends
+                the diff and its context to the backend you pick: OpenCode, the Codex CLI, the
+                Claude Code CLI, or the Cursor SDK. Your code goes wherever that provider runs.
               </p>
             </div>
           </div>
@@ -1210,12 +1206,6 @@
             </li>
             <li>
               <span
-                ><b>Markdown reports</b> in <code>.diffowl/reviews/</code>, one file per
-                review</span
-              >
-            </li>
-            <li>
-              <span
                 ><b>Findings in SQLite</b> with stable <code>fnd_</code> IDs, matched by the quoted
                 code</span
               >
@@ -1320,9 +1310,9 @@
           </div>
           <p class="cmp-note">
             A hosted bot comments on your pull request. DiffOwl posts a summary there only when you
-            run <code>diffowl publish</code>, and it does not change your code. It writes reports
-            and findings to files in your checkout. It reviews any text diff and extracts changed
-            declarations in Python, Go, Rust, Java, JavaScript, and TypeScript.
+            run <code>diffowl publish</code>, and it does not change your code. It stores findings
+            in your checkout. It reviews any text diff and extracts changed declarations in Python,
+            Go, Rust, Java, JavaScript, and TypeScript.
           </p>
         </div>
       </section>

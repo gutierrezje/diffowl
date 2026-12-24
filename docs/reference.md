@@ -67,7 +67,7 @@ DiffOwl also looks for related tests at the default depth. For example, it pairs
 
 For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
-DiffOwl does not review the raw contents of common binary formats, such as images, fonts, and archives, when the first 8,000 bytes contain a NUL byte. The reviewer sees that the file changed, and the report lists it under **Diagnostics**. A binary file does not prevent [readiness](#readiness). A file in any other format that DiffOwl can't read does, for example UTF-16 text or a text file over 512 KiB. Convert the file to UTF-8, split it, or [exclude it](#project-configuration). Formats that can run, such as `.wasm`, `.exe`, and `.jar`, also prevent readiness, because their code was not reviewed. To accept one, exclude it.
+DiffOwl does not review the raw contents of common binary formats, such as images, fonts, and archives, when the first 8,000 bytes contain a NUL byte. The reviewer sees that the file changed, and the review output lists it under **Diagnostics**. A binary file does not prevent [readiness](#readiness). A file in any other format that DiffOwl can't read does, for example UTF-16 text or a text file over 512 KiB. Convert the file to UTF-8, split it, or [exclude it](#project-configuration). Formats that can run, such as `.wasm`, `.exe`, and `.jar`, also prevent readiness, because their code was not reviewed. To accept one, exclude it.
 
 A large text file also prevents readiness when Git's diff hides part of its change, because of a `-diff` attribute or a textconv driver. The review names the file. To show the full change, add a line such as `path/to/file diff` to `.gitattributes` or `.git/info/attributes`, or exclude the file.
 
@@ -81,10 +81,10 @@ DiffOwl identifies a finding by its file and the code that the review quotes as 
 
 Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
 
-`latest:N` names the finding shown as "Finding N" under Issues Found in the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews in linked worktrees, do not change it. If two checkouts review the same commit, the newer report wins. It fails with a message when:
+`latest:N` names finding number N in the output of the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews in linked worktrees, do not change it. If two checkouts review the same commit, the newer review wins. It fails with a message when:
 
 - no review exists for `HEAD`, for example after a new commit or for a staged review;
-- the number belongs to a finding that quoted no code and has no durable ID, or falls outside Issues Found, such as a finding in the `--verbose` Suppressed section.
+- the number belongs to a finding that quoted no code and has no durable ID, or matches no finding in that review. Findings that `--verbose` lists as suppressed have no number.
 
 In those cases, use the `fnd_` ID printed beside the finding.
 
@@ -98,17 +98,16 @@ In those cases, use the `fnd_` ID printed beside the finding.
 | `dismissed` | Rejected with a reason                        | No                          | No                                                  |
 | `fixed`     | Fixed, with at least one verification command | No                          | No                                                  |
 
-When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the report. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
+When a review reports a `dismissed` or `deferred` finding again, the finding keeps its state and DiffOwl hides it from the review output. `--verbose` shows it. When a review reports a `fixed` finding again, the finding becomes `regressed`. A review that does not mention a finding does not change its state.
 
 ### Outside changed files
 
 The reviewer can report a problem in a file that the change did not edit, such as documentation or agent guidance that the change made stale. DiffOwl does not turn these candidates into findings, so they have no ID or state, do not change the review status, and do not block readiness. DiffOwl still lists them in every review, with or without `--verbose`:
 
-- The Markdown report shows them under `Outside Changed Files`.
-- The JSON document (schema version 9 and later) lists them in `outside_changed_file_candidates`. Each entry has `location`, `content`, `severity`, and `confidence`. `suppressed.outside_changed_files` holds their count.
-- Text output prints the number of these notes after the finding counts.
+- Text output shows them in full under `Outside Changed Files`.
+- The JSON document lists them in `outside_changed_file_candidates`. Each entry has `location`, `content`, `severity`, and `confidence`. `suppressed.outside_changed_files` holds their count.
 
-Check each one. If the change left the file wrong, fix it in the same branch.
+DiffOwl does not store these notes, so check each one when the review finishes. For a hook review, read them in `.diffowl/hook.log`. If the change left the file wrong, fix it in the same branch.
 
 ### Disposition commands
 
@@ -224,7 +223,7 @@ DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit t
 
 The default `exclude` list is `**/*.test.*`, `**/*.spec.*`, `**/*.lock`, `**/node_modules/**`, `**/dist/**`, `**/build/**`, and `**/.git/**`.
 
-When the file filters exclude every changed file, DiffOwl lists the files in a report without starting a reviewer. JSON output shows `status: "skipped"` and `skipped_reason: "all-files-excluded"`. [Readiness](#readiness) accepts that report for the committed branch or repair under the same policy.
+When the file filters exclude every changed file, DiffOwl records a skipped review without starting a reviewer. JSON output shows `status: "skipped"` and `skipped_reason: "all-files-excluded"`. [Readiness](#readiness) accepts that review for the committed branch or repair under the same policy.
 
 DiffOwl treats `rules`, `include`, and `exclude` as trusted input and adds `rules` to the review prompt as written.
 
@@ -365,11 +364,9 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 .diffowl/preferences.yml                      # Gitignored backend, model, and reasoning choices
 .git/diffowl/reviewers.yml                    # Optional reviewers in the common Git directory
 .diffowl/state.db                             # Authoritative findings backlog
-.diffowl/reviews/review-<timestamp>-<id>.md   # Immutable review snapshot
-.diffowl/reviews/resolved/                    # Reports archived by the resolution skill
 .diffowl/hook.log                             # Post-commit hook output
 ```
 
-Each completed review writes a new report file. A staged or branch review with no changes to review writes no report. DiffOwl does not keep a `latest.md` copy.
+DiffOwl 0.6 and earlier also wrote each review to a Markdown file in `.diffowl/reviews/`. DiffOwl no longer writes or reads those files and does not delete them.
 
-Linked Git worktrees share the findings backlog and review reports of the primary checkout. Runtime files, such as hook logs and server state, belong to each checkout.
+Linked Git worktrees share the findings backlog of the primary checkout. Runtime files, such as hook logs and server state, belong to each checkout.

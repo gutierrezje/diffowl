@@ -38,7 +38,7 @@ Preconditions:
 - **Authentication.** `codex login status` proves the CLI preflight only. When
   authentication handling changed, capture the App Server `account/read` result
   or its redacted public equivalent and require ChatGPT auth before review.
-- **Provenance.** Inspect the JSON execution block and report. Record requested
+- **Provenance.** Inspect the JSON execution block and stored execution. Record requested
   and effective model plus session/thread IDs. A reroute must be visible rather
   than silently reported as the requested model.
 - **Teardown.** Compare Codex App Server process snapshots before and after. No

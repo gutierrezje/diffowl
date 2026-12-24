@@ -38,7 +38,7 @@ node /absolute/build/dist/cli.js review --staged --backend cursor \
 
 Require valid structured output, the expected finding location, Cursor backend
 and observed effective model, and expected exit 1 for findings. Inspect the
-persisted report and `findings list --format json`, then repeat the snapshot.
+stored review and `findings list --format json`, then repeat the snapshot.
 Require identical fixture state and no hook sentinel. Preserve command, output,
 timing, snapshots, and an exact-target machine-readable receipt.
 

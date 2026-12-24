@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { execa } from "execa";
 import { describe, expect, it } from "vitest";
 import type { DiffOwlConfig } from "../../config.js";
@@ -158,7 +158,6 @@ describe("runCodexAppServerSpike", () => {
         });
         expect(outcome.kind, JSON.stringify(outcome)).toBe("completed");
         if (outcome.kind !== "completed") return;
-        expect(outcome.pipeline.reportPath).toBeTruthy();
         expect(outcome.pipeline.sessionId).toBe("thread-1");
         expect(outcome.pipeline.suppressed).toEqual({
           outsideChangedFiles: [expect.objectContaining({ file: "outside.ts" })],
@@ -193,7 +192,6 @@ describe("runCodexAppServerSpike", () => {
         expect(artifact).not.toContain("A useful finding.");
         expect(artifact).not.toContain("OPENAI_API_KEY");
         expect(artifact).not.toContain("test@example.invalid");
-        expect(await stat(outcome.pipeline.reportPath!)).toBeTruthy();
         expect(await stat(join(root, ".diffowl", "state.db"))).toBeTruthy();
         if (process.platform !== "win32") {
           expect((await stat(join(root, "artifacts"))).mode & 0o777).toBe(0o700);
@@ -219,7 +217,6 @@ describe("runCodexAppServerSpike", () => {
         expect(outcome.kind, JSON.stringify(outcome)).toBe("completed");
         if (outcome.kind !== "completed") return;
         expect(await readdir(startedIn)).not.toContain(".diffowl");
-        expect(dirname(outcome.pipeline.reportPath)).toBe(join(root, ".diffowl", "reviews"));
         expect(await readdir(join(root, ".diffowl"))).toContain("impact");
       } finally {
         process.chdir(originalCwd);

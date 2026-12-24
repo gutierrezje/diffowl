@@ -11,7 +11,7 @@ import { getReadiness, verifyPreExistingFinding } from "../review/readiness.js";
 import type { ReviewFinding } from "../review/types.js";
 import { closeStateDatabase, openStateDatabase } from "../state/db.js";
 import { deferFinding, dismissFinding, fixFinding } from "../state/lifecycle.js";
-import { computeDiffHash, updatePersistedReview } from "../state/persist.js";
+import { computeDiffHash } from "../state/persist.js";
 import { persistTestReview } from "../state/test-helpers.js";
 import { removeTempDir } from "../test/helpers.js";
 import { COMMENT_MARKER } from "./comment.js";
@@ -174,9 +174,6 @@ describe.skipIf(process.platform === "win32")(
         sessionId: "test",
         summary: "Reviewed",
         findings,
-      });
-      await updatePersistedReview(stateDir, persisted.reviewId, {
-        reportPath: "review.md",
         coverage: {
           policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
           inputVerified: true,

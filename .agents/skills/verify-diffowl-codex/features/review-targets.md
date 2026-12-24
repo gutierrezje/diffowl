@@ -34,7 +34,7 @@ Preconditions:
 - **Drive.** Capture the selected command with `--depth shallow --format json`.
 - **Document.** Parse stdout. Backend is `codex`; target kind and resolved commits
   match Git; requested and effective models are explicit; status is terminal.
-- **Persistence.** Copy the report named by `review.report_path`, capture findings
+- **Persistence.** Match `review.id` to its database row, capture findings
   JSON, and retain the state database. When operation or execution persistence
   changed, confirm the stored operation input and execution row identify this
   same target, backend, model, role, and terminal outcome. Zero findings is

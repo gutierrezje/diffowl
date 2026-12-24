@@ -45,7 +45,7 @@ export const persisted: PersistReviewRunResult = {
   reconcile: { observations: [], suppressedCounts: { dismissed: 0, deferred: 0 } },
   actionableFindings: [],
   lifecycleSuppressedFindings: [],
-  identityDiagnostics: [],
+  diagnostics: [],
 };
 
 const unusedContextSource: ReviewContextSource = {
@@ -181,7 +181,6 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
     filterFindingsByChangedFiles: vi.fn((findings) => ({ findings, suppressed: [] })),
     filterFindingsByConfidence: vi.fn((findings) => ({ findings, dropped: 0 })),
     formatExcludedCandidateSummary: vi.fn(() => "excluded summary"),
-    formatLifecycleSuppressedSummary: vi.fn(() => null),
     loadReviewSnapshot: vi.fn(async () => snapshot),
     mapReviewTarget: vi.fn(() => ({ targetKind: "staged" as const, targetRef: null })),
     persistCanonicalReview: vi.fn(async () => persisted),
@@ -191,11 +190,8 @@ export function makeDeps(snapshot: LoadedReviewSnapshot): ReviewPipelineDeps & {
       journalTelemetry = input.telemetry;
       return journal;
     }),
-    renderMarkdown: vi.fn(() => "markdown"),
     renderReviewContextDocument: vi.fn(() => ({ text: "context", degradations: [] })),
     resolveTargetCommit: vi.fn(async () => null),
-    updatePersistedReview: vi.fn(async () => {}),
-    writeMarkdownReport: vi.fn(async () => "/repo/.diffowl/reviews/review.md"),
   };
   return deps;
 }

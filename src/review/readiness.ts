@@ -369,7 +369,7 @@ async function inspectReadiness(options: ReadinessOptions) {
           continue;
         }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
-        if (publication === undefined || publication.reportPath === null) {
+        if (publication === undefined || publication.published !== 1) {
           failed = true;
           continue;
         }
@@ -553,8 +553,7 @@ function selectCoverage(
   let chain: { checkpointHead: string; commits: Set<string> } | null = null;
   const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
   const valid = reviews.filter(
-    (review) =>
-      review.policySha256 === policy && review.reportPath !== null && isFinishedReview(review),
+    (review) => review.policySha256 === policy && isFinishedReview(review),
   );
   const branchReviews = valid.filter(
     (review) =>
@@ -713,7 +712,6 @@ function isIncompleteCoverage(review: CoverageReview, policy: string): boolean {
   return (
     review.policySha256 === policy &&
     review.inputVerified !== 1 &&
-    review.reportPath !== null &&
     review.outcome === "completed" &&
     review.skippedReason === null
   );

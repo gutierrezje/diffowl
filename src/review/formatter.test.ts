@@ -1,379 +1,126 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { execa } from "execa";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { stripVTControlCharacters } from "node:util";
 import {
   formatExcludedCandidateSummary,
-  printFooter,
-  renderMarkdown,
-  writeMarkdownReport,
+  formatMarkdownCodeSpan,
+  formatReview,
 } from "./formatter.js";
-import type { ReviewReport } from "./types.js";
-import { getSharedDiffOwlDir, resetSharedDiffOwlDirForTests } from "../git/state-root.js";
+import type { ReviewFinding, ReviewReport } from "./types.js";
 
-const originalCwd = process.cwd();
-let tempDirs: string[] = [];
+const tracked: ReviewFinding = {
+  severity: "error",
+  file: "src/first.ts",
+  line: 1,
+  title: "Tracked issue",
+  body: "Tracked body.",
+  evidence: "\n  if (a)\n    first()\n",
+  confidence: "high",
+  durable: { id: "fnd_first", classification: "regressed", status: "regressed" },
+};
+const untracked: ReviewFinding = {
+  severity: "warning",
+  file: "src/second.ts",
+  line: 2,
+  title: "Untracked issue",
+  body: "First line.\n\nSecond line.",
+  confidence: "medium",
+};
 
-afterEach(async () => {
-  process.chdir(originalCwd);
-  resetSharedDiffOwlDirForTests();
-  await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs = [];
-});
+function format(report: Partial<ReviewReport>): string {
+  return stripVTControlCharacters(formatReview({ summary: "Summary.", findings: [], ...report }));
+}
 
-describe("renderMarkdown", () => {
-  it("numbers findings in report order", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
+describe("formatReview", () => {
+  it("numbers findings in review order and names each stored finding's ID and state", () => {
+    expect(format({ findings: [tracked, untracked] })).toBe(`Summary.
+
+1. error src/first.ts:1 Tracked issue
+   fnd_first (regressed), high confidence
+   Evidence:
+     if (a)
+       first()
+   Tracked body.
+2. warning src/second.ts:2 Untracked issue
+   medium confidence
+   First line.
+
+   Second line.
+
+Found 1 error, 1 warning`);
+  });
+
+  it("shows control characters from the reviewer instead of sending them to the terminal", () => {
+    const hostile = "\u001b[2J\u009bhidden\rover\u0007";
+    const output = formatReview({
+      summary: hostile,
       findings: [
         {
-          severity: "error",
-          file: "src/first.ts",
-          line: 1,
-          title: "First issue",
-          body: "First body.",
-          confidence: "high",
-        },
-        {
-          severity: "warning",
-          file: "src/second.ts",
-          line: 2,
-          title: "Second issue",
-          body: "Second body.",
-          confidence: "medium",
+          ...untracked,
+          file: hostile,
+          title: hostile,
+          body: `a\r\n\tb${hostile}`,
+          evidence: hostile,
         },
       ],
-    };
-
-    const output = renderMarkdown(report);
-    expect(output).toContain("#### Finding 1\n**[ERROR] src/first.ts:1**");
-    expect(output).toContain("#### Finding 2\n**[WARNING] src/second.ts:2**");
+      diagnostics: [hostile],
+    });
+    // Only DiffOwl's own colors may remain.
+    expect(stripVTControlCharacters(output)).not.toMatch(/[^\P{Cc}\n\t]/u);
+    expect(output.match(/\\x1b\[2J\\x9bhidden\\x0dover\\x07/g)).toHaveLength(6);
+    expect(output).toContain("   a\n   \tb");
   });
 
-  it("wraps findings evidence containing backticks in double backticks (CommonMark)", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [
-        {
-          severity: "error",
-          file: "src/cli.ts",
-          line: 45,
-          evidence: "const query = `SELECT * FROM users`;",
-          title: "SQL concern",
-          body: "This looks risky.",
-          confidence: "high",
-        },
+  it("prints notes outside the changed files in full, because nothing stores them", () => {
+    const output = format({
+      outsideChangedFiles: [
+        { ...untracked, file: "docs/guide.md", line: 42, evidence: "old text", body: "Stale." },
       ],
-    };
-
-    const output = renderMarkdown(report);
-    expect(output).toContain("> **Evidence:** ``const query = `SELECT * FROM users`;``");
-  });
-
-  it("adds spaces when wrapping starts/ends with a backtick", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [
-        {
-          severity: "error",
-          file: "src/cli.ts",
-          line: 45,
-          evidence: "`inline`",
-          title: "SQL concern",
-          body: "This looks risky.",
-          confidence: "high",
-        },
-      ],
-    };
-
-    const output = renderMarkdown(report);
-    expect(output).toContain("> **Evidence:** `` `inline` ``");
-  });
-
-  it("renders diagnostics and suppressed findings when present", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [],
-      suppressedFindings: [
-        {
-          severity: "warning",
-          file: "src/unchanged.ts",
-          line: 12,
-          title: "Outside changed file",
-          body: "This is shown only in verbose output.",
-          confidence: "medium",
-        },
-      ],
-      diagnostics: ["Suppressed 1 finding(s) for files not changed in this diff."],
-    };
-
-    const output = renderMarkdown(report);
-
-    expect(output).toContain("### Suppressed Findings");
-    expect(output).toContain("#### Finding 1");
-    expect(output).toContain("**[WARNING] src/unchanged.ts:12** (medium confidence)");
-    expect(output).toContain("### Diagnostics");
-    expect(output).toContain("- Suppressed 1 finding(s) for files not changed in this diff.");
-  });
-
-  it("continues finding numbers across actionable and suppressed sections", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [
-        {
-          severity: "warning",
-          file: "src/changed.ts",
-          line: 4,
-          title: "Changed-file issue",
-          body: "Actionable finding.",
-          confidence: "high",
-        },
-      ],
-      suppressedFindings: [
-        {
-          severity: "info",
-          file: "src/unchanged.ts",
-          line: 8,
-          title: "Outside changed files",
-          body: "Suppressed finding.",
-          confidence: "medium",
-        },
-      ],
-    };
-
-    const output = renderMarkdown(report);
-    expect(output).toContain("#### Finding 1\n**[WARNING] src/changed.ts:4**");
-    expect(output).toContain("#### Finding 2\n**[INFO] src/unchanged.ts:8** (medium confidence)");
-  });
-
-  it("does not render empty diagnostics or suppressed findings sections", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [],
-      suppressedFindings: [],
-      diagnostics: [],
-    };
-
-    const output = renderMarkdown(report);
-
-    expect(output).not.toContain("### Suppressed Findings");
-    expect(output).not.toContain("### Diagnostics");
-  });
-
-  it("renders evidence for suppressed findings", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [],
-      suppressedFindings: [
-        {
-          severity: "info",
-          file: "src/unchanged.ts",
-          line: 8,
-          evidence: "const value = `example`;",
-          title: "Outside changed file",
-          body: "This is shown only in verbose output.",
-          confidence: "high",
-        },
-      ],
-    };
-
-    const output = renderMarkdown(report);
-
-    expect(output).toContain("### Suppressed Findings");
-    expect(output).toContain("> **Evidence:** ``const value = `example`;``");
-  });
-
-  it("renders open status at the bottom when findings need attention", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [
-        {
-          severity: "warning",
-          file: "src/example.ts",
-          line: 10,
-          title: "Potential issue",
-          body: "This needs attention.",
-          confidence: "high",
-        },
-      ],
-      diagnostics: ["Review diagnostic."],
-    };
-
-    expect(renderMarkdown(report)).toMatch(/### Diagnostics[\s\S]*### Status\nOpen$/);
-  });
-
-  it("renders resolved status at the bottom for a clean review", () => {
-    const report: ReviewReport = {
-      summary: "No issues found.",
-      findings: [],
-    };
-
-    expect(renderMarkdown(report)).toMatch(/### Status\nResolved$/);
-  });
-
-  it("renders advisory status when only info findings are present", () => {
-    const report: ReviewReport = {
-      summary: "Suggestions only.",
-      findings: [
-        {
-          severity: "info",
-          file: "src/example.ts",
-          line: 3,
-          title: "Consider renaming",
-          body: "A clearer name would help.",
-          confidence: "medium",
-        },
-      ],
-    };
-
-    expect(renderMarkdown(report)).toMatch(/### Status\nAdvisory$/);
-  });
-
-  it("renders open status when info findings mix with warnings", () => {
-    const report: ReviewReport = {
-      summary: "Mixed findings.",
-      findings: [
-        {
-          severity: "info",
-          file: "src/example.ts",
-          line: 3,
-          title: "Consider renaming",
-          body: "A clearer name would help.",
-          confidence: "medium",
-        },
-        {
-          severity: "warning",
-          file: "src/example.ts",
-          line: 10,
-          title: "Potential issue",
-          body: "This needs attention.",
-          confidence: "high",
-        },
-      ],
-    };
-
-    expect(renderMarkdown(report)).toMatch(/### Status\nOpen$/);
-  });
-
-  it("renders durable finding ids and classification labels when metadata is present", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [
-        {
-          severity: "error",
-          file: "src/first.ts",
-          line: 1,
-          title: "New issue",
-          body: "First body.",
-          confidence: "high",
-          durable: {
-            id: "fnd_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            classification: "new",
-            status: "open",
-          },
-        },
-        {
-          severity: "warning",
-          file: "src/second.ts",
-          line: 2,
-          title: "Existing issue",
-          body: "Second body.",
-          confidence: "medium",
-          durable: {
-            id: "fnd_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee",
-            classification: "existing",
-            status: "open",
-          },
-        },
-        {
-          severity: "error",
-          file: "src/third.ts",
-          line: 3,
-          title: "Regressed issue",
-          body: "Third body.",
-          confidence: "high",
-          durable: {
-            id: "fnd_cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee",
-            classification: "regressed",
-            status: "regressed",
-          },
-        },
-      ],
-    };
-
-    const output = renderMarkdown(report);
-
+    });
+    expect(output).toContain("Outside Changed Files");
     expect(output).toContain(
-      "#### Finding 1 (`fnd_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`) — **new**",
+      "- warning docs/guide.md:42 Untracked issue\n   medium confidence\n   Evidence:\n   old text\n   Stale.",
     );
+    expect(output).toContain("No issues found. Clean commit!");
+  });
+
+  it("keeps a path or title with line breaks from passing for another finding", () => {
+    const output = format({
+      findings: [
+        { ...untracked, file: "a  b.ts\n2. error b.ts", title: "Real\n3. error c.ts:1 Fake" },
+      ],
+    });
+    expect(output.match(/^\d+\. .*$/gm)).toEqual([
+      "1. warning a  b.ts\\x0a2. error b.ts:2 Real\\x0a3. error c.ts:1 Fake",
+    ]);
+  });
+
+  it("lists suppressed findings with their status and without a number", () => {
+    const durable = {
+      id: "fnd_old",
+      classification: "existing",
+      status: "dismissed",
+      lifecycleSuppressed: true,
+    } as const;
+    const output = format({ suppressedFindings: [{ ...tracked, durable }] });
     expect(output).toContain(
-      "#### Finding 2 (`fnd_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee`) — **existing**",
-    );
-    expect(output).toContain(
-      "#### Finding 3 (`fnd_cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee`) — **regressed**",
+      "Suppressed findings\n- error src/first.ts:1 Tracked issue\n   fnd_old (dismissed), high confidence",
     );
   });
 
-  it("labels lifecycle-suppressed findings distinctly in verbose output", () => {
-    const report: ReviewReport = {
-      summary: "Test summary",
-      findings: [],
-      suppressedFindings: [
-        {
-          severity: "warning",
-          file: "src/old.ts",
-          line: 9,
-          title: "Previously dismissed",
-          body: "Suppressed body.",
-          confidence: "high",
-          durable: {
-            id: "fnd_dddddddd-bbbb-cccc-dddd-eeeeeeeeeeee",
-            classification: "existing",
-            status: "dismissed",
-            lifecycleSuppressed: true,
-          },
-        },
-      ],
-    };
-
-    const output = renderMarkdown(report);
-
-    expect(output).toContain("These findings were excluded from the actionable review set.");
-    expect(output).toContain(
-      "#### Finding 1 (`fnd_dddddddd-bbbb-cccc-dddd-eeeeeeeeeeee`) — **suppressed (dismissed)**",
+  it("lists diagnostics and omits sections with nothing in them", () => {
+    expect(format({ diagnostics: ["Raw binary contents were not reviewed."] })).toContain(
+      "Diagnostics\n- Raw binary contents were not reviewed.",
+    );
+    expect(format({ outsideChangedFiles: [], suppressedFindings: [], diagnostics: [] })).toBe(
+      "Summary.\n\n✓ No issues found. Clean commit!",
     );
   });
 });
 
-describe("printFooter", () => {
-  it("points to informational notes outside the changed files even when no findings remain", () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    try {
-      printFooter(
-        {
-          summary: "Found one documentation mismatch.",
-          findings: [],
-          outsideChangedFiles: [
-            {
-              severity: "warning",
-              file: "src/integrations/agent-path.ts",
-              line: 42,
-              title: "Stale guidance",
-              body: "Body.",
-              confidence: "high",
-            },
-          ],
-        },
-        "/repo/.diffowl/reviews/review.md",
-      );
-      const output = log.mock.calls.map((call) => call.join(" ")).join("\n");
-      expect(output).toContain(
-        "1 informational note in files outside this change; see the report.",
-      );
-    } finally {
-      log.mockRestore();
-    }
+describe("formatMarkdownCodeSpan", () => {
+  it("uses a delimiter longer than any backtick run in the text", () => {
+    expect(formatMarkdownCodeSpan("a `b` c")).toBe("``a `b` c``");
+    expect(formatMarkdownCodeSpan("`inline`")).toBe("`` `inline` ``");
   });
 });
 
@@ -393,128 +140,3 @@ describe("formatExcludedCandidateSummary", () => {
     );
   });
 });
-
-describe("writeMarkdownReport", () => {
-  it("keeps review and session identifiers in report frontmatter", async () => {
-    const repo = await createGitProject();
-
-    const reportPath = await writeMarkdownReport(
-      join(repo, ".diffowl"),
-      "### Summary\nAuditable report",
-      {
-        schema_version: 2,
-        review_id: "rev_test",
-        session_id: "ses_test",
-        project_root: repo,
-        target: {
-          kind: "commit",
-          ref: "merge-head",
-          base_commit: "first-parent",
-          merge_base_commit: null,
-          commit: "merge-head",
-        },
-      },
-    );
-
-    await expect(readFile(reportPath, "utf-8")).resolves.toContain(`diffowl:
-  schema_version: 2
-  review_id: rev_test
-  session_id: ses_test
-  project_root: ${repo}
-  target:
-    kind: commit
-    ref: merge-head
-    base_commit: first-parent
-    merge_base_commit: null
-    commit: merge-head`);
-  });
-
-  it("writes linked-worktree reports to the primary checkout reviews directory", async () => {
-    const repo = await createGitProject();
-    const worktree = await createWorktree(repo);
-    process.chdir(worktree);
-
-    const reportPath = await writeMarkdownReport(
-      await getSharedDiffOwlDir(),
-      "### Summary\nShared report",
-      {
-        schema_version: 2,
-        review_id: "rev_test",
-        session_id: "ses_test",
-        project_root: worktree,
-        target: {
-          kind: "staged",
-          ref: null,
-          base_commit: null,
-          merge_base_commit: null,
-          commit: null,
-        },
-      },
-    );
-
-    expect(reportPath).toMatch(join(repo, ".diffowl", "reviews", "review-"));
-  });
-
-  it("writes concurrent reports completely without leftover temporary files", async () => {
-    const repo = await createGitProject();
-    const reports = ["A".repeat(100_000), "B".repeat(100_000), "C".repeat(100_000)];
-
-    await Promise.all(
-      reports.map((body, index) =>
-        writeMarkdownReport(join(repo, ".diffowl"), `### Summary\n${body}`, {
-          schema_version: 2,
-          review_id: `rev_${index}`,
-          session_id: `ses_${index}`,
-          project_root: repo,
-          target: {
-            kind: "staged",
-            ref: null,
-            base_commit: null,
-            merge_base_commit: null,
-            commit: null,
-          },
-        }),
-      ),
-    );
-
-    const reviewsDir = join(repo, ".diffowl", "reviews");
-    const names = await readdir(reviewsDir);
-    expect(names.filter((name) => name === "latest.md")).toEqual([]);
-    expect(names.filter((name) => name.endsWith(".tmp"))).toEqual([]);
-
-    const written = await Promise.all(
-      names
-        .filter((name) => name.startsWith("review-") && name.endsWith(".md"))
-        .map((name) => readFile(join(reviewsDir, name), "utf-8")),
-    );
-    expect(written).toHaveLength(3);
-    for (const body of reports) {
-      expect(written.some((content) => content.includes(body))).toBe(true);
-    }
-  });
-});
-
-async function createGitProject(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "diffowl-formatter-")));
-  tempDirs.push(root);
-  await git(["init"], root);
-  await git(["config", "user.email", "diffowl@example.test"], root);
-  await git(["config", "user.name", "DiffOwl"], root);
-  await writeFile(join(root, ".diffowl.yml"), "model: provider/model\n", "utf-8");
-  await writeFile(join(root, "README.md"), "test\n", "utf-8");
-  await git(["add", "."], root);
-  await git(["commit", "-m", "init"], root);
-  return root;
-}
-
-async function createWorktree(repo: string): Promise<string> {
-  const worktree = join(dirname(repo), `${basename(repo)}-wt`);
-  await git(["worktree", "add", "--detach", worktree, "HEAD"], repo);
-  await mkdir(join(worktree, ".diffowl"), { recursive: true });
-  tempDirs.push(worktree);
-  return worktree;
-}
-
-async function git(args: string[], cwd: string): Promise<void> {
-  await execa("git", args, { cwd });
-}
