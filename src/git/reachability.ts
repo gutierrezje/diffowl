@@ -42,3 +42,18 @@ export async function filterReachableCommits(
 
   return new Set(results.filter((result) => result.reachable).map((result) => result.sha));
 }
+
+/** Whether `ancestor` is reachable from `descendant`. Throws when Git cannot read either commit. */
+export async function isAncestor(
+  cwd: string,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  const result = await execa("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
+    cwd,
+    reject: false,
+  });
+  if (result.exitCode === 0) return true;
+  if (result.exitCode === 1) return false;
+  throw new Error(`git merge-base --is-ancestor failed: ${result.stderr}`.trim());
+}

@@ -192,10 +192,13 @@ describe("Antigravity review executor", () => {
       await git("add", ".");
       // One small blob under many paths fills the window without writing 10,000 files.
       const { stdout: blob } = await git("rev-parse", ":sample.ts");
-      const paths = Array.from({ length: 10_000 }, (_, i) => `100644 ${blob}\tb/${i}.test.ts\n`);
-      await execa("git", ["update-index", "--index-info"], {
+      const paths = Array.from({ length: 10_000 }, (_, i) => `b/${i}.test.ts`);
+      const entries = paths.map((path) => `100644 ${blob}\t${path}\n`).join("");
+      await execa("git", ["update-index", "--index-info"], { cwd: directory, input: entries });
+      // Without this, every repository check would diff 10,000 deleted files.
+      await execa("git", ["update-index", "--skip-worktree", "--stdin"], {
         cwd: directory,
-        input: paths.join(""),
+        input: paths.join("\n"),
       });
       const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
       await git(...identity, "commit", "-qm", "initial");

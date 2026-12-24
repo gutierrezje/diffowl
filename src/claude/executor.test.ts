@@ -483,7 +483,8 @@ function execute(
       prefixArgs: [fixture],
       env: { ...env, MOCK_CLAUDE_MODE: mode },
     },
-    // The final repository check shares this limit, and Git starts slowly on a busy Windows machine.
-    closeTimeoutMs: process.platform === "win32" ? 2_000 : 250,
+    // This also limits the final repository check, which runs Git several times. Keep it short only
+    // where a descendant holds the CLI's output open and the review waits out the whole limit.
+    closeTimeoutMs: mode.startsWith("descendant") ? 250 : 5_000,
   }).execute({ review });
 }

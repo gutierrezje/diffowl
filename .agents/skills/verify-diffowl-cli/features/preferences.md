@@ -37,7 +37,7 @@ Preconditions:
   by `node "$DIFFOWL_BIN" model provider/updated-model`. This differs from the
   scratch's seeded value, so the resulting-state check is meaningful.
 - **Inspect.** Capture `node "$DIFFOWL_BIN" backend`. Copy
-  `.diffowl/preferences.yml` to the evidence directory. It records both models
+  `.git/diffowl/preferences.yml` to the evidence directory. It records both models
   and the selected backend; `.diffowl.yml` still matches the before copy.
 - **Reset.** Exercise only the reset behavior changed by the patch. Confirm the
   unrelated backend model remains in the preference file.
@@ -49,8 +49,7 @@ Preconditions:
 
 ## Gotchas
 
-- Preferences live under the repository's shared DiffOwl state root, not beside
-  every worktree. Keep this recipe in the disposable repo.
+- Preferences live in Git's common directory, not beside every worktree. Keep this recipe in the disposable repo.
 - Use a bare Codex model ID and `provider/model` for OpenCode; format rejection is
   part of the user contract.
 - Runtime availability printed by `diffowl backend` is informational. It does not

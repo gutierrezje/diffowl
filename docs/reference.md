@@ -10,6 +10,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl review`        | Run a review. The default command when none is given                  |
 | `diffowl readiness`     | Check branch review coverage and findings without changes             |
 | `diffowl policy accept` | Acknowledge a review policy change made on the branch (terminal only) |
+| `diffowl publish`       | Post branch readiness to a GitHub pull request as one comment         |
 | `diffowl findings`      | Inspect and update durable findings                                   |
 | `diffowl reviewers`     | Configure or preview automatic reviewer selection                     |
 | `diffowl backend`       | View or change the local review backend                               |
@@ -181,6 +182,23 @@ If the branch's `.diffowl.yml` produces a different review policy than it did at
 
 The JSON output includes the resolved base and `HEAD`, the review IDs that provide coverage, uncovered commits, blocker counts, and a `next_action`. Use `blocking_findings` for the IDs and statuses of this branch’s blockers, including deferred findings. Untracked blockers have no ID. The optional `pre_existing_findings` array lists verified findings and their evidence for this snapshot. `--depth` sets the expected context depth when it differs from project configuration. The [readiness contract](readiness-contract.md) defines the full policy.
 
+## Publishing
+
+`diffowl publish` posts what DiffOwl reviewed on the current branch, and how its findings were handled, to its GitHub pull request through your authenticated `gh` CLI. It does not start a review, and no other command posts to GitHub.
+
+| Option               | Meaning                                                                           |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `--pr [number]`      | Pull request number. Defaults to the one open pull request for the current branch |
+| `--include-findings` | Describe each finding that is not fixed, with dismissal reasons                   |
+| `--dry-run`          | Print the comment to stdout and post nothing                                      |
+| `--depth <depth>`    | Expected review context depth, as in `diffowl readiness`                          |
+
+- **Snapshot.** Local `HEAD` must equal the head of the pull request. Readiness uses the current tip of the pull request's base branch on GitHub, so your checkout must have fetched it.
+- **Result.** The comment says how much of the branch has a finished review at the named commit, and why that review is not current when `diffowl readiness` does not return `ready`, for example because the base branch moved. It does not judge the pull request. Publishing a branch that is not ready succeeds with exit code 0. The command exits with code 1 when it posts nothing, except on a dry run.
+- **Counts.** The counts cover the warnings and errors that reviews of the branch's current commits reported, with each finding's current status. "Open" includes regressed findings. A finding that was reported only on a commit you later rebased away is not counted.
+- **Updates.** The command edits a comment only when you wrote it and it starts with DiffOwl's marker.
+- **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. With it, the comment gives the status, severity, title, and location of every finding that is not fixed, and the reason you recorded when you dismissed or deferred one. Read those reasons with `--dry-run` first. This text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later commit on your branch does not lift the requirement. A fixed finding is only counted, so it needs no confirmation. DiffOwl does not detect other findings that also affect the base branch.
+
 ## Project configuration
 
 DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit this file. From a subfolder, DiffOwl uses the nearest `.diffowl.yml` and does not look above the root of the repository or worktree. DiffOwl deep-merges it with the defaults, so the file needs only the settings that your repository changes.
@@ -196,6 +214,7 @@ DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit t
 | `skip_doc_only`                    | `false`    | Skip changes that touch only documentation                      |
 | `verbose`                          | `false`    | Include suppressed findings and extra details                   |
 | `gate.fail_on_findings`            | `false`    | Exit with code 1 when actionable findings remain                |
+| `publish.attribution`              | `true`     | End a published comment with a link to DiffOwl                  |
 | `server.port`                      | `4096`     | Port of the local OpenCode server                               |
 | `server.auto_start`                | `true`     | Start the OpenCode server when a review needs it                |
 | `retention.hook_log_kb`            | `1024`     | Size limit of `.diffowl/hook.log` in KB                         |
@@ -248,7 +267,9 @@ Focus and rules are part of the review policy. Changing either one requires a ne
 
 ## Local preferences
 
-The backend, model, and reasoning choices live in the gitignored `.diffowl/preferences.yml`, never in `.diffowl.yml`. Linked worktrees share one preference file. `diffowl init` prints its path.
+The backend, model, reasoning, and [automatic reviewer](#automatic-reviewer-selection) choices live in `diffowl/preferences.yml` under Git’s common directory, usually `.git/diffowl/preferences.yml`. They are never read from `.diffowl.yml`. Each repository has one preference file, which its linked worktrees and subfolder projects share. Checking out a branch cannot change it. `diffowl init` prints its path. Outside a Git repository, DiffOwl uses `.diffowl/preferences.yml` until you run `git init`.
+
+DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks or that sits behind a symlinked folder, because a branch could have supplied it. Older versions do not read the new file.
 
 | Command                       | Effect                                                           |
 | ----------------------------- | ---------------------------------------------------------------- |
@@ -262,11 +283,11 @@ The backend, model, and reasoning choices live in the gitignored `.diffowl/prefe
 | `diffowl reasoning <variant>` | Set the reasoning variant for the selected model                 |
 | `diffowl reasoning --reset`   | Use the backend default for the selected model                   |
 
-With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. A legacy preference file that contains only `model: provider/model` selects OpenCode.
+With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. An older preference file that contains only `model: provider/model` selects OpenCode.
 
 ### Automatic reviewer selection
 
-Opt in once per repository. Linked worktrees share the ordered choices under Git’s common directory at `diffowl/reviewers.yml`. Checking out a branch cannot change this list. Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
+Opt in once per repository. The ordered choices are saved as `reviewers` in your [local preferences](#local-preferences). Saving or resetting the list leaves your manual backend, model and reasoning settings intact.
 
 ```sh
 diffowl reviewers codex:gpt-6.2-astra claude:opus
@@ -345,8 +366,7 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 
 ```text
 .diffowl.yml                                  # Committed project policy
-.diffowl/preferences.yml                      # Gitignored backend, model, and reasoning choices
-.git/diffowl/reviewers.yml                    # Optional reviewers in the common Git directory
+.git/diffowl/preferences.yml                  # Local backend, model, reasoning, and reviewer choices
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/hook.log                             # Post-commit hook output
 ```
