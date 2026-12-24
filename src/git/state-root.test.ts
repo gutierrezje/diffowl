@@ -69,7 +69,7 @@ describe("getSharedDiffOwlDir", () => {
     await expect(getSharedDiffOwlDir()).resolves.toBe(join(root, ".diffowl"));
   });
 
-  it("falls back locally when the config root is above the git toplevel", async () => {
+  it("keeps a repository's state in it when the only config is above its root", async () => {
     const parent = await createProject("diffowl-state-root-parent-");
     await writeConfig(parent);
     const repo = join(parent, "repo");
@@ -77,7 +77,7 @@ describe("getSharedDiffOwlDir", () => {
     await git(["init"], repo);
     process.chdir(repo);
 
-    await expect(getSharedDiffOwlDir()).resolves.toBe(join(parent, ".diffowl"));
+    await expect(getSharedDiffOwlDir()).resolves.toBe(join(repo, ".diffowl"));
   });
 
   it("uses the common dir directly for bare or exotic git layouts", async () => {
