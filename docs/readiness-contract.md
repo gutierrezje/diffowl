@@ -88,8 +88,9 @@ differ. DiffOwl records these files as `changed-file-unavailable`. The report's
 diagnostics name each file recorded under that code, with the reason.
 A file small enough to show in full does not block, and the input budget cannot
 omit that copy. Renames without edits, mode changes, and empty files have no
-hidden lines and do not block. A deleted file does not block either: the
-reviewer sees that it was removed, but not its former contents. To clear the
+hidden lines and do not block. A full copy shows the new contents, not removed
+lines, and a deleted file does not block either: the reviewer sees that it was
+removed, but not its former contents. To clear the
 block, set the file's `diff` attribute in `.gitattributes` or
 `.git/info/attributes` and review again, or exclude the file. Earlier reviews
 could count such a change as covered, so readiness requires a new checkpoint

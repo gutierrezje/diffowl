@@ -1703,22 +1703,29 @@ describe("review readiness", () => {
       }
     });
 
-    it("does not trust an unconverted patch the output limit cut short", async () => {
+    it("blocks only the file whose unconverted patch the output limit cut short", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
-      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "z.ts": large });
+      await commitBase({
+        ".gitattributes": "*.ts diff=partial\n",
+        "b.ts": large,
+        "z.ts": large,
+        "zz.ts": `${large}// moved\n`,
+      });
+      await writeFile(join(root, "b.ts"), changedLarge);
+      await git("mv", "zz.ts", "zzz.ts");
       await writeFile(
         join(root, "z.ts"),
         `${large.replace("// line 20\n", "// CHANGED\n")}const secret = eval(input);\n`,
       );
       // An excluded file fills the unconverted diff, so the output limit falls inside the second
       // hunk header of z.ts. What remains of that patch equals the driver's version.
-      const cut = 2 * 1024 * 1024 - 8;
+      const cut = 32 * 1024 * 1024 - 8;
       const fillTo = async (padding: number) => {
-        const filler = `// secret ${"x".repeat(89)}\n`.repeat(20_000);
+        const filler = `// secret ${"x".repeat(989)}\n`.repeat(33_000);
         await writeFile(join(root, "a.test.ts"), `${filler}// secret ${"x".repeat(padding)}\n`);
         await git("add", ".");
         const raw = await git("diff", "--cached", "--stat", "--patch", "--no-textconv", "main");
-        return raw.indexOf("\n@@", raw.indexOf("+// CHANGED"));
+        return raw.indexOf("\n@@", raw.lastIndexOf("+// CHANGED"));
       };
       expect(await fillTo(cut - (await fillTo(0)))).toBe(cut);
 
@@ -1726,23 +1733,17 @@ describe("review readiness", () => {
       expect(context).toContain("+// CHANGED");
       expect(context).not.toContain("eval(input)");
       expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
     });
 
-    it("accepts complete files around the patch the output limit cut short", async () => {
+    it("accepts other files when a driver shrinks a diff beyond the review limit", async () => {
       await git("config", "diff.partial.textconv", "sed /secret/d");
-      await commitBase({
-        ".gitattributes": "*.test.ts diff=partial\n",
-        "a.ts": large,
-        "zz.ts": `${large}// moved\n`,
-      });
-      await writeFile(join(root, "a.ts"), changedLarge);
-      await git("mv", "zz.ts", "zzz.ts");
-      // The limit falls inside the only line of this excluded file, so the parser drops its patch.
-      await writeFile(join(root, "z.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
+      await commitBase({ ".gitattributes": "*.test.ts diff=partial\n", "z.ts": large });
+      await writeFile(join(root, "a.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
+      await writeFile(join(root, "z.ts"), changedLarge);
 
       const { context, readiness } = await reviewChange();
       expect(context).toContain("+// CHANGED");
-      expect(context).toContain("rename to zzz.ts");
       expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
     });
 

@@ -221,6 +221,11 @@ export async function buildReviewContextFromDiff(
     });
   }
   degradations.push(...changedFileResults.flatMap((result) => result.degradations));
+  for (const { content } of changedFiles) {
+    if (content.status === "skipped" && content.uncovered) {
+      degradations.push({ code: "changed-file-unavailable", count: 1 });
+    }
+  }
   addUniqueDiagnostics(
     diagnostics,
     changedFileResults.flatMap((result) => result.diagnostics),
@@ -280,7 +285,6 @@ async function buildChangedFileContext(
 }> {
   const changedLines = lines?.added ?? [];
   if (file.status === "deleted" || mode !== "file") {
-    const unavailable = file.status !== "deleted" && mode === "unavailable";
     return {
       fileContext: {
         file,
@@ -297,11 +301,11 @@ async function buildChangedFileContext(
               : mode === "gitlink"
                 ? "Git submodule"
                 : "Git file mode unavailable",
+          ...(file.status !== "deleted" && mode === "unavailable" && { uncovered: true }),
         },
-        ...(unavailable && { unavailable }),
       },
       diagnostics: [],
-      degradations: unavailable ? [{ code: "changed-file-unavailable", count: 1 }] : [],
+      degradations: [],
     };
   }
 
@@ -324,11 +328,10 @@ async function buildChangedFileContext(
         symbols: [],
         changedLines,
         astSymbols: [],
-        content: binary ? { status: "binary" } : loaded,
-        ...(!binary && { unavailable: true }),
+        content: binary ? { status: "binary" } : { ...loaded, uncovered: true },
       },
       diagnostics: [],
-      degradations: binary ? [] : [{ code: "changed-file-unavailable", count: 1 }],
+      degradations: [],
     };
   }
 
@@ -342,7 +345,7 @@ async function buildChangedFileContext(
   );
   // Symbol excerpts follow the visible hunks, so only a full copy covers a hidden change.
   const content: Extract<ChangedFileContent, { status: "loaded" }> = lines?.changeHidden
-    ? { status: "loaded", render: "full", text: loaded.content, truncated: false }
+    ? { status: "loaded", render: "full", text: loaded.content, truncated: false, required: true }
     : changedFileContent(file, loaded.content, anchors, analysis.astSymbols.length, depth);
   const degradations = analysis.degradations;
   if (content.truncated && (content.render === "full" || content.render === "nearby")) {

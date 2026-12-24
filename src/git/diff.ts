@@ -71,6 +71,8 @@ interface TimedSpawnOptions {
 }
 
 const MAX_DIFF_OUTPUT_BYTES = 2 * 1024 * 1024;
+/** Larger than the review limit, because a driver can shrink a large diff until it fits there. */
+const MAX_COMPARISON_OUTPUT_BYTES = 32 * 1024 * 1024;
 const MaxBufferErrorSchema = z.object({
   isMaxBuffer: z.literal(true),
   stdout: z.string(),
@@ -310,6 +312,7 @@ async function markConvertedPatches(
 ): Promise<void> {
   const { stdout, diagnostics } = await collectGitDiff([...command, "--no-textconv"], cwd, {
     ...(env && { env }),
+    maxBuffer: MAX_COMPARISON_OUTPUT_BYTES,
   });
   // The output limit can cut the last patch where it happens to match the driver's version.
   const complete = diagnostics.length
@@ -688,6 +691,7 @@ async function collectGitDiff(
     legacyFormat,
     onRawRecord,
     gitOptions = [],
+    maxBuffer = MAX_DIFF_OUTPUT_BYTES,
   }: {
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -695,6 +699,7 @@ async function collectGitDiff(
     legacyFormat?: boolean;
     onRawRecord?: (line: Buffer) => void;
     gitOptions?: string[];
+    maxBuffer?: number;
   } = {},
 ): Promise<{ stdout: string; diagnostics: string[]; confirmedEmptyId?: string | undefined }> {
   const args = [
@@ -713,7 +718,7 @@ async function collectGitDiff(
     ...(onRawRecord ? ["--raw", "--no-abbrev"] : []),
   ];
   const spawnOptions: GitDiffSpawnOptions = {
-    maxBuffer: MAX_DIFF_OUTPUT_BYTES,
+    maxBuffer,
     stripFinalNewline: false,
   };
   if (onRawRecord) spawnOptions.stdout = { transform: separateRawRecords(onRawRecord) };
@@ -752,7 +757,7 @@ async function collectGitDiff(
         confirmedEmptyId:
           timeoutMs === undefined ? await confirmEmptyBlob(stdout, cwd, env) : undefined,
         diagnostics: [
-          `Git diff output exceeded ${formatBytes(MAX_DIFF_OUTPUT_BYTES)}; review context includes the truncated output captured before the limit.`,
+          `Git diff output exceeded ${formatBytes(maxBuffer)}; review context includes the truncated output captured before the limit.`,
         ],
       };
     }

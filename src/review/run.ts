@@ -356,8 +356,8 @@ async function runReviewInCheckout(
   }
   // A Git path can contain newlines and Markdown syntax.
   const quotePath = (path: string) => formatMarkdownCodeSpan(JSON.stringify(path));
-  const unavailableFiles = reviewContext.changedFiles.flatMap(({ file, content, unavailable }) =>
-    unavailable && content.status === "skipped"
+  const unavailableFiles = reviewContext.changedFiles.flatMap(({ file, content }) =>
+    content.status === "skipped" && content.uncovered
       ? [`${quotePath(file.path)} (${content.reason})`]
       : [],
   );

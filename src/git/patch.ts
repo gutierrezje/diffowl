@@ -102,8 +102,9 @@ export function parseDiffPatches(
 
 /**
  * Whether the patch may not show the whole change. A textconv driver can drop or rewrite lines,
- * and a `-diff` attribute makes Git report different contents without printing hunks. Git prints an index line only when the contents differ. Every line inside a hunk has a prefix,
- * so file content cannot imitate these headers. A file type change has two sections.
+ * and a `-diff` attribute makes Git report different contents without printing hunks. Git prints
+ * an index line only when the contents differ. Every line inside a hunk has a prefix, so file
+ * content cannot imitate these headers. A file type change has two sections.
  */
 export function hidesChange(patch: DiffPatch): boolean {
   if (patch.converted) return true;

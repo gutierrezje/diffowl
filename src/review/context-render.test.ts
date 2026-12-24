@@ -110,10 +110,11 @@ describe("renderReviewContextDocument input budget", () => {
     expect(blockingContextDegradations(rendered.degradations)).toEqual([]);
   });
 
-  it("keeps a full copy that is the only view of a change without hunks", () => {
+  it("keeps a full copy that the diff does not replace", () => {
     const context = budgetContext();
-    context.diff.raw =
-      "diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\nBinary files a/src/a.ts and b/src/a.ts differ\n";
+    const { content } = context.changedFiles[0]!;
+    if (content.status !== "loaded") throw new Error("Expected a loaded file");
+    content.required = true;
     const rendered = renderReviewContextDocument(context, { maxChars: 1 });
 
     expect(rendered.text).toContain("FILE_COPY");
