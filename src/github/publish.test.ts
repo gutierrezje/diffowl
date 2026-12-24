@@ -177,7 +177,6 @@ describe.skipIf(process.platform === "win32")(
         coverage: {
           policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
           inputVerified: true,
-          untrackedActionableCount: 0,
         },
       });
       return persisted.reconcile.observations.map((observation) => observation.finding.id);
