@@ -4,11 +4,16 @@ import { createServer } from "node:http";
 import {
   access,
   chmod,
+  copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
+  rename,
+  rm,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -2885,6 +2890,45 @@ describe("diffowl agent-hook install", () => {
     expect(entry.args).toEqual([cliPath, "findings", "summary", "--format", "text"]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the Claude hook working after Homebrew upgrades Node and DiffOwl",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agent-hook-upgrade-");
+      await writeFile(join(repo, "README.md"), "hello\n", "utf8");
+      await commitAll(repo, "initial");
+      const { stdout: head } = await execa("git", ["rev-parse", "HEAD"], { cwd: repo });
+      await seedOpenFinding(repo, head.trim());
+      const prefix = await createHomebrewPrefix();
+
+      const entry = await installClaudeHookFromHomebrew(prefix, repo);
+      await upgradeHomebrewFormula(prefix, "node", "1.0.0", "1.1.0");
+      await upgradeHomebrewFormula(prefix, "diffowl", "1.0.0", "1.1.0");
+
+      const { stdout } = await execa(entry.command, entry.args, {
+        cwd: repo,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      expect(stdout).toContain("DiffOwl: 1 open findings");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "pins the running Node when Homebrew links a different version",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agent-hook-other-node-");
+      const prefix = await createHomebrewPrefix();
+      await mkdir(join(prefix, "Cellar/node/2.0.0/bin"), { recursive: true });
+      await writeFile(join(prefix, "Cellar/node/2.0.0/bin/node"), "another Node", "utf8");
+      await linkHomebrewFormula(prefix, "node", "2.0.0");
+
+      const entry = await installClaudeHookFromHomebrew(prefix, repo);
+
+      expect(entry.command).toBe(join(prefix, "Cellar/node/1.0.0/bin/node"));
+    },
+    30_000,
+  );
+
   it("anchors settings to the project root when run from a subdirectory", async () => {
     const repo = await createRepo("diffowl-cli-agent-hook-subdir-");
     const subdir = join(repo, "src", "nested");
@@ -2929,6 +2973,75 @@ describe("diffowl agent-hook install", () => {
     expect(existsSync(join(repo, ".claude"))).toBe(false);
   });
 });
+
+/**
+ * Lays out Node and this build the way Homebrew does: files live in `Cellar/<formula>/<version>`,
+ * and `opt/<formula>` links to the current version. Node is copied because it reports its own
+ * resolved path, so a link to the real binary would escape the fake Cellar.
+ */
+async function createHomebrewPrefix(): Promise<string> {
+  const prefix = await realpath(await mkdtemp(join(tmpdir(), "diffowl homebrew-")));
+  tempDirs.push(prefix);
+
+  const node = join(prefix, "Cellar/node/1.0.0");
+  await mkdir(join(node, "bin"), { recursive: true });
+  await copyFile(process.execPath, join(node, "bin/node"));
+  // Homebrew's own Node loads libnode from a sibling directory; official builds have no such file.
+  const nodeLib = join(dirname(process.execPath), "../lib");
+  for (const file of existsSync(nodeLib) ? await readdir(nodeLib) : []) {
+    if (!file.startsWith("libnode.")) continue;
+    await mkdir(join(node, "lib"), { recursive: true });
+    await copyFile(join(nodeLib, file), join(node, "lib", file));
+  }
+  await linkHomebrewFormula(prefix, "node", "1.0.0");
+
+  const diffowl = join(prefix, "Cellar/diffowl/1.0.0/libexec/lib/node_modules/diffowl");
+  await cp(join(projectRoot, "dist"), join(diffowl, "dist"), { recursive: true });
+  await copyFile(join(projectRoot, "package.json"), join(diffowl, "package.json"));
+  await symlink(join(projectRoot, "node_modules"), join(diffowl, "node_modules"));
+  await linkHomebrewFormula(prefix, "diffowl", "1.0.0");
+  return prefix;
+}
+
+async function linkHomebrewFormula(
+  prefix: string,
+  formula: string,
+  version: string,
+): Promise<void> {
+  const link = join(prefix, "opt", formula);
+  await mkdir(dirname(link), { recursive: true });
+  await rm(link, { force: true });
+  await symlink(join("../Cellar", formula, version), link);
+}
+
+async function upgradeHomebrewFormula(
+  prefix: string,
+  formula: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  const cellar = join(prefix, "Cellar", formula);
+  await rename(join(cellar, from), join(cellar, to));
+  await linkHomebrewFormula(prefix, formula, to);
+}
+
+async function installClaudeHookFromHomebrew(prefix: string, repo: string) {
+  await execa(
+    join(prefix, "Cellar/node/1.0.0/bin/node"),
+    [
+      join(prefix, "Cellar/diffowl/1.0.0/libexec/lib/node_modules/diffowl/dist/cli.js"),
+      "agent-hook",
+      "install",
+      "--client",
+      "claude",
+    ],
+    { cwd: repo },
+  );
+  const settings = ClaudeSettingsSchema.parse(
+    JSON.parse(await readFile(join(repo, ".claude", "settings.json"), "utf8")),
+  );
+  return settings.hooks.SessionStart[0]!.hooks[0]!;
+}
 
 /**
  * Seeds one review targeting `targetCommit` and one open finding observed on it, by calling

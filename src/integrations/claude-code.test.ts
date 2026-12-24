@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { execa } from "execa";
@@ -71,7 +71,7 @@ describe("installClaudeCodeHook", () => {
     const entry = groups[0]!.hooks[0]!;
     const args = entry.args ?? [];
     expect(entry.type).toBe("command");
-    expect(entry.command).toBe(process.execPath);
+    await expectRunningNode(entry.command);
     expect(args.slice(1)).toEqual([...CLAUDE_HOOK_ARGS_SIGNATURE]);
     expect(isAbsolute(args[0]!)).toBe(true);
     await expect(readFile(join(project, ".claude", "settings.json"), "utf-8")).resolves.toMatch(
@@ -126,7 +126,7 @@ describe("installClaudeCodeHook", () => {
     expect(groups).toHaveLength(2);
     const managed = groups.flatMap((group) => group.hooks).filter(isManagedEntry);
     expect(managed).toHaveLength(1);
-    expect(managed[0]!.command).toBe(process.execPath);
+    await expectRunningNode(managed[0]!.command);
     expect(managed[0]!.args?.[0]).not.toBe("/old/lib/diffowl/dist/cli.js");
     expect(groups[0]!.hooks[0]!.command).toBe("echo other");
   });
@@ -220,7 +220,7 @@ describe("installClaudeCodeHook matcher normalization", () => {
     );
     expect(managed).toHaveLength(1);
     expect(managed[0]!.matcher).toBe("startup|resume");
-    expect(managed[0]!.entry.command).toBe(process.execPath);
+    await expectRunningNode(managed[0]!.entry.command);
     // The now-empty narrow group is pruned rather than left behind.
     expect(groups).toHaveLength(1);
   });
@@ -280,7 +280,7 @@ describe("installClaudeCodeHook matcher normalization", () => {
     const groups = await readSessionStartGroups(project);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.hooks).toHaveLength(1);
-    expect(groups[0]!.hooks[0]!.command).toBe(process.execPath);
+    await expectRunningNode(groups[0]!.hooks[0]!.command);
   });
 
   it("collapses pre-existing duplicate managed entries into one", async () => {
@@ -312,7 +312,7 @@ describe("installClaudeCodeHook matcher normalization", () => {
     const groups = await readSessionStartGroups(project);
     const managed = groups.flatMap((group) => group.hooks.filter(isManagedEntry));
     expect(managed).toHaveLength(1);
-    expect(managed[0]!.command).toBe(process.execPath);
+    await expectRunningNode(managed[0]!.command);
     // The narrow "startup" group held nothing else, so it is pruned rather than left empty.
     expect(groups).toHaveLength(1);
     expect(groups[0]!.matcher).toBe("startup|resume");
@@ -353,6 +353,11 @@ describe("installClaudeCodeHook matcher normalization", () => {
     expect(entries).toEqual(["settings.json"]);
   });
 });
+
+/** Homebrew's Node is stored through its `opt` link, so compare what the paths resolve to. */
+async function expectRunningNode(command: string): Promise<void> {
+  expect(await realpath(command)).toBe(await realpath(process.execPath));
+}
 
 function isManagedEntry(entry: ClaudeHookEntry): boolean {
   const signature = [...CLAUDE_HOOK_ARGS_SIGNATURE];
