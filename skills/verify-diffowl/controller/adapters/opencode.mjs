@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { ControllerError } from "../errors.mjs";
 import { parseReviewDocument } from "../provider-document.mjs";
-import { inspectPersistedProviderState, validateReviewReport } from "../provider-state.mjs";
+import { inspectPersistedProviderState } from "../provider-state.mjs";
 import { prepareReviewTarget, reviewTargetArguments, reviewTargetKind } from "../review-target.mjs";
 import { inspectPort, inspectProcess, pathExists, runCommand } from "../system.mjs";
 
@@ -157,7 +157,6 @@ export const opencodeAdapter = {
       return {
         result: serverLifecycle ? "VERIFIED" : "NOT VERIFIED",
         behavior: serverLifecycle,
-        report: "not-required",
         database: "not-required",
         effectiveBackend: "opencode",
         effectiveModel: null,
@@ -184,26 +183,21 @@ export const opencodeAdapter = {
       const cancellationObserved =
         reviewed?.exitCode === 130 &&
         /cancel|interrupt/i.test(`${reviewed.stdout}\n${reviewed.stderr}`);
-      const databaseState = await inspectPersistedProviderState(
-        databasePath,
-        run.manifest.scratch,
-        {
-          backend: "opencode",
-          requestedModel: options.model,
-          effectiveModel: null,
-          sessionId: null,
-          terminalOutcome: "cancelled",
-          targetKind: reviewTargetKind(featureId),
-          reportPath: null,
-        },
-      );
+      const databaseState = await inspectPersistedProviderState(databasePath, {
+        backend: "opencode",
+        requestedModel: options.model,
+        effectiveModel: null,
+        sessionId: null,
+        terminalOutcome: "cancelled",
+        targetKind: reviewTargetKind(featureId),
+        reviewId: null,
+      });
       return {
         result:
           cancellationObserved && databaseState.agrees && serverLifecycle
             ? "VERIFIED"
             : "NOT VERIFIED",
         behavior: cancellationObserved && serverLifecycle,
-        report: "not-required",
         database: databaseState.agrees,
         effectiveBackend: "opencode",
         effectiveModel: null,
@@ -233,31 +227,21 @@ export const opencodeAdapter = {
       document.review?.backend === "opencode" &&
       document.review?.requested_model === options.model &&
       document.review?.target?.kind === reviewTargetKind(featureId);
-    const report = document
-      ? await validateReviewReport(run.manifest.scratch, document.review.report_path, {
-          reviewId: document.review.id,
-          sessionId: document.review.session_id,
-          targetKind: document.review.target.kind,
-        })
-      : null;
-    const reportPath = report?.path ?? null;
-    const reportPersisted = reportPath !== null;
     const databaseState = document
-      ? await inspectPersistedProviderState(databasePath, run.manifest.scratch, {
+      ? await inspectPersistedProviderState(databasePath, {
           backend: "opencode",
           requestedModel: document.review.requested_model,
           effectiveModel: document.review.effective_model,
           sessionId: document.review.session_id,
           terminalOutcome: "completed",
           targetKind: document.review.target.kind,
-          reportPath,
+          reviewId: document.review.id,
         })
       : { present: databasePersisted, agrees: false, row: null, inspectionError: null };
-    const complete = structuredReview && reportPersisted && databaseState.agrees && serverLifecycle;
+    const complete = structuredReview && databaseState.agrees && serverLifecycle;
     return {
       result: complete ? "VERIFIED" : "NOT VERIFIED",
       behavior: structuredReview && serverLifecycle,
-      report: reportPersisted,
       database: databaseState.agrees,
       effectiveBackend: "opencode",
       effectiveModel: document?.review?.effective_model ?? null,
@@ -274,13 +258,6 @@ export const opencodeAdapter = {
           sessionId: document?.review?.session_id ?? null,
         },
         {
-          check: "immutable report identity agrees",
-          ok: reportPersisted,
-          path: reportPath,
-          bytes: report?.bytes ?? null,
-          hash: report?.hash ?? null,
-        },
-        {
           check: "database review agrees",
           ok: databaseState.agrees,
           path: databasePath,
@@ -292,7 +269,6 @@ export const opencodeAdapter = {
         start.actionDirectory,
         status.actionDirectory,
         reviewed.actionDirectory,
-        ...(reportPersisted ? [reportPath] : []),
         ...(databasePersisted ? [databasePath] : []),
       ],
       mutationRecords: [],
@@ -325,7 +301,6 @@ function recipeDrivenResult(featureId) {
   return {
     result: "INCONCLUSIVE",
     behavior: false,
-    report: "not-required",
     database: "not-required",
     effectiveBackend: null,
     effectiveModel: null,

@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { REPORT_SCHEMA_VERSION, renderMarkdown } from "../review/formatter.js";
+import { formatReview } from "../review/formatter.js";
 import type { ReviewFinding, ReviewReport } from "../review/types.js";
 import { closeStateDatabase, openStateDatabase } from "./db.js";
 import {
@@ -277,40 +277,7 @@ describe("durable 0.3 lifecycle flow", () => {
     }
   });
 
-  it("leaves persisted markdown bytes unchanged after lifecycle mutations", async () => {
-    const diffOwlDir = await createDiffOwlDir();
-    const persisted = await persistReviewRun(
-      diffOwlDir,
-      basePersistInput([repeatedFinding, regressionFinding], "review-report"),
-    );
-    const reportPath = await writePersistedReportFixture(diffOwlDir, persisted);
-    const before = await readFile(reportPath, "utf8");
-    const findingId = persisted.reconcile.observations[0]?.finding.id;
-    if (!findingId) {
-      throw new Error("Expected finding id.");
-    }
-
-    const state = await openStateDatabase(diffOwlDir);
-    try {
-      dismissFindingByLocator(
-        state.db,
-        findingId,
-        {
-          actor: "agent",
-          reason: "Dogfood dismissal.",
-        },
-        { head: null },
-      );
-    } finally {
-      closeStateDatabase(state);
-    }
-
-    const after = await readFile(reportPath, "utf8");
-    expect(after).toBe(before);
-    expect(after).not.toContain("## Resolution");
-  });
-
-  it("renders durable report headings and lifecycle-suppressed labels", async () => {
+  it("prints durable IDs, classifications, and suppressed statuses", async () => {
     const diffOwlDir = await createDiffOwlDir();
     const first = await persistReviewRun(
       diffOwlDir,
@@ -353,7 +320,7 @@ describe("durable 0.3 lifecycle flow", () => {
       ),
     };
 
-    const markdown = renderMarkdown(report);
+    const output = formatReview(report);
     expect(second.reconcile.observations).toHaveLength(2);
     const regressionId = second.reconcile.observations.find(
       (item) => item.observation.file === regressionFinding.file,
@@ -362,10 +329,8 @@ describe("durable 0.3 lifecycle flow", () => {
       throw new Error("Expected regression finding id.");
     }
 
-    expect(markdown).toContain(`\`${findingId}\``);
-    expect(markdown).toContain("— **suppressed (dismissed)**");
-    expect(markdown).toContain(`\`${regressionId}\``);
-    expect(markdown).toContain("— **new**");
+    expect(output).toContain(`${findingId} (dismissed)`);
+    expect(output).toContain(`${regressionId} (new)`);
   });
 });
 
@@ -400,26 +365,4 @@ async function createDiffOwlDir(): Promise<string> {
   const diffOwlDir = join(projectDir, ".diffowl");
   await mkdir(diffOwlDir, { recursive: true });
   return diffOwlDir;
-}
-
-async function writePersistedReportFixture(
-  diffOwlDir: string,
-  persisted: Awaited<ReturnType<typeof persistReviewRun>>,
-): Promise<string> {
-  const reviewsDir = join(diffOwlDir, "reviews");
-  await mkdir(reviewsDir, { recursive: true });
-  const reportPath = join(reviewsDir, "review-dogfood-fixture.md");
-
-  const report: ReviewReport = {
-    summary: "Dogfood summary.",
-    findings: enrichReviewFindingsWithDurableMetadata(
-      persisted.actionableFindings,
-      persisted.reconcile,
-    ),
-  };
-
-  const frontmatter = `---\ndiffowl:\n  schema_version: ${REPORT_SCHEMA_VERSION}\n  review_id: ${persisted.reviewId}\n  session_id: review-report\n  project_root: /dogfood\n---\n\n`;
-  const body = `# DiffOwl Review\n_${new Date().toISOString()}_\n\n${renderMarkdown(report)}\n`;
-  await writeFile(reportPath, `${frontmatter}${body}`, "utf8");
-  return reportPath;
 }

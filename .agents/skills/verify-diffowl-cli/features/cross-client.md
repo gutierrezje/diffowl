@@ -31,7 +31,7 @@ expecting differently formatted diffs to have identical hashes.
    --format json --fail-on-findings` in each lane. Prerequisites differ: Codex
    needs ChatGPT login, Claude needs `claude auth status`, and Cursor needs an
    SDK login or `CURSOR_API_KEY`.
-3. For each lane, record the review JSON, report, durable row, requested and
+3. For each lane, record the review JSON, durable row, requested and
    effective model, session, usage, and timings, plus before and after sentinel
    hashes. Equal `context_manifest_sha256` values prove identical captured local
    context. Runtime instructions, tool capabilities, and model defaults can

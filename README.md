@@ -35,7 +35,7 @@ A review comment is easy to lose. A DiffOwl finding is a record in `.diffowl/sta
 - Mark a finding fixed, and DiffOwl requires the command that verified the fix. If a later review flags the same code again, the finding reopens as `regressed`.
 - A later review that does not mention a finding leaves it open. Silence from the model is not a fix.
 
-Repeated reviews stay readable. Each report labels a finding as new, existing, or regressed, and hides the findings you dismissed or deferred.
+Repeated reviews stay readable. Each review labels a finding as new, existing, or regressed, and hides the findings you dismissed or deferred.
 
 ### Proof that a branch is ready to hand off
 
@@ -43,7 +43,7 @@ Repeated reviews stay readable. Each report labels a finding as new, existing, o
 
 ### No service in the middle
 
-The review loop and its state live in your checkout. Reports and findings are files that you and your agents read directly. DiffOwl sends the review context to the backend and model you selected, so your code goes wherever that provider runs.
+The review loop and its state live in your checkout. Findings are stored on disk, where you and your agents read them directly. DiffOwl sends the review context to the backend and model you selected, so your code goes wherever that provider runs.
 
 DiffOwl sets no limit on how many reviews you run. Your provider's usage limits still apply.
 
@@ -89,7 +89,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
    diffowl
    ```
 
-   When the review finishes, DiffOwl prints a count of errors, warnings, and suggestions, and the path of the new report file, such as `.diffowl/reviews/review-<timestamp>-<id>.md`. If the model finds nothing, DiffOwl prints `No issues found.` That is a valid result.
+   When the review finishes, DiffOwl prints a summary, a numbered list of findings with their IDs, and a count of errors, warnings, and suggestions. If the model finds nothing, DiffOwl prints `No issues found.` That is a valid result.
 
 5. List the open findings:
 

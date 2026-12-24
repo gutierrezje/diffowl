@@ -20,11 +20,13 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
 import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
+import { formatReview } from "./review/formatter.js";
 import { runReviewPipeline } from "./review/run.js";
 import type { ReviewFinding } from "./review/types.js";
 import * as processLease from "./state/process-lease.js";
@@ -35,7 +37,7 @@ import { reconcileReviewFindings } from "./state/reconcile.js";
 import { getBranchDiff, getCommitComparison } from "./git/diff.js";
 import { loadConfigFromRoot } from "./config.js";
 import { reviewPolicySha256 } from "./review/coverage.js";
-import { computeDiffHash, updatePersistedReview } from "./state/persist.js";
+import { computeDiffHash } from "./state/persist.js";
 import { persistTestReview, insertTestReview as insertReview } from "./state/test-helpers.js";
 import { getFindingSummary } from "./state/findings-summary.js";
 import type { FindingCandidate, ReviewSeverity } from "./state/types.js";
@@ -64,15 +66,11 @@ const CliReviewSchema = z.object({
   status: z.enum(["open", "advisory", "resolved", "skipped"]),
   skipped_reason: z.string().nullable(),
   target: ReviewTargetDocumentSchema,
-  report_path: z.string().nullable(),
 });
 const CliReviewDocumentSchema = z.object({
   schema_version: z.number(),
   review: CliReviewSchema,
   findings: z.array(z.json()),
-});
-const CliReviewWithReportDocumentSchema = CliReviewDocumentSchema.extend({
-  review: CliReviewSchema.extend({ report_path: z.string() }),
 });
 const CliErrorDocumentSchema = z.object({
   error: z.object({ message: z.string() }),
@@ -238,10 +236,7 @@ describe("readiness CLI", () => {
               },
             ]
           : [],
-      });
-      await updatePersistedReview(join(repo, ".diffowl"), review.reviewId, {
-        reportPath: "fixture-review.md",
-        coverage: { policySha256: policy, inputVerified: true, untrackedActionableCount: 0 },
+        coverage: { policySha256: policy, inputVerified: true },
       });
       return review.reviewId;
     };
@@ -1285,7 +1280,7 @@ describe("diffowl CLI", () => {
     );
     const document = CliReviewDocumentSchema.parse(JSON.parse(stdout));
 
-    expect(document.schema_version).toBe(9);
+    expect(document.schema_version).toBe(10);
     expect(document.review).toMatchObject({
       backend: "codex",
       model: "gpt-5.4",
@@ -1363,7 +1358,7 @@ describe("diffowl CLI", () => {
       const outside = z
         .object({
           findings: z.array(z.json()),
-          review: z.object({ status: z.string(), report_path: z.string() }),
+          review: z.object({ status: z.string() }),
           outside_changed_file_candidates: z.array(
             z.object({
               location: z.object({ file: z.string() }),
@@ -1381,9 +1376,44 @@ describe("diffowl CLI", () => {
           body: "Should be filtered.",
         }),
       });
-      const markdown = await readFile(outside.review.report_path, "utf8");
-      expect(markdown).toContain("### Outside Changed Files");
-      expect(markdown).toContain("**[WARNING] outside.ts:1** (high confidence)\nOutside finding");
+      expect(await readdir(join(repo, ".diffowl"))).not.toContain("reviews");
+
+      // Text output is the only place a person or a hook log sees these notes.
+      const text = await execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: executable,
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      expect(text.stdout).toContain(
+        "- warning outside.ts:1 Outside finding\n   high confidence\n   Should be filtered.",
+      );
+      expect(text.stdout).not.toContain("Report saved");
+
+      // `diffowl review | head` closes the pipe early. The review is saved, so it did not fail.
+      const closed = execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          reject: false,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: executable,
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      closed.stdout.destroy();
+      const closedResult = await closed;
+      expect(closedResult.stderr).not.toContain("EPIPE");
+      expect(closedResult.exitCode).toBe(0);
     },
     30_000,
   );
@@ -2075,7 +2105,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     );
 
     expect(JSON.parse(result.stderr)).toMatchObject({
-      schema_version: 9,
+      schema_version: 10,
       error: { message: expect.stringContaining("Codex model must be a bare model id") },
     });
   });
@@ -2141,8 +2171,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     const { stdout } = await execa("node", [cliPath, "review", ...args, "--format", "json"], {
       cwd: repo,
     });
-    const document = CliReviewWithReportDocumentSchema.parse(JSON.parse(stdout));
-    const report = await readFile(document.review.report_path, "utf8");
+    const document = CliReviewDocumentSchema.parse(JSON.parse(stdout));
 
     expect(document.review.status).toBe("skipped");
     expect(document.review.target).toEqual({
@@ -2153,9 +2182,6 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       commit: headCommit,
       diff_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
-    expect(report).toContain("docs/feature.md");
-    expect(report).not.toContain("staged.md");
-    expect(report).not.toContain("unstaged.md");
   });
 
   it("reports an invalid explicit base", async () => {
@@ -2227,16 +2253,13 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       ],
       options,
     );
-    const { review } = CliReviewWithReportDocumentSchema.parse(JSON.parse(result.stdout));
+    const { review } = CliReviewDocumentSchema.parse(JSON.parse(result.stdout));
     expect(review).toMatchObject({
       status: "skipped",
       skipped_reason: "all-files-excluded",
       execution: null,
       session_id: "",
     });
-    const report = await readFile(review.report_path, "utf8");
-    expect(report).toContain(".github/workflows/ci.yml");
-    expect(report).toContain("readiness.test.ts");
 
     const proof = await execa(
       process.execPath,
@@ -2286,7 +2309,6 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     expect(document.review.status).toBe("skipped");
     expect(document.review.skipped_reason).toBe("empty-diff");
     expect(document.review.target.kind).toBe("staged");
-    expect(document.review.report_path).toBeNull();
     expect(document.findings).toEqual([]);
     await expect(access(join(repo, ".diffowl/state.db"))).resolves.toBeUndefined();
   });
@@ -2433,8 +2455,8 @@ describe("numbered report findings", () => {
             }),
           }),
         });
-        if (result.kind !== "completed") throw new Error("Expected a published report");
-        return readFile(result.reportPath, "utf8");
+        if (result.kind !== "completed") throw new Error("Expected a completed review");
+        return stripVTControlCharacters(formatReview(result.report));
       } finally {
         probe.mockRestore();
         lease.mockRestore();
@@ -2442,19 +2464,19 @@ describe("numbered report findings", () => {
         resetSharedDiffOwlDirForTests();
       }
     };
-    const findingIdIn = (report: string, ordinal: number) =>
-      new RegExp(`#### Finding ${ordinal} \\(\`(fnd_[\\w-]+)\`\\)`).exec(report)?.[1];
+    const findingIdIn = (output: string, ordinal: number) =>
+      new RegExp(`^${ordinal}\\. .*\\n +(fnd_[\\w-]+)`, "m").exec(output)?.[1];
 
-    const firstReport = await review(repo);
+    const firstOutput = await review(repo);
     await run(repo, "findings", "dismiss", "latest:1", "--reason", "Already validated.");
-    const dismissedId = findingIdIn(firstReport, 1);
+    const dismissedId = findingIdIn(firstOutput, 1);
 
     // The repeated review hides the dismissed finding and renumbers the rest.
-    const report = await review(repo);
-    const shownId = findingIdIn(report, 1);
+    const output = await review(repo);
+    const shownId = findingIdIn(output, 1);
     expect(shownId).toBeDefined();
     expect(shownId).not.toBe(dismissedId);
-    expect(report).toMatch(/#### Finding 2\r?\n/);
+    expect(output).toMatch(/^2\. .*\n +high confidence\n +Check this call\./m);
     const fix = await run(
       repo,
       "findings",
@@ -2478,7 +2500,7 @@ describe("numbered report findings", () => {
     const show = await run(repo, "findings", "show", "latest:1", "--format", "json");
     expect(JSON.parse(show.stdout)).toMatchObject({ finding: { id: shownId } });
 
-    // After a new commit, the earlier report no longer describes this checkout.
+    // After a new commit, the earlier review no longer describes this checkout.
     await writeFile(join(repo, "README.md"), "moved on\n");
     await commitAll(repo, "next");
     await expect(run(repo, "findings", "show", "latest:1")).rejects.toThrow(

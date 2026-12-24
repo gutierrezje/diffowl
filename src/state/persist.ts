@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ReviewCancelledError } from "../review/errors.js";
-import type { ReviewCoverageEvidence } from "../review/coverage.js";
+import type { ReviewInputCoverage } from "../review/coverage.js";
 import { retainFailedExecutions, type ExecutionRetention } from "./execution-retention.js";
 import type {
   CompletedReviewExecutionProvenance,
@@ -15,12 +15,7 @@ import { closeStateDatabase, runInTransaction } from "./db.js";
 import { openStateDatabaseForWrite } from "./write-database.js";
 import { computeFindingFingerprint } from "./fingerprint.js";
 import { reconcileReviewFindings } from "./reconcile.js";
-import {
-  getReviewById,
-  insertReview,
-  updateReview,
-  type UpdateReviewInput,
-} from "./repositories/reviews.js";
+import { getReviewById, insertReview, updateReviewDiagnostics } from "./repositories/reviews.js";
 import { countObservationsByFindingIds } from "./repositories/observations.js";
 import {
   finalizeReviewExecution,
@@ -44,6 +39,8 @@ interface PersistReviewOutputInput {
   findings: ReviewFinding[];
   /** Symbol keys aligned with `findings`; persistence-only context, never review model data. */
   symbolKeys?: Array<string | null>;
+  /** Null when the review covers no commit, so readiness never counts it. */
+  coverage: ReviewInputCoverage | null;
 }
 
 export interface PersistCanonicalReviewInput extends PersistReviewOutputInput {
@@ -79,13 +76,8 @@ export interface PersistReviewRunResult {
   reconcile: ReconcileReviewFindingsResult;
   actionableFindings: ReviewFinding[];
   lifecycleSuppressedFindings: ReviewFinding[];
-  identityDiagnostics: string[];
-}
-
-export interface UpdatePersistedReviewInput {
-  reportPath?: string | null;
-  diagnostics?: string[];
-  coverage?: ReviewCoverageEvidence;
+  /** The input's diagnostics plus what reconciliation found. Stored with the review. */
+  diagnostics: string[];
 }
 
 export interface LifecycleSuppressionSplit {
@@ -338,19 +330,27 @@ async function persistReviewOutput(
           );
         }),
       );
-      const identityDiagnostics: string[] = [];
+      const diagnostics = [...input.diagnostics];
+      const lifecycleSummary = formatLifecycleSuppressedSummary(reconcile.suppressedCounts);
+      if (lifecycleSummary) diagnostics.push(lifecycleSummary);
       const { actionableFindings, lifecycleSuppressedFindings } =
         splitFindingsByLifecycleSuppression(uniqueIdentifiable, reconcile);
 
       if (untracked.length > 0) {
-        identityDiagnostics.push(
-          `${untracked.length} finding(s) quoted no code and were not tracked.`,
-        );
+        diagnostics.push(`${untracked.length} finding(s) quoted no code and were not tracked.`);
       }
       if (mergeCount > 0) {
-        identityDiagnostics.push(
+        diagnostics.push(
           `${mergeCount} reported finding(s) shared a code anchor and were merged into one.`,
         );
+      }
+      updateReviewDiagnostics(state.db, review.id, diagnostics);
+      if (input.coverage !== null) {
+        insertReviewCoverage(state.db, review.id, {
+          ...input.coverage,
+          untrackedActionableCount: untracked.filter((finding) => finding.severity !== "info")
+            .length,
+        });
       }
 
       return {
@@ -359,7 +359,7 @@ async function persistReviewOutput(
         reconcile,
         actionableFindings: [...actionableFindings, ...untracked],
         lifecycleSuppressedFindings,
-        identityDiagnostics,
+        diagnostics,
       };
     });
   } finally {
@@ -422,26 +422,6 @@ export async function persistReviewExecutionAttempt(
     });
     retainFailedExecutions(state, input.retention);
     return execution;
-  } finally {
-    closeStateDatabase(state);
-  }
-}
-
-export async function updatePersistedReview(
-  diffOwlDir: string,
-  reviewId: string,
-  input: UpdatePersistedReviewInput,
-): Promise<void> {
-  const state = await openStateDatabaseForWrite(diffOwlDir);
-
-  try {
-    runInTransaction(state.db, () => {
-      const updates: UpdateReviewInput = {};
-      if (input.reportPath !== undefined) updates.reportPath = input.reportPath;
-      if (input.diagnostics !== undefined) updates.diagnostics = input.diagnostics;
-      updateReview(state.db, reviewId, updates);
-      if (input.coverage !== undefined) insertReviewCoverage(state.db, reviewId, input.coverage);
-    });
   } finally {
     closeStateDatabase(state);
   }

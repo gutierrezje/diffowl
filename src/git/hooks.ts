@@ -19,7 +19,6 @@ import { authorFamily } from "../reviewers.js";
 import { trimHookLog } from "../review/retention.js";
 import { childEnvironment } from "./environment.js";
 import { getHookCommand, shellQuote } from "./hook-installation.js";
-import { getSharedDiffOwlDir } from "./state-root.js";
 
 export {
   checkHookStale,
@@ -291,7 +290,6 @@ export function isHookQueueStopFailure(message: string | undefined): boolean {
 export async function runHookReview(options: RunHookReviewOptions = {}): Promise<void> {
   const dir = await ensureDiffOwlDir();
   const logFile = join(dir, "hook.log");
-  const reviewsDir = join(await getSharedDiffOwlDir(), "reviews");
   // Keep hook runtime coordination checkout-local. A shared lock without a
   // shared queue can strand work in another worktree's local pending queue.
   const lockFile = join(dir, "hook-review.lock");
@@ -308,10 +306,7 @@ export async function runHookReview(options: RunHookReviewOptions = {}): Promise
 
   const outFd = openSync(logFile, "a");
   try {
-    writeSync(
-      outFd,
-      `diffowl: review worker started at ${new Date().toString()}; reviews: ${reviewsDir}\n`,
-    );
+    writeSync(outFd, `diffowl: review worker started at ${new Date().toString()}\n`);
 
     const command = await getHookCommand();
     const prefix = command.pathDirs?.join(":");
@@ -352,7 +347,7 @@ export async function runHookReview(options: RunHookReviewOptions = {}): Promise
     subprocess.unref();
 
     console.log(
-      `diffowl: review queued for ${commit}; worker started in background; log: ${logFile}; reviews: ${reviewsDir}`,
+      `diffowl: review queued for ${commit}; worker started in background; log: ${logFile}`,
     );
   } catch (err) {
     releaseHookReviewLock(lockFile);

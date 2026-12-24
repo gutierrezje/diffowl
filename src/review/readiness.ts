@@ -325,7 +325,7 @@ async function inspectReadiness(options: ReadinessOptions) {
           continue;
         }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
-        if (publication === undefined || publication.reportPath === null) {
+        if (publication === undefined || publication.published !== 1) {
           failed = true;
           continue;
         }
@@ -511,7 +511,6 @@ function selectCoverage(
     (review) =>
       review.policySha256 === policy &&
       review.inputVerified === 1 &&
-      review.reportPath !== null &&
       ((review.outcome === "completed" && review.skippedReason === null) ||
         (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED)),
   );
@@ -617,7 +616,6 @@ function isIncompleteCoverage(review: CoverageReview, policy: string): boolean {
   return (
     review.policySha256 === policy &&
     review.inputVerified !== 1 &&
-    review.reportPath !== null &&
     review.outcome === "completed" &&
     review.skippedReason === null
   );

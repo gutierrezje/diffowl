@@ -48,7 +48,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Compare eval runs vs baseline                     | `src/eval/compare.ts`, `--compare` on `diffowl eval`    |
 | Change review prompt / agent behavior             | `src/review/prompt.ts`                                  |
 | Tweak diff parser                                 | `src/git/diff.ts`                                       |
-| Change report format                              | `src/review/formatter.ts`                               |
+| Change review text output                         | `src/review/formatter.ts`                               |
 | Reviewer routing and backend registration         | `src/reviewers.ts`, `src/review/backend-selection.ts`   |
 | Review pipeline engine                            | `src/review/run.ts`                                     |
 | Add context source (AST, refs)                    | `src/review/context.ts`, `src/review/ast/`              |
@@ -70,7 +70,6 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 - Config defaults in `DEFAULT_CONFIG`; always deep-merge.
 - Spinner: start → update → stop/succeed/fail. Never leave spinning.
 - CLI errors: `chalk.red` + `process.exit(1)`. Hook mode exits 0 even on failure.
-- Report timestamps: `ISOString().replace(/[:.]/g, "-")`.
 
 ## Style
 

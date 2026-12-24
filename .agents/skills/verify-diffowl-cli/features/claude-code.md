@@ -25,12 +25,12 @@ If authentication is missing or expired, report the live branch as inconclusive
 and continue offline work. Authentication changes require the user's instruction.
 
 Capture a built-binary `review --staged --backend claude --model sonnet --format
-json`. Inspect the JSON, immutable report, persisted review/execution row,
+json`. Inspect the JSON, persisted review/execution row,
 requested and effective model, session id, usage, terminal outcome, unchanged
 fixture contents, and completed process teardown. Seed an ignored-file sentinel
 and an ambient project hook marker to check the actual isolation policy. Capture
 Ctrl+C or a short configured deadline separately when those paths changed.
 
 Bind the assessment to the exact source, build, Claude version, and staged diff.
-Label live and simulated evidence separately. Save the report, state observations,
+Label live and simulated evidence separately. Save the review output, state observations,
 and relevant logs before controller cleanup; preserve blocked attempts.
