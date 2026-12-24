@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -43,6 +43,7 @@ describe("review readiness", () => {
   let root: string;
   let base: string;
   let head: string;
+  let warnings: string[];
   const git = async (...args: string[]) =>
     (
       await execa("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=", ...args], {
@@ -75,6 +76,7 @@ describe("review readiness", () => {
     await cp(template, root, { recursive: true });
     base = initialBase;
     head = initialHead;
+    warnings = [];
   });
 
   afterEach(async () => {
@@ -1137,6 +1139,7 @@ describe("review readiness", () => {
         diffOwlDir: join(root, ".diffowl"),
         timings: [],
         persistEmptyDiff: false,
+        onWarning: (message) => warnings.push(message),
         executor: {
           assignment,
           async execute(options) {
@@ -1176,7 +1179,7 @@ describe("review readiness", () => {
           cancel?.abort();
           return pending;
         },
-        async writeMarkdownReport(markdown) {
+        async writeMarkdownReport(_diffOwlDir, markdown) {
           const path = join(root, ".diffowl", "review.md");
           await writeFile(path, markdown);
           return path;
@@ -1564,6 +1567,237 @@ describe("review readiness", () => {
     expect(result.diagnostic).toEqual(expect.stringContaining(pipeline.persisted.reviewId));
   });
 
+  describe("when Git does not print the whole change to a text file", () => {
+    const lines = Array.from({ length: 400 }, (_, index) => `// line ${index}`);
+    const large = `${lines.join("\n")}\n`;
+    const changedLarge = large.replace("// line 200\n", "// CHANGED\n");
+
+    async function commitBase(files: Record<string, string>) {
+      for (const [path, content] of Object.entries(files))
+        await writeFile(join(root, path), content);
+      await git("add", ".");
+      await git("commit", "-m", "add fixtures");
+      await git("branch", "-f", "main", "HEAD");
+    }
+
+    async function reviewChange() {
+      await git("add", ".");
+      await git("commit", "-m", "change fixtures");
+      const patch = await git("diff", "main", "HEAD");
+      let context = "";
+      const pipeline = await pipelineReview([], undefined, undefined, async (_, __, rendered) => {
+        context = rendered ?? "";
+      });
+      if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+      const readiness = await getReadiness({ projectRoot: root, base: "main" });
+      const report = await readFile(pipeline.reportPath, "utf8");
+      return { patch, context, readiness, report };
+    }
+
+    it.each([
+      {
+        change: "a modified file marked -diff",
+        attributes: "a.ts -diff\n",
+        before: { "a.ts": large },
+        after: { "a.ts": changedLarge },
+      },
+      {
+        change: "an added file marked -diff",
+        attributes: "a.ts -diff\n",
+        before: {},
+        after: { "a.ts": large },
+      },
+      {
+        change: "a binary file replaced by text",
+        attributes: "",
+        before: { "a.ts": "\0binary\n" },
+        after: { "a.ts": large },
+      },
+    ])("blocks $change until Git shows its hunks", async ({ attributes, before, after }) => {
+      await commitBase({ ".gitattributes": attributes, ...before });
+      for (const [path, content] of Object.entries(after))
+        await writeFile(join(root, path), content);
+
+      const { patch, context, readiness, report } = await reviewChange();
+      expect(patch).toMatch(/^Binary files .* differ$/m);
+      expect(context).not.toContain("the diff already shows the changed hunks");
+      expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
+      expect(warnings).toEqual([
+        expect.stringContaining(`"a.ts"\` (Git's diff does not show the whole change`),
+      ]);
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
+
+      await mkdir(join(root, ".git", "info"), { recursive: true });
+      await writeFile(join(root, ".git", "info", "attributes"), "a.ts diff\n");
+      await pipelineReview();
+      expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+        result: "ready",
+      });
+    });
+
+    it("blocks a file that is renamed and edited", async () => {
+      await commitBase({ ".gitattributes": "*.ts -diff\n", "a.ts": large });
+      await git("mv", "a.ts", "b.ts");
+      await writeFile(join(root, "b.ts"), changedLarge);
+
+      const { patch, readiness } = await reviewChange();
+      expect(patch).toContain("rename to b.ts");
+      expect(patch).toContain("Binary files a/a.ts and b/b.ts differ");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+    });
+
+    it("blocks edits a textconv driver hides behind a mode change or rename", async () => {
+      await git("config", "diff.constant.textconv", "echo same; :");
+      await commitBase({
+        ".gitattributes": "*.ts diff=constant\n",
+        "mode.ts": large,
+        "old.ts": `${large}// moved\n`,
+      });
+      await git("mv", "old.ts", "new.ts");
+      await writeFile(join(root, "new.ts"), `${changedLarge}// moved\n`);
+      await writeFile(join(root, "mode.ts"), changedLarge);
+      await git("update-index", "--chmod=+x", "mode.ts");
+      await chmod(join(root, "mode.ts"), 0o755);
+
+      const { patch, readiness, report } = await reviewChange();
+      expect(patch).toContain("new mode 100755");
+      expect(patch).toContain("rename to new.ts");
+      expect(patch).not.toMatch(/^(@@|Binary files) /m);
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=2");
+      expect(report).toContain(`"mode.ts"\` (Git's diff does not show the whole change`);
+      expect(report).toContain(`"new.ts"\` (Git's diff does not show the whole change`);
+    });
+
+    it.each([
+      { driver: "drops a line", textconv: "sed /secret/d" },
+      { driver: "rewrites a line", textconv: "sed s/eval.*/redacted/" },
+    ])("blocks an edit when a textconv driver $driver", async ({ textconv }) => {
+      await git("config", "diff.partial.textconv", textconv);
+      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "a.ts": large });
+      await writeFile(join(root, "a.ts"), `${changedLarge}const secret = eval(input);\n`);
+
+      const { patch, context, readiness, report } = await reviewChange();
+      expect(patch).toContain("+// CHANGED");
+      expect(context).toContain("+// CHANGED");
+      expect(context).not.toContain("eval(input)");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(report).toContain(`"a.ts"\` (Git's diff does not show the whole change`);
+    });
+
+    it("blocks an edit when GIT_CONFIG hides the textconv driver from git config", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({ ".gitattributes": "*.ts diff=partial\n", "a.ts": large });
+      await writeFile(join(root, "a.ts"), `${changedLarge}const secret = eval(input);\n`);
+      // Only `git config` reads this variable, so `git diff` still runs the driver.
+      const otherConfig = join(root, ".git", "other-config");
+      await writeFile(otherConfig, "");
+      vi.stubEnv("GIT_CONFIG", otherConfig);
+      try {
+        const { patch, readiness } = await reviewChange();
+        expect(patch).not.toContain("eval(input)");
+        expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("blocks only the file whose unconverted patch the output limit cut short", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({
+        ".gitattributes": "*.ts diff=partial\n",
+        "b.ts": large,
+        "z.ts": large,
+        "zz.ts": `${large}// moved\n`,
+      });
+      await writeFile(join(root, "b.ts"), changedLarge);
+      await git("mv", "zz.ts", "zzz.ts");
+      await writeFile(
+        join(root, "z.ts"),
+        `${large.replace("// line 20\n", "// CHANGED\n")}const secret = eval(input);\n`,
+      );
+      // An excluded file fills the unconverted diff, so the output limit falls inside the second
+      // hunk header of z.ts. What remains of that patch equals the driver's version.
+      const cut = 32 * 1024 * 1024 - 8;
+      const fillTo = async (padding: number) => {
+        const filler = `// secret ${"x".repeat(989)}\n`.repeat(33_000);
+        await writeFile(join(root, "a.test.ts"), `${filler}// secret ${"x".repeat(padding)}\n`);
+        await git("add", ".");
+        const raw = await git("diff", "--cached", "--stat", "--patch", "--no-textconv", "main");
+        return raw.indexOf("\n@@", raw.lastIndexOf("+// CHANGED"));
+      };
+      expect(await fillTo(cut - (await fillTo(0)))).toBe(cut);
+
+      const { context, readiness } = await reviewChange();
+      expect(context).toContain("+// CHANGED");
+      expect(context).not.toContain("eval(input)");
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+      expect(readiness.diagnostic).toContain("changed-file-unavailable=1");
+    });
+
+    it("accepts other files when a driver shrinks a diff beyond the review limit", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({ ".gitattributes": "*.test.ts diff=partial\n", "z.ts": large });
+      await writeFile(join(root, "a.test.ts"), `// secret ${"x".repeat(3 * 1024 * 1024)}\n`);
+      await writeFile(join(root, "z.ts"), changedLarge);
+
+      const { context, readiness } = await reviewChange();
+      expect(context).toContain("+// CHANGED");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
+    });
+
+    it("accepts files a textconv driver leaves alone or that are shown in full", async () => {
+      await git("config", "diff.partial.textconv", "sed /secret/d");
+      await commitBase({
+        ".gitattributes": "*.ts diff=partial\n",
+        "large.ts": large,
+        "small.ts": "export const small = 1;\n",
+      });
+      await writeFile(join(root, "large.ts"), changedLarge);
+      await writeFile(join(root, "small.ts"), "export const small = 2;\nconst secret = 1;\n");
+
+      const { patch, context, readiness } = await reviewChange();
+      expect(patch).not.toContain("const secret");
+      expect(context).toContain("const secret = 1;");
+      expect(context).toContain("+// CHANGED");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
+    });
+
+    it("names a file that is also too large to read", async () => {
+      const huge = "// line\n".repeat(80_000);
+      await commitBase({ ".gitattributes": "*.ts -diff\n", "huge.ts": huge });
+      await writeFile(join(root, "huge.ts"), `${huge}// changed\n`);
+
+      const { readiness, report } = await reviewChange();
+      expect(report).toContain('"huge.ts"` (file too large for context');
+      expect(readiness).toMatchObject({ result: "not-ready", reason: "incomplete-coverage" });
+    });
+
+    it("accepts changes that are complete without hunks", async () => {
+      await commitBase({
+        ".gitattributes": "*.ts -diff\n",
+        "renamed.ts": large,
+        "mode.ts": changedLarge,
+        "small.ts": "export const small = 1;\n",
+        "emptied.ts": `${large}// emptied\n`,
+      });
+      await git("mv", "renamed.ts", "moved.ts");
+      await git("update-index", "--chmod=+x", "mode.ts");
+      await chmod(join(root, "mode.ts"), 0o755);
+      await writeFile(join(root, "small.ts"), "export const small = 2;\n");
+      await writeFile(join(root, "emptied.ts"), "");
+      await writeFile(join(root, "empty.ts"), "");
+
+      const { patch, context, readiness } = await reviewChange();
+      expect(patch).toContain("rename to moved.ts");
+      expect(patch).toContain("new mode 100755");
+      expect(patch).toContain("Binary files a/small.ts and b/small.ts differ");
+      expect(context).toContain("export const small = 2;");
+      expect(readiness).toMatchObject({ result: "ready", reason: "ready" });
+    });
+  });
+
   // Real image headers contain a NUL within the first few bytes.
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   const largeGif = Buffer.concat([Buffer.from("GIF89a\0"), Buffer.alloc(600 * 1024, 0x55)]);
@@ -1594,6 +1828,39 @@ describe("review readiness", () => {
     expect(await readFile(pipeline.reportPath, "utf8")).toContain(
       'Raw binary contents were not reviewed: `"demo.gif"`, `"og-image.png"`',
     );
+  });
+
+  it("exempts binary files but blocks hidden text changes in the same review", async () => {
+    await git("config", "diff.word.textconv", "echo converted; cksum <");
+    await writeFile(join(root, ".gitattributes"), "*.docx diff=word\na.ts -diff\n");
+    await writeFile(join(root, "og-image.png"), png);
+    await writeFile(join(root, "guide.docx"), Buffer.from("PK\x03\x04\0\0", "latin1"));
+    await writeFile(join(root, "a.ts"), "// line\n".repeat(400));
+    await git("add", ".");
+    await git("commit", "-m", "add image, document, and hidden source");
+    head = await git("rev-parse", "HEAD");
+
+    let prompt = "";
+    const pipeline = await pipelineReview([], undefined, root, async (_, __, context = "") => {
+      prompt = context;
+    });
+    if (pipeline.kind !== "completed") throw new Error("Pipeline review did not complete.");
+    expect(prompt).toContain("+converted");
+    const report = await readFile(pipeline.reportPath, "utf8");
+    expect(report).toContain(
+      'Raw binary contents were not reviewed: `"guide.docx"`, `"og-image.png"`',
+    );
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Changed files this review could not cover: `"a\.ts"` \([^`]*\)$/),
+    ]);
+    expect((await readManifest(pipeline.persisted.reviewId))?.degradationCounts).toContainEqual({
+      code: "changed-file-unavailable",
+      count: 1,
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      result: "not-ready",
+      reason: "incomplete-coverage",
+    });
   });
 
   it("keeps a changed runnable binary out of complete coverage when an image is exempt", async () => {

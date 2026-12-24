@@ -14,7 +14,7 @@ describe("reviewPolicySha256", () => {
     const expected = createHash("sha256")
       .update(
         JSON.stringify({
-          version: 15,
+          version: 16,
           depth: "default",
           include: config.include,
           exclude: config.exclude,
@@ -29,7 +29,7 @@ describe("reviewPolicySha256", () => {
     expect(reviewPolicySha256(config, "default")).toBe(expected);
   });
 
-  it.each([5, 6, 7, 10, 11, 13, 14])("does not reuse version %i checkpoints", (version) => {
+  it.each([5, 6, 7, 10, 11, 13, 14, 15])("does not reuse version %i checkpoints", (version) => {
     const config = DiffOwlConfigSchema.parse({});
     const previous = createHash("sha256")
       .update(

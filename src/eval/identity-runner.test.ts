@@ -1,6 +1,7 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReviewResult } from "../review/types.js";
 import type { ReviewFinding } from "../review/types.js";
@@ -101,6 +102,26 @@ describe("runEvalIdentityTrial", () => {
     );
     expect(result.findings[0]?.durable?.classification).toBe("existing");
     expect(stateDbSeen).toBe(true);
+  });
+
+  it("reviews only fixture changes in every step", async () => {
+    const evalCase = await createTwoStepCase();
+    const changedByStep: string[] = [];
+    const result = await runEvalIdentityTrial(
+      evalCase,
+      {},
+      {
+        getFindingsForStep: pipelineStep([[repeatedFinding], [repeatedFinding]], async (ctx) => {
+          const { stdout } = await execa("git", ["diff", "--name-only", "HEAD~1", "HEAD"], {
+            cwd: ctx.workDir,
+          });
+          changedByStep.push(stdout);
+        }),
+      },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(changedByStep).toEqual(["src/repeated.ts", "src/repeated.ts"]);
   });
 
   it("assigns distinct durable ids for different findings across steps", async () => {

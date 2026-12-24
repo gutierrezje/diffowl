@@ -172,6 +172,7 @@ describe("runReviewSkipChecks", () => {
       reportPath: "/repo/.diffowl/reviews/review.md",
     });
     expect(deps.writeMarkdownReport).toHaveBeenCalledWith(
+      "/repo/.diffowl",
       `### Summary
 Documentation-only changes detected. No code review performed.
 
@@ -207,7 +208,7 @@ Documentation-only changes detected. No code review performed.
         }),
       }),
     );
-    expect(deps.writeMarkdownReport).toHaveBeenCalledWith(expect.any(String), {
+    expect(deps.writeMarkdownReport).toHaveBeenCalledWith("/repo/.diffowl", expect.any(String), {
       schema_version: 2,
       review_id: "rev_1",
       session_id: "",
@@ -483,7 +484,7 @@ describe("runReviewPipeline", () => {
       "/repo/.diffowl",
       expect.objectContaining({ findings: [kept] }),
     );
-    const markdown = vi.mocked(deps.writeMarkdownReport).mock.calls[0]?.[0] ?? "";
+    const markdown = vi.mocked(deps.writeMarkdownReport).mock.calls[0]?.[1] ?? "";
     const outsideSection = markdown.slice(markdown.indexOf("### Outside Changed Files"));
     expect(outsideSection).toContain("**[WARNING] src/integrations/agent-path.ts:42**");
     expect(outsideSection).toContain(stale.title);
@@ -562,7 +563,7 @@ describe("runReviewPipeline", () => {
 
     await runReviewPipeline(skipInput(deps.executor), deps);
 
-    expect(deps.writeMarkdownReport).toHaveBeenCalledWith("markdown", {
+    expect(deps.writeMarkdownReport).toHaveBeenCalledWith("/repo/.diffowl", "markdown", {
       schema_version: 2,
       review_id: "rev_1",
       session_id: "session",
