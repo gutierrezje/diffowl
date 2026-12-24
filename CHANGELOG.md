@@ -22,6 +22,9 @@ increments that may include backward-compatible features and fixes.
   `diff` attribute or exclude it. Run a new full branch review after upgrading.
 - Review reports, terminal warnings, and JSON output now name each changed file whose
   contents or changes DiffOwl could not show the reviewer, with the reason.
+- Codex reviews are kept when Codex returns a valid report but then shuts down slowly
+  or with an error. The report notes how Codex ended. DiffOwl previously discarded the
+  finished review and recorded it as failed.
 
 ## [0.6.0] - 2026-12-14
 
