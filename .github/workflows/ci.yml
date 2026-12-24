@@ -11,7 +11,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A squash merge usually lands the exact files its pull request already tested. Pull request runs
+  # leave a marker named after the Git tree they passed on; a push to main that finds one stops here.
+  # A failed lookup leaves the output empty, and the full matrix runs. So does a lockfile change:
+  # pull requests can only reuse pnpm caches that a run on main saved.
+  already-tested:
+    name: Look for a passing run of the same files
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find the marker for this tree
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          lockfile=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+            --jq '.files[].filename | select(. == "pnpm-lock.yaml")')
+          if [ -n "$lockfile" ]; then exit 0; fi
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          # A fork controls its own workflow file, so its markers prove nothing.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-tree-$tree" --jq '
+            [.artifacts[] | select(.expired | not) | .workflow_run
+              | select(.head_repository_id == .repository_id) | .id][0] // empty')
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "Tree $tree passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   build:
+    needs: already-tested
+    if: ${{ !cancelled() && !needs.already-tested.outputs.run }}
     name: Build & Test (${{ matrix.os }}, Node ${{ matrix.node-version }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -96,3 +132,25 @@ jobs:
       - name: Verify packed npm package
         if: "!matrix.shard || matrix.shard == '3/3'"
         run: pnpm run verify:package
+
+  record-tested-tree:
+    name: Record the tested files
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Name the marker after the merged tree
+        id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          echo "sha=$tree" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA" > tested-commit.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ steps.tree.outputs.sha }}
+          path: tested-commit.txt
+          retention-days: 7
+          overwrite: true
