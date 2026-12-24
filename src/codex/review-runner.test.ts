@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -566,6 +566,31 @@ describe("executeCodexReview", () => {
         cost: null,
       },
     });
+  });
+
+  it.each([
+    [1, { promptSha256: null, structuredOutput: { attempts: null } }],
+    [2, { promptSha256: expect.any(String), structuredOutput: { attempts: 1 } }],
+  ])("does not count attempt %i when the deadline stops it from being sent", async (last, sent) => {
+    const telemetry = createReviewExecutionTelemetry();
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+    try {
+      await expect(
+        executeCodexReview({
+          ...makeInput("output-schema-retry"),
+          onTelemetry: (event) => {
+            telemetry.record(event);
+            if (event.type === "phase" && event.phase === "turn-start" && event.attempt === last)
+              elapsed = 60_000;
+          },
+        }),
+      ).rejects.toMatchObject({ kind: "timeout", phase: "turn/start" });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(telemetry.snapshot().evidence).toMatchObject(sent);
   });
 
   it("leaves usage that Codex omits unknown in evidence", async () => {

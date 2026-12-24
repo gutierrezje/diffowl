@@ -258,7 +258,12 @@ async function runReviewInCheckout(
       throw new ReviewInputTooLargeError(inputChars, REVIEW_INPUT_LIMIT_CHARS);
     }
   } catch (error) {
-    finishFailedExecutionJournal(executionJournal, executor, null, input.onWarning);
+    finishFailedExecutionJournal(
+      executionJournal,
+      executor,
+      ReviewExecutionFailureSchema.safeParse(error).data,
+      input.onWarning,
+    );
     throw error;
   }
   executionJournal.record({ type: "phase", phase: "protocol-check" });
@@ -294,11 +299,10 @@ async function runReviewInCheckout(
     execution = await executor.execute(executorOptions);
     if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   } catch (error) {
-    const parsedFailure = ReviewExecutionFailureSchema.safeParse(error);
     finishFailedExecutionJournal(
       executionJournal,
       executor,
-      parsedFailure.success ? parsedFailure.data : null,
+      ReviewExecutionFailureSchema.safeParse(error).data,
       input.onWarning,
     );
     throw error;
@@ -401,11 +405,10 @@ async function runReviewInCheckout(
   try {
     persisted = await deps.persistCanonicalReview(input.diffOwlDir, persistInput);
   } catch (error) {
-    const parsedFailure = ReviewExecutionFailureSchema.safeParse(error);
     finishFailedExecutionJournal(
       executionJournal,
       executor,
-      parsedFailure.success ? parsedFailure.data : null,
+      ReviewExecutionFailureSchema.safeParse(error).data,
       input.onWarning,
     );
     throw error;
@@ -467,7 +470,7 @@ async function runReviewInCheckout(
 function finishFailedExecutionJournal(
   journal: ReviewExecutionJournal,
   executor: AssignedReviewExecutor,
-  failure: ReviewExecutionFailure | null,
+  failure: ReviewExecutionFailure | undefined,
   onWarning: ReviewPipelineInput["onWarning"],
 ): void {
   const terminalOutcome = failure?.terminalOutcome ?? "failed";
@@ -475,7 +478,7 @@ function finishFailedExecutionJournal(
     const execution = journal.finish(
       createFailedReviewExecutionProvenance(executor.assignment, terminalOutcome),
     );
-    if (failure !== null) failureExecutionStore.set(failure.cause, execution);
+    if (failure !== undefined) failureExecutionStore.set(failure.cause, execution);
     if (failure?.cause instanceof ReviewTimeoutError && execution.telemetry !== null) {
       failure.cause.message = formatReviewTimeoutMessage(
         failure.cause.message,

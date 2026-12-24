@@ -87,14 +87,16 @@ Two reviews ran under the same conditions when all of these match and none is `n
 | `evidence.prompt_sha256`           | The instructions and prompt sent on the first attempt                                        |
 | `evidence.policy_sha256`           | The [review policy](readiness-contract.md), including rules, focus, file patterns, and depth |
 
-Also compare `reasoning_effort`, where `null` means the backend's default.
+Also compare `reasoning_effort`, where `null` means the backend's default. It is the effort you requested. If the Codex model does not support it, Codex uses the model's default and the review says so in `diagnostics`.
+
+A failed, cancelled, or timed-out review always reports `effective_model` as `null`, even if the backend named a model before the review ended.
 
 The other evidence describes what happened, so a difference does not make two reviews incomparable:
 
 - `evidence.structured_output.attempts` counts how often DiffOwl asked for a review document, and `accepted_attempt` is the one it used. If `attempts` is known and `accepted_attempt` is `null`, no attempt was accepted.
 - `evidence.usage` is the token usage the provider reported across every attempt.
 
-`null` means DiffOwl did not observe the fact. It never fills one in from the model you requested. Only Codex reviews record all of these today. The other backends record `policy_sha256` and leave the rest `null`, as do reviews from earlier versions for every field.
+In `evidence`, `null` means DiffOwl did not observe the fact. DiffOwl never fills one in from the model you requested. Only Codex reviews record all of this evidence today. The other backends record `policy_sha256` and leave the rest `null`, as do reviews from earlier versions for every field.
 
 DiffOwl stores hashes, versions, and counts here. It does not store the prompt, credentials, account details, environment values, repository contents, or raw provider responses.
 

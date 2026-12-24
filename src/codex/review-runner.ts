@@ -612,15 +612,24 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       let turnId: string;
       try {
         input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turnNumber });
-        input.onTelemetry?.({
-          type: "evidence",
-          evidence: {
-            promptSha256: submittedPromptSha256,
-            structuredOutput: { attempts: turnNumber, acceptedAttempt: null },
-          },
-        });
         turnId = await timed("turn-start", () =>
-          startTurn(peer, executionInput, threadId, prompt, deadline, events, capabilities.variant),
+          startTurn(
+            peer,
+            executionInput,
+            threadId,
+            prompt,
+            deadline,
+            events,
+            capabilities.variant,
+            () =>
+              input.onTelemetry?.({
+                type: "evidence",
+                evidence: {
+                  promptSha256: submittedPromptSha256,
+                  structuredOutput: { attempts: turnNumber, acceptedAttempt: null },
+                },
+              }),
+          ),
         );
       } catch (error) {
         await checkRepositoryAfterTurn(ensureThrownValue(error));
@@ -946,6 +955,7 @@ async function startTurn(
   deadline: number,
   events: string[],
   reasoningVariant: string | undefined,
+  onSend: () => void,
 ): Promise<string> {
   const baseParams = {
     threadId,
@@ -968,6 +978,7 @@ async function startTurn(
       deadline,
       "turn/start",
       input.signal,
+      onSend,
     );
   } catch (error) {
     const tooLarge =
@@ -1189,12 +1200,15 @@ function requestWithin(
   deadline: number,
   phase: string,
   signal?: AbortSignal,
+  /** Called only when the request will be sent, not when cancellation or the deadline stops it. */
+  onSend?: () => void,
 ): Promise<CodexJsonValue | undefined> {
   if (signal?.aborted) {
     return Promise.reject(new ReviewCancelledError("Review cancelled by user."));
   }
   const remaining = deadline - performance.now();
   if (remaining <= 0) return Promise.reject(new CodexTimeoutError(phase));
+  onSend?.();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new CodexTimeoutError(phase)), remaining);
   const cancel = (): void =>
