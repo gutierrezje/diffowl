@@ -582,7 +582,11 @@ program
       } else {
         // The review is saved, so a reader that closes the pipe early, like `head`, is no failure.
         containStdoutErrors();
-        await writeFully(process.stdout, `${formatReview(report)}\n\n`).catch(() => {});
+        await writeFully(process.stdout, `${formatReview(report)}\n\n`).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== "EPIPE") throw error;
+          },
+        );
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }

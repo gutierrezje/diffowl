@@ -31,7 +31,7 @@ Resolve only the scope the user requested:
 
 For **legacy** reports, **latest N** means the `N` newest unresolved canonical reports, and **all** means every unresolved canonical report under `.diffowl/reviews/`. A filename or path means only that report.
 
-Take the `fnd_*` IDs from the review output itself: this conversation, or the checkout's `.diffowl/hook.log`. Only without that output, use `latest:1`, `latest:2`, and so on. Each `latest:N` reads the newest review of the current `HEAD` commit at that moment, so it never names a finding from a staged review or a review of another commit, and a hook review can change it.
+Take the `fnd_*` IDs from the review output itself: this conversation, or the checkout's `.diffowl/hook.log`. Without that output, use `latest:1`, `latest:2`, and so on only when the requested review is the newest review of the current `HEAD` commit, because that is the only review `latest:N` reads. Otherwise, or if you can't tell, ask for the output or the IDs.
 
 Never infer a wider scope.
 
