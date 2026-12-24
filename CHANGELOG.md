@@ -34,6 +34,9 @@ increments that may include backward-compatible features and fixes.
   each repository to update an existing hook. Git hooks installed this way already fell
   back to the `diffowl` command. `diffowl hook status` reports them as stale until you
   rerun `diffowl hook install`.
+- `diffowl model` no longer warns that it could not verify a Codex model when Codex is
+  slow to start, as it can be on its first launch after an update. The check now waits up
+  to 15 seconds instead of 2.5.
 - `diffowl readiness` no longer reports `ready` when Git's diff hid all or part
   of a change to a text file, as a `-diff` attribute or a textconv driver can. Set the file's
   `diff` attribute or exclude it. Run a new full branch review after upgrading.

@@ -6,6 +6,10 @@ import { getCodexExecutable } from "./runtime.js";
 import { isBoolean, isRecord, isText, type CodexJsonObject, type CodexJsonValue } from "./types.js";
 import packageJson from "../../package.json" with { type: "json" };
 
+// Bounds a hung Codex. Includes process startup: on macOS, the first launch of a
+// fresh copy of the Codex binary took 6-8 seconds to answer.
+const INSPECTION_TIMEOUT_MS = 15_000;
+
 export type CodexModelAvailability =
   | "available"
   | "not-advertised"
@@ -100,7 +104,7 @@ export async function inspectCodexModelAvailability(
       env: buildCodexEnvironment(),
       extendEnv: false,
     });
-    const signal = AbortSignal.timeout(2_500);
+    const signal = AbortSignal.timeout(INSPECTION_TIMEOUT_MS);
     await peer.request(
       "initialize",
       {
