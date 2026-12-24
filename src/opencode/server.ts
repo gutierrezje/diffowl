@@ -221,9 +221,9 @@ export async function getServerHealth(
           { cause: error },
         );
       }
-      const tool = process.platform === "win32" ? "PowerShell" : "lsof";
+      const tools = process.platform === "win32" ? "netstat and PowerShell are" : "lsof is";
       throw new Error(
-        `Could not verify the OpenCode listener on port ${port}. Check that ${tool} is installed and your account owns the loopback listener.`,
+        `Could not verify the OpenCode listener on port ${port}. Check that ${tools} installed and your account owns the loopback listener.`,
         { cause: error },
       );
     }
