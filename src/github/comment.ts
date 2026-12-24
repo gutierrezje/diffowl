@@ -23,14 +23,14 @@ const LISTED = {
 type ListedFinding = BranchFinding & { disposition: keyof typeof LISTED };
 
 /** Why readiness is not `ready`, for the reasons that the review and the counts do not show. */
-const REASON_NOTES: Partial<Record<ReadinessReason, string>> = {
+const REASON_NOTES = {
   "incomplete-coverage": "DiffOwl could not check everything on this branch.",
   "review-pending": "Another review is still running.",
   "review-failed": "A review of this branch did not finish.",
   "dirty-worktree": "The checkout also had uncommitted changes, which this does not cover.",
   "policy-changed-on-branch":
     "This branch changes DiffOwl's review settings, and nobody has accepted that yet.",
-};
+} as const satisfies Partial<Record<ReadinessReason, string>>;
 
 export interface CommentInput {
   headCommit: string;
@@ -67,7 +67,8 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
   const commit = `\`${headCommit.slice(0, 7)}\``;
   const { review } = branch;
   const counts = countFindings(branch.findings, readiness.blockers.untracked);
-  const note = REASON_NOTES[readiness.reason];
+  const { reason } = readiness;
+  const note = isNotedReason(reason) ? REASON_NOTES[reason] : undefined;
   if (review === null) {
     return [
       `**DiffOwl** has no finished review of this whole branch at ${commit}.`,
@@ -99,6 +100,10 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
     `**DiffOwl** reviewed this branch at ${commit}${except}: ${counts ?? "no warnings or errors"}.`,
     ...notes,
   ].join(" ");
+}
+
+function isNotedReason(reason: ReadinessReason): reason is keyof typeof REASON_NOTES {
+  return reason in REASON_NOTES;
 }
 
 function countFindings(findings: BranchFinding[], untracked: number): string | null {
