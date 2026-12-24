@@ -181,11 +181,13 @@ function formatZodError(err: ZodError): string {
 }
 
 function findConfigPath(): string {
-  // Look in current directory first, then walk up
+  // Look in current directory first, then walk up to the root of the repository, which is where the
+  // config belongs when there is none. A config above it belongs to something else, such as the
+  // checkout this worktree is nested in. `.git` is a file in a linked worktree.
   let dir = process.cwd();
   while (true) {
     const candidate = join(dir, CONFIG_FILENAME);
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate) || existsSync(join(dir, ".git"))) return candidate;
     const parent = join(dir, "..");
     if (parent === dir) break;
     dir = parent;
