@@ -81,8 +81,9 @@ export async function openReviewCheckout(
 
 // Best effort: cleanup must not replace the review's own result or error.
 async function removeCheckout(projectRoot: string, parent: string): Promise<void> {
-  // Git owns the worktree registration, so it removes the tree before the directory goes.
-  await execa("git", ["worktree", "remove", "--force", join(parent, "tree")], {
+  // Git owns the worktree registration, so it removes the tree before the directory goes. A
+  // cancelled "worktree add" can leave the tree locked, and only a second --force removes that.
+  await execa("git", ["worktree", "remove", "--force", "--force", join(parent, "tree")], {
     cwd: projectRoot,
     ...childEnvironment("repository"),
     reject: false,

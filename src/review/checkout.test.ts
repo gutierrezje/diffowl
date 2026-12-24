@@ -140,6 +140,17 @@ describe("openReviewCheckout", () => {
     expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
   });
 
+  it("removes a checkout that Git left locked", async () => {
+    const checkout = await openReviewCheckout(root, await git("rev-parse", "HEAD"));
+    // Git holds this lock while it creates a worktree, and leaves it when it is interrupted.
+    await git("worktree", "lock", "--reason", "initializing", checkout.directory);
+
+    await checkout.dispose();
+
+    expect(existsSync(checkout.directory)).toBe(false);
+    expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
+  });
+
   it("keeps a staged review in the live checkout", async () => {
     const checkout = await openReviewCheckout(root, null);
 
