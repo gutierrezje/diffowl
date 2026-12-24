@@ -52,6 +52,10 @@ increments that may include backward-compatible features and fixes.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The report notes how Codex ended. DiffOwl previously discarded the
   finished review and recorded it as failed.
+- On macOS, a Claude review that failed because the CLI left processes running could
+  report `kill EPERM` instead. It now says that descendants were left running.
+- A Claude review is now rejected when the CLI exits but leaves a process holding its
+  error output open. DiffOwl stopped that process but accepted the review.
 - Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
   To detect files changed during a review, DiffOwl ran several Git commands at once, and one
   could replace the Git index while another was opening it.
