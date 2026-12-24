@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { z } from "zod";
 import { loadConfigFromRoot } from "../config.js";
 import { getBranchDiff } from "../git/diff.js";
-import { reviewPolicySha256 } from "../review/coverage.js";
+import { ALL_FILES_EXCLUDED, reviewPolicySha256 } from "../review/coverage.js";
 import { getReadiness, verifyPreExistingFinding } from "../review/readiness.js";
 import type { ReviewFinding } from "../review/types.js";
 import { closeStateDatabase, openStateDatabase } from "../state/db.js";
@@ -139,8 +139,13 @@ describe.skipIf(process.platform === "win32")(
     }
 
     /** Reviews the branch with one finding and attests that the base branch has the same bug. */
-    async function reviewWithPreExistingFinding(): Promise<string> {
+    async function reviewWithPreExistingFinding(deferral?: string): Promise<string> {
       const [id] = await reviewBranch([finding("merged bug")]);
+      if (deferral !== undefined) {
+        const state = await openStateDatabase(join(root, ".diffowl"));
+        deferFinding(state.db, id!, { actor: "user", reason: deferral });
+        closeStateDatabase(state);
+      }
       const { blocking_findings } = await getReadiness({ projectRoot: root, base });
       await verifyPreExistingFinding(
         { projectRoot: root, base },
@@ -159,13 +164,17 @@ describe.skipIf(process.platform === "win32")(
       return id!;
     }
 
-    async function reviewBranch(findings: ReviewFinding[] = []): Promise<string[]> {
+    async function reviewBranch(
+      findings: ReviewFinding[] = [],
+      overrides: { from?: string; skippedReason?: string } = {},
+    ): Promise<string[]> {
+      const { from = base, ...rest } = overrides;
       const stateDir = join(root, ".diffowl");
       const persisted = await persistTestReview(stateDir, {
         targetKind: "base",
         targetRef: "main",
-        baseCommit: base,
-        mergeBaseCommit: base,
+        baseCommit: from,
+        mergeBaseCommit: from,
         targetCommit: head,
         diffHash: computeDiffHash((await getBranchDiff("main", root)).diff.raw),
         model: "test/model",
@@ -174,6 +183,7 @@ describe.skipIf(process.platform === "win32")(
         sessionId: "test",
         summary: "Reviewed",
         findings,
+        ...rest,
         coverage: {
           policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
           inputVerified: true,
@@ -285,6 +295,46 @@ describe.skipIf(process.platform === "win32")(
         );
       });
 
+      it("does not present a review of the last commit as one of the branch", async () => {
+        const from = head;
+        head = await commit("export const price = 13;\n");
+        await updateGitHub();
+        await reviewBranch([], { from });
+        await publish();
+        expect((await comments())[0]?.body).toContain("no finished review of this whole branch");
+      });
+
+      it("does not count a merge of another branch as one commit", async () => {
+        await reviewBranch();
+        await git("checkout", "-b", "other", base);
+        await writeFile(join(root, "other.ts"), "export const other = 1;\n");
+        await git("add", ".");
+        await git("commit", "-m", "other work");
+        await git("checkout", "feature");
+        await git("merge", "--no-edit", "other");
+        head = await git("rev-parse", "HEAD");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain("no finished review of this whole branch");
+      });
+
+      it("does not count a review that read no files under other settings", async () => {
+        await reviewBranch([], { skippedReason: ALL_FILES_EXCLUDED });
+        await writeFile(join(root, ".diffowl.yml"), "min_confidence: high\n");
+        head = await commit("export const price = 13;\n");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain("no finished review of this whole branch");
+      });
+
+      it("says when the settings excluded every changed file", async () => {
+        await reviewBranch([], { skippedReason: ALL_FILES_EXCLUDED });
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          `**DiffOwl** found no files to review on this branch at \`${head.slice(0, 7)}\`, because its settings exclude them.`,
+        );
+      });
+
       it("counts the commits that no review covers", async () => {
         await reviewBranch();
         head = await commit("export const price = 13;\n");
@@ -356,6 +406,15 @@ describe.skipIf(process.platform === "win32")(
         const [comment] = await comments();
         expect(comment?.body).toContain("1 finding, 1 fixed, none open");
         expect(comment?.body).not.toContain("merged bug");
+      });
+
+      it("keeps the deferral reason of a pre-existing finding", async () => {
+        await updateGitHub({ private: true });
+        await reviewWithPreExistingFinding("tracked for the next release");
+        await publish({ includeFindings: true });
+        expect((await comments())[0]?.body).toMatch(
+          /- \*\*Pre-existing\*\* .*<br>Reason: ` tracked for the next release `\n/,
+        );
       });
 
       it("renders a dismissal reason as inert text", async () => {

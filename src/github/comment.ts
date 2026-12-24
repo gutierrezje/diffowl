@@ -96,10 +96,10 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
   if (!explained) {
     notes.push(`The review is not current (${readiness.reason.replaceAll("-", " ")}).`);
   }
-  return [
-    `**DiffOwl** reviewed this branch at ${commit}${except}: ${counts ?? "no warnings or errors"}.`,
-    ...notes,
-  ].join(" ");
+  const outcome = review.readNothing
+    ? `found no files to review on this branch at ${commit}${except}, because its settings exclude them${counts === null ? "" : `: ${counts}`}.`
+    : `reviewed this branch at ${commit}${except}: ${counts ?? "no warnings or errors"}.`;
+  return [`**DiffOwl** ${outcome}`, ...notes].join(" ");
 }
 
 function isNotedReason(reason: ReadinessReason): reason is keyof typeof REASON_NOTES {
@@ -128,10 +128,9 @@ function countFindings(findings: BranchFinding[], untracked: number): string | n
 
 function renderFindings(findings: ListedFinding[]): string {
   const items = findings.map((finding) => {
-    const { disposition, statusReason } = finding;
+    const { disposition, dispositionReason: reason } = finding;
     const line = `- **${LISTED[disposition]}** ${finding.severity}: ${codeSpan(finding.title)} in ${codeSpan(`${finding.file}:${finding.line}`)}`;
-    const explained = disposition === "dismissed" || disposition === "deferred";
-    return explained && statusReason ? `${line}<br>Reason: ${codeSpan(statusReason)}` : line;
+    return reason ? `${line}<br>Reason: ${codeSpan(reason)}` : line;
   });
   const shown: string[] = [];
   let length = 0;
