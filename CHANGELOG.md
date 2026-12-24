@@ -9,6 +9,11 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Commands run in a repository or worktree that has no `.diffowl.yml` no longer use
+  one from a folder above it. In a worktree nested inside another checkout, `review`,
+  `readiness`, and `agent-hook install` acted on that other checkout. They now act on
+  the worktree, with the default policy if it has no config. Findings are still shared
+  between linked worktrees.
 - A branch that adds or changes a binary file, such as an image, can now reach `ready`.
   The report lists binary files whose raw contents were not reviewed. Text that DiffOwl
   can't read and formats that can run, such as `.wasm`, still block. The review policy version changes, so branches need a
