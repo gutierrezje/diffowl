@@ -72,7 +72,12 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     };
     // A write can fail when the helper exits. Its exit settles the lookups below.
     child.stdin.on("error", () => {});
-    createInterface({ input: child.stdout }).on("line", (line) => {
+    const lines = createInterface({ input: child.stdout });
+    lines.on("error", () => {
+      if (helper === self) helper = undefined;
+      killed ||= child.kill();
+    });
+    lines.on("line", (line) => {
       const [, id, image] = /^(\d+) ([\w+/=]*)$/.exec(line) ?? [];
       if (id === undefined || image === undefined) return;
       answered = true;

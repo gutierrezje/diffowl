@@ -79,6 +79,16 @@ describe("Windows owner lookup", () => {
     expect(launched).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects lookups when the helper's output cannot be read", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    await lookup(10, 10_000);
+    const pending = lookup(2, 10_000);
+    children[0]?.stdout.destroy(new Error("read failed"));
+    await expect(pending).rejects.toThrow("helper stopped");
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels one lookup without affecting the helper", async () => {
     const { lookup, launched } = lookupWith(launchStandIn);
     const caller = new AbortController();
