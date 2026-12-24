@@ -71,7 +71,9 @@ export async function publishBranchReview(
   // holds after the finding is fixed here and after the verification stops applying to readiness.
   if (includeFindings) {
     const verified = await listVerifiedFindingIds(await resolveSharedDiffOwlDir(projectRoot));
-    const exposesMergedBug = branch.findings.some((finding) => verified.has(finding.id));
+    const exposesMergedBug = branch.findings.some(
+      (finding) => finding.disposition === "pre-existing" || verified.has(finding.id),
+    );
     if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
       if (!io.interactive) return { kind: "not-interactive" };
       if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };

@@ -113,18 +113,18 @@ export async function listVerifiedFindingIds(stateDir: string): Promise<Set<stri
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return new Set();
     throw error;
   }
-  const receipts = names.filter((name) => name.endsWith(".json"));
-  const ids = await Promise.all(
-    receipts.map(async (name) => {
-      const path = join(directory, name);
-      try {
-        return Receipt.parse(JSON.parse(await readFile(path, "utf8"))).scope.id;
-      } catch (error) {
-        throw new Error(`Invalid pre-existing finding verification at ${path}.`, { cause: error });
-      }
-    }),
-  );
-  return new Set(ids);
+  const ids = new Set<string>();
+  // One at a time: receipts accumulate for the life of the repository.
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const path = join(directory, name);
+    try {
+      ids.add(Receipt.parse(JSON.parse(await readFile(path, "utf8"))).scope.id);
+    } catch (error) {
+      throw new Error(`Invalid pre-existing finding verification at ${path}.`, { cause: error });
+    }
+  }
+  return ids;
 }
 
 export async function recordPreExistingFinding(
