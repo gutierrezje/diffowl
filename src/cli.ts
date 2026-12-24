@@ -580,7 +580,9 @@ program
           execution: outcome.execution,
         });
       } else {
-        await writeFully(process.stdout, `${formatReview(report)}\n\n`);
+        // The review is saved, so a reader that closes the pipe early, like `head`, is no failure.
+        containStdoutErrors();
+        await writeFully(process.stdout, `${formatReview(report)}\n\n`).catch(() => {});
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }
@@ -1686,9 +1688,9 @@ function writeFindingSummary(summary: FindingSummary, format: ReviewOutputFormat
  * first write. Swallowing is the whole point: at this stage the summary has already been rendered
  * for a reader who is no longer there, so there is nothing left to deliver and nothing to salvage.
  *
- * Scoped to this command rather than installed globally. Every other command is one a user ran and
- * is watching, and a silently truncated stdout there would hide a real failure; D-17's
- * never-fail rule is specific to the automatic session-start path.
+ * Used by the session-start summary (D-17's never-fail rule) and by review text output, which is
+ * printed after the review is saved. Not installed globally: in other commands a silently
+ * truncated stdout would hide a real failure.
  */
 function containStdoutErrors(): void {
   process.stdout.on("error", () => {

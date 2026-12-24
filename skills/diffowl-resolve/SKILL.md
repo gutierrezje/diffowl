@@ -24,12 +24,14 @@ Current DiffOwl writes no Markdown reports. Reports left by 0.3 through 0.6 are 
 
 Resolve only the scope the user requested:
 
-- **latest** or no qualifier: the findings of the newest review of the current `HEAD` commit. Name them `latest:1`, `latest:2`, and so on, until `diffowl findings show` says that the number matches no finding.
-- **finding N**: only `latest:N`.
+- **latest** or no qualifier: every finding in the newest review's output.
+- **finding N**: only the finding with that number in that output.
 - **finding ID**: only that finding.
 - **all**: every finding that `diffowl findings` lists.
 
 For **legacy** reports, **latest N** means the `N` newest unresolved canonical reports, and **all** means every unresolved canonical report under `.diffowl/reviews/`. A filename or path means only that report.
+
+Take the `fnd_*` IDs from the review output itself: this conversation, or the checkout's `.diffowl/hook.log`. Only without that output, use `latest:1`, `latest:2`, and so on. Each `latest:N` reads the newest review of the current `HEAD` commit at that moment, so it never names a finding from a staged review or a review of another commit, and a hook review can change it.
 
 Never infer a wider scope.
 

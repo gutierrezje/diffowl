@@ -1395,6 +1395,25 @@ describe("diffowl CLI", () => {
         "- warning outside.ts:1 Outside finding\n   Should be filtered.",
       );
       expect(text.stdout).not.toContain("Report saved");
+
+      // `diffowl review | head` closes the pipe early. The review is saved, so it did not fail.
+      const closed = execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          reject: false,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: executable,
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      closed.stdout.destroy();
+      const closedResult = await closed;
+      expect(closedResult.stderr).not.toContain("EPIPE");
+      expect(closedResult.exitCode).toBe(0);
     },
     30_000,
   );
