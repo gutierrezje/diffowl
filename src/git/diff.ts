@@ -243,7 +243,10 @@ async function readReviewDiff(
       "Git is missing a patch for an included change. Check the repository's textconv drivers.",
     );
   }
-  await markConvertedPatches(diff.patches ?? [], command, cwd, sourceEnv);
+  // A truncated diff already blocks coverage, so comparing it would only cost time and memory.
+  if (!diff.diagnostics?.length) {
+    await markConvertedPatches(diff.patches ?? [], command, cwd, sourceEnv);
+  }
   if (entryBytes > MAX_DIFF_OUTPUT_BYTES) {
     diff.diagnostics = [
       ...raw.diagnostics,
