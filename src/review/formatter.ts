@@ -49,11 +49,12 @@ export function formatReview(report: ReviewReport): string {
  */
 function formatFinding(finding: ReviewFinding, marker: string): string {
   const { durable } = finding;
-  const details: string[] = [];
+  const facts = [`${finding.confidence} confidence`];
   if (durable) {
     const state = durable.lifecycleSuppressed ? durable.status : durable.classification;
-    details.push(chalk.dim(`${durable.id} (${state})`));
+    facts.unshift(`${durable.id} (${state})`);
   }
+  const details = [chalk.dim(facts.join(", "))];
   if (finding.evidence) {
     // Keep the first line's indentation, so quoted code lines up with the lines below it.
     details.push(
@@ -64,8 +65,13 @@ function formatFinding(finding: ReviewFinding, marker: string): string {
     );
   }
   details.push(printable(finding.body).trim());
-  const heading = `${marker} ${colorSeverity(finding.severity)} ${printable(finding.file)}:${finding.line} ${printable(finding.title).trim()}`;
+  const heading = `${marker} ${colorSeverity(finding.severity)} ${oneLine(finding.file)}:${finding.line} ${oneLine(finding.title)}`;
   return `${heading}\n${details.join("\n").replace(/^(?=.)/gm, "   ")}`;
+}
+
+/** A line break in a path or title could otherwise pass for another numbered finding. */
+function oneLine(text: string): string {
+  return printable(text).replace(/\s+/g, " ").trim();
 }
 
 /** Show control characters from the model or the repository instead of sending them to the terminal. */

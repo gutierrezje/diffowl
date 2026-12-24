@@ -1392,7 +1392,7 @@ describe("diffowl CLI", () => {
         },
       );
       expect(text.stdout).toContain(
-        "- warning outside.ts:1 Outside finding\n   Should be filtered.",
+        "- warning outside.ts:1 Outside finding\n   high confidence\n   Should be filtered.",
       );
       expect(text.stdout).not.toContain("Report saved");
 
@@ -2423,7 +2423,7 @@ describe("numbered report findings", () => {
     const shownId = findingIdIn(output, 1);
     expect(shownId).toBeDefined();
     expect(shownId).not.toBe(dismissedId);
-    expect(output).toMatch(/^2\. .*\n +Check this call\./m);
+    expect(output).toMatch(/^2\. .*\n +high confidence\n +Check this call\./m);
     const fix = await run(
       repo,
       "findings",

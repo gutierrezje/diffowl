@@ -9,7 +9,9 @@ const ReviewDocumentSchema = z.object({
     effective_model: z.string().nullable(),
     target: z.object({ kind: z.enum(["staged", "commit", "last-commit", "base"]) }),
     session_id: z.string(),
+    status: z.string().min(1),
   }),
+  findings: z.array(z.unknown()),
 });
 
 export function parseReviewDocument(text) {

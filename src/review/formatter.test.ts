@@ -35,12 +35,13 @@ describe("formatReview", () => {
     expect(format({ findings: [tracked, untracked] })).toBe(`Summary.
 
 1. error src/first.ts:1 Tracked issue
-   fnd_first (regressed)
+   fnd_first (regressed), high confidence
    Evidence:
      if (a)
        first()
    Tracked body.
 2. warning src/second.ts:2 Untracked issue
+   medium confidence
    First line.
 
    Second line.
@@ -77,9 +78,20 @@ Found 1 error, 1 warning`);
     });
     expect(output).toContain("Outside Changed Files");
     expect(output).toContain(
-      "- warning docs/guide.md:42 Untracked issue\n   Evidence:\n   old text\n   Stale.",
+      "- warning docs/guide.md:42 Untracked issue\n   medium confidence\n   Evidence:\n   old text\n   Stale.",
     );
     expect(output).toContain("No issues found. Clean commit!");
+  });
+
+  it("keeps a path or title with line breaks from passing for another finding", () => {
+    const output = format({
+      findings: [
+        { ...untracked, file: "a.ts\n2. error b.ts", title: "Real\r\n3. error c.ts:1 Fake" },
+      ],
+    });
+    expect(output.match(/^\d+\. .*$/gm)).toEqual([
+      "1. warning a.ts 2. error b.ts:2 Real 3. error c.ts:1 Fake",
+    ]);
   });
 
   it("lists suppressed findings with their status and without a number", () => {
@@ -91,7 +103,7 @@ Found 1 error, 1 warning`);
     } as const;
     const output = format({ suppressedFindings: [{ ...tracked, durable }] });
     expect(output).toContain(
-      "Suppressed findings\n- error src/first.ts:1 Tracked issue\n   fnd_old (dismissed)",
+      "Suppressed findings\n- error src/first.ts:1 Tracked issue\n   fnd_old (dismissed), high confidence",
     );
   });
 

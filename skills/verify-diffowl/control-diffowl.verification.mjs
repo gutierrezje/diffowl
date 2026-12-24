@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execa } from "execa";
 import { describe, expect, it } from "vitest";
+import { parseReviewDocument } from "./controller/provider-document.mjs";
 import { captureSourceIdentity } from "./controller/source-identity.mjs";
 
 const projectRoot = join(import.meta.dirname, "../..");
@@ -71,6 +72,23 @@ describe("control-diffowl", () => {
     expect(
       existsSync(join(projectRoot, "artifacts", "verification", "runs", `${runId}.json`)),
     ).toBe(false);
+  });
+
+  it("rejects a review document without its status or findings", () => {
+    const review = {
+      id: "rev_1",
+      backend: "codex",
+      requested_model: "m",
+      effective_model: "m",
+      target: { kind: "staged" },
+      session_id: "s",
+      status: "clean",
+    };
+    const parse = (document) => parseReviewDocument(JSON.stringify(document));
+    expect(parse({ schema_version: 10, review, findings: [] })).not.toBeNull();
+    expect(parse({ schema_version: 10, review })).toBeNull();
+    const { status: _, ...unfinished } = review;
+    expect(parse({ schema_version: 10, review: unfinished, findings: [] })).toBeNull();
   });
 
   it("fingerprints dirty source contents, not only the number of changed paths", async () => {
