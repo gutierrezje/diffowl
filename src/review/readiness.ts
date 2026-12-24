@@ -90,7 +90,15 @@ export interface ReadinessResult {
 
 /** What the readiness snapshot holds about the branch beyond its blockers. */
 export interface BranchEvidence {
-  commits: { total: number; covered: number };
+  /** The finished branch review that reaches the most commits, or null when there is none. */
+  review: {
+    /** Commits that neither it nor a later review of a single commit covers. */
+    unreviewedCommits: number;
+    /** False when readiness needs a review against another base commit. */
+    currentBase: boolean;
+    /** False when DiffOwl's settings or review rules changed after it. */
+    currentPolicy: boolean;
+  } | null;
   /** Every actionable finding a review of this branch's commits reported, newest first. */
   findings: BranchFinding[];
 }
@@ -103,6 +111,8 @@ export interface BranchFinding {
   title: string;
   file: string;
   line: number;
+  /** The note recorded with the current lifecycle status, such as why a finding was dismissed. */
+  statusReason: string | null;
 }
 
 export async function getReadiness(options: ReadinessOptions): Promise<ReadinessResult> {
@@ -245,6 +255,7 @@ async function inspectReadiness(options: ReadinessOptions) {
             title: finding.title,
             file: finding.file,
             line: finding.line,
+            statusReason: finding.statusReason,
           };
           branchFindings.push(branchFinding);
           if (finding.status === "fixed" || finding.status === "dismissed") continue;
@@ -418,9 +429,15 @@ async function inspectReadiness(options: ReadinessOptions) {
         policyAcceptCommand(base, options.depth),
       );
     }
-    const commits = [...ancestry.keys()];
     const branch: BranchEvidence = {
-      commits: { total: commits.length, covered: commits.filter(covered).length },
+      review:
+        chain === null
+          ? findLatestReview(reviews, policy, result.target, parents, merges)
+          : {
+              unreviewedCommits: result.coverage.uncovered_commits.length,
+              currentBase: true,
+              currentPolicy: true,
+            },
       findings: branchFindings,
     };
     return { result: withReason(result, reason), candidates, branch };
@@ -537,11 +554,7 @@ function selectCoverage(
   const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
   const valid = reviews.filter(
     (review) =>
-      review.policySha256 === policy &&
-      review.inputVerified === 1 &&
-      review.reportPath !== null &&
-      ((review.outcome === "completed" && review.skippedReason === null) ||
-        (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED)),
+      review.policySha256 === policy && review.reportPath !== null && isFinishedReview(review),
   );
   const branchReviews = valid.filter(
     (review) =>
@@ -632,6 +645,61 @@ function selectCoverage(
     diagnostic = `Merge ${blockingMerge.commit} cannot extend coverage because ${blockingMerge.cause}. A merge commit review covers only the merge's own changes, so run a full branch review.`;
   }
   return { coverage, chain, reason, valid, diagnostic };
+}
+
+/**
+ * What a finished review says about the branch when none counts toward readiness, because the base
+ * or the policy changed after it.
+ */
+function findLatestReview(
+  reviews: CoverageReview[],
+  policy: string,
+  target: NonNullable<ReadinessResult["target"]>,
+  parents: Map<string, string | null>,
+  merges: Map<string, MergeCoverage>,
+): BranchEvidence["review"] {
+  const finished = reviews.filter(isFinishedReview);
+  let latest: BranchEvidence["review"] = null;
+  for (const review of finished) {
+    if (review.targetKind !== "base" || review.headCommit === null) continue;
+    // A review that ends where the branch starts, such as one of the parent in a stack, covers none of it.
+    if (!parents.has(review.headCommit) && review.headCommit !== target.head_commit) continue;
+    let unreviewedCommits = 0;
+    let cursor: string | null = target.head_commit;
+    while (cursor !== null && cursor !== review.headCommit) {
+      const commit: string = cursor;
+      const parent = parents.get(commit) ?? null;
+      const reviewed =
+        merges.get(commit)?.kind === "clean-base" ||
+        (merges.get(commit)?.kind !== "outside-base" &&
+          finished.some(
+            (candidate) =>
+              (candidate.targetKind === "commit" || candidate.targetKind === "last-commit") &&
+              candidate.headCommit === commit &&
+              candidate.baseCommit === parent,
+          ));
+      if (!reviewed) unreviewedCommits++;
+      cursor = parent;
+    }
+    if (cursor === null) continue;
+    if (latest !== null && latest.unreviewedCommits <= unreviewedCommits) continue;
+    latest = {
+      unreviewedCommits,
+      // A branch that has merged the base needs only that merge reviewed, which the walk counts.
+      currentBase:
+        review.baseCommit === target.base_commit || target.merge_base_commit === target.base_commit,
+      currentPolicy: review.policySha256 === policy,
+    };
+  }
+  return latest;
+}
+
+function isFinishedReview(review: CoverageReview): boolean {
+  return (
+    review.inputVerified === 1 &&
+    ((review.outcome === "completed" && review.skippedReason === null) ||
+      (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED))
+  );
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {

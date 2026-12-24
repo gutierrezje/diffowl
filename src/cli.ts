@@ -288,13 +288,19 @@ policyCmd
 
 program
   .command("publish")
-  .description("Post this branch's readiness to its GitHub pull request as one updating comment")
+  .description(
+    "Post this branch's review status to its GitHub pull request as one updating comment",
+  )
   .option(
     "--pr [number]",
     "Pull request number; defaults to the current branch's open pull request",
     parsePullRequestNumber,
   )
-  .option("--include-findings", "Add finding titles and locations", false)
+  .option(
+    "--include-findings",
+    "Describe findings that are not fixed, with dismissal reasons",
+    false,
+  )
   .option("--dry-run", "Print the comment without posting it", false)
   .option("--depth <depth>", "Expected review context depth: shallow or default")
   .action(

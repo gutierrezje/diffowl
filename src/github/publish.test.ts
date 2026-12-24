@@ -210,8 +210,9 @@ describe.skipIf(process.platform === "win32")(
       await updateGitHub({ comments: [{ id: 1, body: "Looks good", user: { id: USER_ID } }] });
       expect(await publish()).toMatchObject({ kind: "created" });
       const [, first] = await comments();
-      expect(first?.body).toContain(`not ready at \`${head.slice(0, 7)}\` (missing review)`);
-      expect(first?.body).toContain("0 of 1 commit covered");
+      expect(first?.body).toContain(
+        `**DiffOwl** has no finished review of this whole branch at \`${head.slice(0, 7)}\`.`,
+      );
 
       await reviewBranch();
       expect(await publish()).toMatchObject({ kind: "updated" });
@@ -221,7 +222,7 @@ describe.skipIf(process.platform === "win32")(
       expect(after[1]?.body).toBe(
         [
           COMMENT_MARKER,
-          `**DiffOwl:** ready at \`${head.slice(0, 7)}\` · 1 of 1 commit covered · no findings recorded`,
+          `**DiffOwl** reviewed this branch at \`${head.slice(0, 7)}\`: no warnings or errors.`,
           "",
           "<sub>Checked locally with [DiffOwl](https://github.com/gutierrezje/diffowl)</sub>",
         ].join("\n"),
@@ -261,9 +262,53 @@ describe.skipIf(process.platform === "win32")(
       await publish();
       const [comment] = await comments();
       expect(comment?.body).toContain(
-        `not ready at \`${head.slice(0, 7)}\` (finding blocked) · 1 of 1 commit covered · 1 finding fixed · 1 dismissed · 1 open · 1 deferred`,
+        `reviewed this branch at \`${head.slice(0, 7)}\`: 4 findings, 1 fixed, 1 dismissed, 1 deferred, 1 open.\n`,
       );
       expect(comment?.body).not.toMatch(/Title of|Body of|evidence|secret-path|private/);
+
+      await publish({ includeFindings: true });
+      const [detailed] = await comments();
+      expect(detailed?.body.split("\n").filter((line) => line.startsWith("- "))).toEqual([
+        "- **Open** error: ` Title of open ` in ` src/secret-path.ts:3 `",
+        "- **Deferred** error: ` Title of deferred ` in ` src/secret-path.ts:3 `<br>Reason: ` private reason `",
+        "- **Dismissed** error: ` Title of dismissed ` in ` src/secret-path.ts:3 `<br>Reason: ` private reason `",
+      ]);
+      expect(detailed?.body).not.toMatch(/private note|private command|Body of/);
+    });
+
+    describe("a review that is no longer current", () => {
+      it("still says the branch was reviewed after the base moves", async () => {
+        await reviewBranch();
+        await git("checkout", "main");
+        base = await commit("export const price = 10;\nexport const tax = 1;\n");
+        await git("checkout", "feature");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          `reviewed this branch at \`${head.slice(0, 7)}\`: no warnings or errors. The review was not against the latest \` main \`.`,
+        );
+      });
+
+      it("counts the commits that no review covers", async () => {
+        await reviewBranch();
+        head = await commit("export const price = 13;\n");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          `reviewed this branch at \`${head.slice(0, 7)}\`, except 1 commit: no warnings or errors.`,
+        );
+      });
+
+      it("says when the review settings changed after it", async () => {
+        await reviewBranch();
+        await writeFile(join(root, ".diffowl.yml"), "min_confidence: high\n");
+        head = await commit("export const price = 13;\n");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          "except 1 commit: no warnings or errors. DiffOwl's settings or review rules have changed since the review.",
+        );
+      });
     });
 
     describe("--include-findings", () => {
@@ -275,7 +320,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
         const [comment] = await comments();
         expect(comment?.body.split("\n")).toContain(
-          "- open error: ```` x` @octocat <!-- fixes #12 # Heading ``` <img src=x> ```` in ` src/secret-path.ts:3 `",
+          "- **Open** error: ```` x` @octocat <!-- fixes #12 # Heading ``` <img src=x> ```` in ` src/secret-path.ts:3 `",
         );
         expect(comment?.body).not.toContain("Body of");
       });
@@ -292,28 +337,41 @@ describe.skipIf(process.platform === "win32")(
         const accepted = vi.fn<PublishIo["confirm"]>().mockResolvedValue(true);
         await publish({ includeFindings: true }, { interactive: true, confirm: accepted });
         const [comment] = await comments();
-        expect(comment?.body).toContain("- pre-existing error: ` Title of merged bug `");
+        expect(comment?.body).toContain("- **Pre-existing** error: ` Title of merged bug `");
         expect(accepted.mock.calls[0]?.[0].body).toBe(comment?.body);
       });
 
-      it.each(["a new commit", "a fix on the branch"])(
-        "still needs confirmation for a pre-existing finding after %s",
-        async (change) => {
-          const id = await reviewWithPreExistingFinding();
-          if (change === "a new commit") {
-            head = await commit("export const price = 13;\n");
-            await updateGitHub();
-          } else {
-            const state = await openStateDatabase(join(root, ".diffowl"));
-            fixFinding(state.db, id, { actor: "user", note: "fixed", verifiedBy: ["test"] });
-            closeStateDatabase(state);
-          }
-          const dryRun = await publish({ includeFindings: true, dryRun: true });
-          // Readiness no longer treats the finding as pre-existing.
-          expect(dryRun).toMatchObject({ body: expect.not.stringContaining("- pre-existing") });
-          expect(await publish({ includeFindings: true })).toEqual({ kind: "not-interactive" });
-        },
-      );
+      it("still needs confirmation for a pre-existing finding after a new commit", async () => {
+        await reviewWithPreExistingFinding();
+        head = await commit("export const price = 13;\n");
+        await updateGitHub();
+        const dryRun = await publish({ includeFindings: true, dryRun: true });
+        // Readiness no longer treats the finding as pre-existing.
+        expect(dryRun).toMatchObject({ body: expect.stringContaining("- **Open** error") });
+        expect(await publish({ includeFindings: true })).toEqual({ kind: "not-interactive" });
+      });
+
+      it("does not ask about a fixed pre-existing finding, because it is only counted", async () => {
+        const id = await reviewWithPreExistingFinding();
+        const state = await openStateDatabase(join(root, ".diffowl"));
+        fixFinding(state.db, id, { actor: "user", note: "fixed", verifiedBy: ["test"] });
+        closeStateDatabase(state);
+        expect(await publish({ includeFindings: true })).toMatchObject({ kind: "created" });
+        const [comment] = await comments();
+        expect(comment?.body).toContain("1 finding, 1 fixed, none open");
+        expect(comment?.body).not.toContain("merged bug");
+      });
+
+      it("renders a dismissal reason as inert text", async () => {
+        const [id] = await reviewBranch([finding("dismissed")]);
+        const state = await openStateDatabase(join(root, ".diffowl"));
+        dismissFinding(state.db, id!, { actor: "user", reason: hostile });
+        closeStateDatabase(state);
+        await publish({ includeFindings: true });
+        expect((await comments())[0]?.body).toContain(
+          "<br>Reason: ```` x` @octocat <!-- fixes #12 # Heading ``` <img src=x> ````\n",
+        );
+      });
 
       it.each([
         ["gets a push", () => ({ pullRequests: [pullRequest({ headRefOid: "3".repeat(40) })] })],
@@ -417,14 +475,6 @@ describe.skipIf(process.platform === "win32")(
         expect(await publish()).toMatchObject({ kind: "created" });
       });
 
-      it("refuses to publish an enclosing checkout from a nested worktree", async () => {
-        await reviewBranch();
-        const nested = join(root, "nested");
-        await git("worktree", "add", "-b", "other", nested, "main");
-        await expect(publish({ cwd: nested })).rejects.toThrow("belongs to another checkout");
-        expect(await comments()).toEqual([]);
-      });
-
       it("refuses a detached HEAD without a number, and a merged pull request", async () => {
         await updateGitHub({ pullRequests: [pullRequest({ state: "MERGED" })] });
         await expect(publish({ pullRequest: 7 })).rejects.toThrow(/7 is merged/);
@@ -444,8 +494,8 @@ describe.skipIf(process.platform === "win32")(
           pullRequests: [pullRequest({ baseRefName: "stack/one" })],
         });
         await publish();
-        // Against main this would be stale coverage: one of two commits covered.
-        expect((await comments())[0]?.body).toContain("0 of 1 commit covered");
+        // Against main, the review would cover all but one commit.
+        expect((await comments())[0]?.body).toContain("no finished review of this whole branch");
       });
 
       it("asks for a fetch when the base tip is not in the checkout", async () => {

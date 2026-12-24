@@ -9,9 +9,10 @@ increments that may include backward-compatible features and fixes.
 
 ### Added
 
-- `diffowl publish` posts a branch's readiness to its GitHub pull request as one comment
-  that updates in place, through your own `gh` login. The comment has counts only.
-  `--include-findings` adds titles and locations. On a public repository, a person must
+- `diffowl publish` posts what DiffOwl reviewed on a branch, and how many findings were
+  fixed, dismissed, or left open, to its GitHub pull request. It is one comment that
+  updates in place, through your own `gh` login. `--include-findings` describes the
+  findings that are not fixed, with the reasons for dismissing them. On a public repository, a person must
   confirm before it posts a finding verified as pre-existing. Preview with `--dry-run`.
   Set `publish.attribution: false` to drop the DiffOwl link.
 

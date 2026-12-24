@@ -5,7 +5,7 @@ import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import { getBranchReadiness, type ReadinessOptions } from "../review/readiness.js";
 import { listVerifiedFindingIds } from "../state/pre-existing.js";
 import { GitHubClient, type PullRequest } from "./client.js";
-import { COMMENT_MARKER, renderComment } from "./comment.js";
+import { COMMENT_MARKER, listedFindings, renderComment } from "./comment.js";
 
 export interface PublishOptions extends Omit<ReadinessOptions, "base"> {
   /** Defaults to the one open pull request for the current branch. */
@@ -31,17 +31,6 @@ export async function publishBranchReview(
   io: PublishIo,
 ): Promise<PublishResult> {
   const { projectRoot, includeFindings } = options;
-  // Config discovery walks past the worktree's own root. In a worktree nested inside another
-  // checkout, it can find that checkout and so publish another branch's review.
-  const [worktree, projectWorktree] = await Promise.all([
-    worktreeRoot(options.cwd ?? projectRoot),
-    worktreeRoot(projectRoot),
-  ]);
-  if (worktree !== projectWorktree) {
-    throw new Error(
-      `This worktree has no .diffowl.yml, and the nearest one belongs to another checkout, ${projectWorktree}. Run \`diffowl init\` here, or publish from that checkout.`,
-    );
-  }
   const github = new GitHubClient(projectRoot);
   const pullRequest =
     options.pullRequest === undefined
@@ -70,6 +59,7 @@ export async function publishBranchReview(
   const { publish } = await loadConfigFromRoot(projectRoot);
   const body = renderComment({
     headCommit,
+    baseBranch: pullRequest.baseRefName,
     readiness: result,
     branch,
     includeFindings,
@@ -79,10 +69,10 @@ export async function publishBranchReview(
 
   // Most findings are about code that is proposed in a public diff and not merged. One verified as
   // pre-existing describes a bug in the base branch, which people may already be running. That
-  // holds after the finding is fixed here and after the verification stops applying to readiness.
+  // holds after the verification stops applying to readiness.
   if (includeFindings) {
     const verified = await listVerifiedFindingIds(await resolveSharedDiffOwlDir(projectRoot));
-    const exposesMergedBug = branch.findings.some(
+    const exposesMergedBug = listedFindings(branch.findings).some(
       (finding) => finding.disposition === "pre-existing" || verified.has(finding.id),
     );
     if (exposesMergedBug && !(await github.isPrivateRepository(pullRequest))) {
@@ -109,10 +99,6 @@ export async function publishBranchReview(
   return existing === undefined
     ? { kind: "created", url: await github.createComment(pullRequest, body) }
     : { kind: "updated", url: await github.updateComment(pullRequest, existing.id, body) };
-}
-
-async function worktreeRoot(cwd: string): Promise<string> {
-  return (await execa("git", ["rev-parse", "--show-toplevel"], { cwd })).stdout;
 }
 
 async function findPullRequest(github: GitHubClient, cwd: string): Promise<PullRequest> {

@@ -185,20 +185,20 @@ The JSON output includes the resolved base and `HEAD`, the review IDs that provi
 
 ## Publishing
 
-`diffowl publish` posts the current branch's readiness to its GitHub pull request through your authenticated `gh` CLI. It does not start a review, and no other command posts to GitHub.
+`diffowl publish` posts what DiffOwl reviewed on the current branch, and how its findings were handled, to its GitHub pull request through your authenticated `gh` CLI. It does not start a review, and no other command posts to GitHub.
 
 | Option               | Meaning                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `--pr [number]`      | Pull request number. Defaults to the one open pull request for the current branch |
-| `--include-findings` | Add the status, severity, title, and location of each finding                     |
+| `--include-findings` | Describe each finding that is not fixed, with dismissal reasons                   |
 | `--dry-run`          | Print the comment to stdout and post nothing                                      |
 | `--depth <depth>`    | Expected review context depth, as in `diffowl readiness`                          |
 
 - **Snapshot.** Local `HEAD` must equal the head of the pull request. Readiness uses the current tip of the pull request's base branch on GitHub, so your checkout must have fetched it.
-- **Result.** The comment names the commit and gives the readiness reason when the branch is not ready. Publishing a branch that is not ready succeeds with exit code 0. The command exits with code 1 when it posts nothing, except on a dry run.
+- **Result.** The comment says how much of the branch has a finished review at the named commit, and why that review is not current when `diffowl readiness` does not return `ready`, for example because the base branch moved. It does not judge the pull request. Publishing a branch that is not ready succeeds with exit code 0. The command exits with code 1 when it posts nothing, except on a dry run.
 - **Counts.** The counts cover the warnings and errors that reviews of the branch's current commits reported, with each finding's current status. "Open" includes regressed findings. A finding that was reported only on a commit you later rebased away is not counted.
 - **Updates.** The command edits a comment only when you wrote it and it starts with DiffOwl's marker.
-- **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. With it, finding text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later fix or commit on your branch does not lift the requirement. DiffOwl does not detect other findings that also affect the base branch.
+- **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. With it, the comment gives the status, severity, title, and location of every finding that is not fixed, and the reason you recorded when you dismissed or deferred one. Read those reasons with `--dry-run` first. This text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later commit on your branch does not lift the requirement. A fixed finding is only counted, so it needs no confirmation. DiffOwl does not detect other findings that also affect the base branch.
 
 ## Project configuration
 

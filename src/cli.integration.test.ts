@@ -2557,7 +2557,7 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
     expect(dryRun.stderr).toContain("Nothing was posted");
     expect(await comments()).toEqual([]);
 
-    // The branch has no review, so this also covers publishing a result that is not ready.
+    // The branch has no review, so this also covers publishing before there is one.
     const published = await publish("--pr");
     expect(published.exitCode, published.stderr).toBe(0);
     expect(await comments()).toEqual([{ body: dryRun.stdout }]);

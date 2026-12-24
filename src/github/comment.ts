@@ -1,4 +1,9 @@
-import type { BranchEvidence, BranchFinding, ReadinessResult } from "../review/readiness.js";
+import type {
+  BranchEvidence,
+  BranchFinding,
+  ReadinessReason,
+  ReadinessResult,
+} from "../review/readiness.js";
 
 /** Opens every published comment. Publishing edits only a comment that starts with it. */
 export const COMMENT_MARKER = "<!-- diffowl:branch-review -->";
@@ -7,17 +12,29 @@ const ATTRIBUTION =
 // GitHub rejects a comment longer than 65,536 characters. The rest is room for the summary.
 const FINDING_LIST_LIMIT = 60_000;
 
-const DISPOSITION_ORDER = [
-  "open",
-  "regressed",
-  "deferred",
-  "pre-existing",
-  "fixed",
-  "dismissed",
-] as const satisfies readonly BranchFinding["disposition"][];
+// Fixed findings appear only in the counts: what is left to act on or disagree with comes first.
+const LISTED = {
+  open: "Open",
+  regressed: "Open again",
+  deferred: "Deferred",
+  "pre-existing": "Pre-existing",
+  dismissed: "Dismissed",
+} as const satisfies Partial<Record<BranchFinding["disposition"], string>>;
+type ListedFinding = BranchFinding & { disposition: keyof typeof LISTED };
+
+/** Why readiness is not `ready`, for the reasons that the review and the counts do not show. */
+const REASON_NOTES: Partial<Record<ReadinessReason, string>> = {
+  "incomplete-coverage": "DiffOwl could not check everything on this branch.",
+  "review-pending": "Another review is still running.",
+  "review-failed": "A review of this branch did not finish.",
+  "dirty-worktree": "The checkout also had uncommitted changes, which this does not cover.",
+  "policy-changed-on-branch":
+    "This branch changes DiffOwl's review settings, and nobody has accepted that yet.",
+};
 
 export interface CommentInput {
   headCommit: string;
+  baseBranch: string;
   readiness: Pick<ReadinessResult, "result" | "reason" | "blockers">;
   branch: BranchEvidence;
   includeFindings: boolean;
@@ -25,70 +42,106 @@ export interface CommentInput {
 }
 
 /**
- * Without `includeFindings` the comment holds only counts, the commit, and the readiness reason.
- * The readiness diagnostic stays out of it, because it can name files and commands.
+ * Says what DiffOwl did, not whether the pull request is good: readers take "not ready" as a
+ * verdict on the code, when it often means that the base moved.
+ *
+ * Without `includeFindings` the comment holds no finding text, paths, or dismissal reasons. The
+ * readiness diagnostic stays out of it, because it can name files and commands.
  */
 export function renderComment(input: CommentInput): string {
   const sections = [`${COMMENT_MARKER}\n${renderSummary(input)}`];
-  if (input.includeFindings && input.branch.findings.length > 0) {
-    sections.push(renderFindings(input.branch.findings));
-  }
+  const listed = input.includeFindings ? listedFindings(input.branch.findings) : [];
+  if (listed.length > 0) sections.push(renderFindings(listed));
   if (input.attribution) sections.push(ATTRIBUTION);
   return sections.join("\n\n");
 }
 
-function renderSummary({ headCommit, readiness, branch }: CommentInput): string {
-  const commit = `\`${headCommit.slice(0, 7)}\``;
-  const verdict =
-    readiness.result === "ready"
-      ? `ready at ${commit}`
-      : `not ready at ${commit} (${readiness.reason.replaceAll("-", " ")})`;
-  const { covered, total } = branch.commits;
-  return [
-    `**DiffOwl:** ${verdict}`,
-    `${covered} of ${total} ${total === 1 ? "commit" : "commits"} covered`,
-    ...summarizeFindings(branch.findings, readiness.blockers.untracked),
-  ].join(" · ");
+/** The findings that `includeFindings` describes, in the order they appear. */
+export function listedFindings(findings: BranchFinding[]): ListedFinding[] {
+  return Object.keys(LISTED).flatMap((disposition) =>
+    findings.filter((finding): finding is ListedFinding => finding.disposition === disposition),
+  );
 }
 
-function summarizeFindings(findings: BranchFinding[], untracked: number): string[] {
-  if (findings.length === 0 && untracked === 0) return ["no findings recorded"];
+function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInput): string {
+  const commit = `\`${headCommit.slice(0, 7)}\``;
+  const { review } = branch;
+  const counts = countFindings(branch.findings, readiness.blockers.untracked);
+  const note = REASON_NOTES[readiness.reason];
+  if (review === null) {
+    return [
+      `**DiffOwl** has no finished review of this whole branch at ${commit}.`,
+      ...(counts === null ? [] : [`Reviews of its commits so far: ${counts}.`]),
+      ...(note === undefined ? [] : [note]),
+    ].join(" ");
+  }
+  const { unreviewedCommits: missing } = review;
+  const except = missing === 0 ? "" : `, except ${missing} ${missing === 1 ? "commit" : "commits"}`;
+  const notes = [
+    ...(review.currentBase
+      ? []
+      : [`The review was not against the latest ${codeSpan(baseBranch)}.`]),
+    ...(review.currentPolicy
+      ? []
+      : ["DiffOwl's settings or review rules have changed since the review."]),
+    ...(note === undefined ? [] : [note]),
+  ];
+  // A result that is not ready must never read like one that is.
+  const explained =
+    readiness.result === "ready" ||
+    readiness.reason === "finding-blocked" ||
+    missing > 0 ||
+    notes.length > 0;
+  if (!explained) {
+    notes.push(`The review is not current (${readiness.reason.replaceAll("-", " ")}).`);
+  }
+  return [
+    `**DiffOwl** reviewed this branch at ${commit}${except}: ${counts ?? "no warnings or errors"}.`,
+    ...notes,
+  ].join(" ");
+}
+
+function countFindings(findings: BranchFinding[], untracked: number): string | null {
+  const total = findings.length + untracked;
+  if (total === 0) return null;
   const count = (...dispositions: BranchFinding["disposition"][]) =>
     findings.filter((finding) => dispositions.includes(finding.disposition)).length;
-  const fixed = count("fixed");
-  const deferred = count("deferred");
-  const preExisting = count("pre-existing");
-  return [
-    `${fixed} ${fixed === 1 ? "finding" : "findings"} fixed`,
-    `${count("dismissed")} dismissed`,
-    `${count("open", "regressed")} open`,
-    ...(deferred > 0 ? [`${deferred} deferred`] : []),
-    ...(preExisting > 0 ? [`${preExisting} pre-existing`] : []),
-    ...(untracked > 0 ? [`${untracked} untracked`] : []),
+  const open = count("open", "regressed");
+  const parts: [number, string][] = [
+    [count("fixed"), "fixed"],
+    [count("dismissed"), "dismissed"],
+    [count("deferred"), "deferred"],
+    [count("pre-existing"), "pre-existing"],
+    [untracked, "untracked"],
   ];
+  return [
+    `${total} ${total === 1 ? "finding" : "findings"}`,
+    ...parts.filter(([amount]) => amount > 0).map(([amount, label]) => `${amount} ${label}`),
+    `${open === 0 ? "none" : open} open`,
+  ].join(", ");
 }
 
-function renderFindings(findings: BranchFinding[]): string {
-  const lines = DISPOSITION_ORDER.flatMap((disposition) =>
-    findings.filter((finding) => finding.disposition === disposition),
-  ).map(
-    (finding) =>
-      `- ${finding.disposition} ${finding.severity}: ${codeSpan(finding.title)} in ${codeSpan(`${finding.file}:${finding.line}`)}`,
-  );
+function renderFindings(findings: ListedFinding[]): string {
+  const items = findings.map((finding) => {
+    const { disposition, statusReason } = finding;
+    const line = `- **${LISTED[disposition]}** ${finding.severity}: ${codeSpan(finding.title)} in ${codeSpan(`${finding.file}:${finding.line}`)}`;
+    const explained = disposition === "dismissed" || disposition === "deferred";
+    return explained && statusReason ? `${line}<br>Reason: ${codeSpan(statusReason)}` : line;
+  });
   const shown: string[] = [];
   let length = 0;
-  for (const line of lines) {
-    length += line.length + 1;
+  for (const item of items) {
+    length += item.length + 1;
     if (length > FINDING_LIST_LIMIT) break;
-    shown.push(line);
+    shown.push(item);
   }
-  const omitted = lines.length - shown.length;
+  const omitted = items.length - shown.length;
   if (omitted > 0) shown.push(`- ${omitted} more not shown`);
   return shown.join("\n");
 }
 
 /**
- * Renders text a model wrote as inert text. GitHub does not process mentions, issue references,
+ * Renders text from a model or a dismissal reason as inert text. GitHub does not process mentions, issue references,
  * links, or HTML in a code span. One line and a fence longer than any backtick run in the text
  * keep the text from closing the span. GitHub ignores a fence of more than 1,000 backticks, so
  * long runs are shortened.
