@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +37,7 @@ function lookupWith(launch: () => Child) {
 const standIn = `
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
     const [id, pid] = line.split(" ");
-    const reply = () => console.log(id + " " + (pid === "4" ? "" : "image-" + pid));
+    const reply = () => console.log(id + " " + (pid === "4" ? "" : btoa("image-" + pid)));
     if (pid === "3") process.exit(1);
     if (pid === "1") setTimeout(reply, 100);
     else if (pid !== "2") reply();
@@ -63,7 +63,7 @@ describe("Windows owner lookup", () => {
     // Each answer differs, so a cached one would repeat.
     const counting = `let n = 0;
       require("node:readline").createInterface({ input: process.stdin })
-        .on("line", (line) => console.log(line.split(" ")[0] + " image-" + ++n));`;
+        .on("line", (line) => console.log(line.split(" ")[0] + " " + btoa("image-" + ++n)));`;
     const { lookup } = lookupWith(() => launchOwnerHelper(process.execPath, ["-e", counting]));
     await expect(lookup(10, 10_000)).resolves.toBe("image-1");
     await expect(lookup(10, 10_000)).resolves.toBe("image-2");
@@ -91,10 +91,15 @@ describe("Windows owner lookup", () => {
     expect(launched).toHaveBeenCalledOnce();
   });
 
-  it("replaces a helper that stops answering", async () => {
+  // The connection's own deadline starts first, so it can expire before the lookup's.
+  it.each([
+    ["lookup", 50, undefined],
+    ["connection", 10_000, 50],
+  ])("replaces a helper that outlasts the %s deadline", async (_kind, timeoutMs, connectionMs) => {
     const { lookup, launched } = lookupWith(launchStandIn);
     await lookup(10, 10_000);
-    await expect(lookup(2, 50)).rejects.toMatchObject({ name: "TimeoutError" });
+    const signal = connectionMs === undefined ? undefined : AbortSignal.timeout(connectionMs);
+    await expect(lookup(2, timeoutMs, signal)).rejects.toMatchObject({ name: "TimeoutError" });
     await expect(lookup(11, 10_000)).resolves.toBe("image-11");
     expect(launched).toHaveBeenCalledTimes(2);
   });
@@ -111,7 +116,7 @@ describe("Windows owner lookup", () => {
 
 describe.runIf(process.platform === "win32")("Windows owner helper", { timeout: 60_000 }, () => {
   it("returns only executables of running processes this account owns", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "diffowl-pāvel-"));
+    const dir = await mkdtemp(join(tmpdir(), "diffowl-pāvel-\u2028-"));
     const program = join(dir, "ōwl.exe");
     await copyFile(process.execPath, program);
     const child = spawn(program, ["-e", "setInterval(() => {}, 1000)"]);
@@ -120,7 +125,7 @@ describe.runIf(process.platform === "win32")("Windows owner helper", { timeout: 
       await once(child, "spawn");
       const pid = z.number().parse(child.pid);
       const image = z.string().parse(await lookup(pid, 30_000));
-      expect(image.endsWith("\\ōwl.exe")).toBe(true);
+      expect(image.toLowerCase()).toBe((await realpath(program)).toLowerCase());
       // The System process belongs to another account.
       await expect(lookup(4, 5000)).resolves.toBe("");
       child.kill();

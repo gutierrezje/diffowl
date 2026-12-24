@@ -2,6 +2,7 @@ import { addAbortListener } from "node:events";
 import { Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { execa } from "execa";
+import { isTimeout } from "./inspection.js";
 import { windowsSystemTool } from "./windows-tools.js";
 
 /**
@@ -65,10 +66,10 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     // A write can fail when the helper exits. Its exit settles the lookups below.
     child.stdin.on("error", () => {});
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const [, id, image] = /^(\d+) (.*)$/.exec(line) ?? [];
+      const [, id, image] = /^(\d+) ([\w+/=]*)$/.exec(line) ?? [];
       if (id === undefined || image === undefined) return;
       answered = true;
-      pending.get(id)?.resolve(image);
+      pending.get(id)?.resolve(Buffer.from(image, "base64").toString());
     });
     void child.then(() => {
       if (helper === self) helper = undefined;
@@ -92,8 +93,9 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     try {
       return await current.ask(pid, signal ? AbortSignal.any([signal, timeout]) : timeout);
     } catch (error) {
-      // Replace a hung helper instead of asking it again.
-      if (timeout.aborted) current.stop();
+      // Replace a hung helper instead of asking it again. The caller's own deadline
+      // covers more than this lookup, so it can expire first.
+      if (error instanceof Error && isTimeout(error)) current.stop();
       throw error;
     }
   };
@@ -110,7 +112,10 @@ export function launchWindowsOwnerHelper(script = windowsOwnerScript) {
   ]);
 }
 
-/** Start a program that answers "<id> <pid>" lines with "<id> <image>". */
+/**
+ * Start a program that answers "<id> <pid>" lines with "<id> <image>". The image is
+ * Base64, because a Windows path can contain characters that end a line.
+ */
 export function launchOwnerHelper(command: string, args: string[]) {
   return execa(command, args, {
     // Windows cannot delete a directory that is a running process's working directory.
@@ -162,9 +167,9 @@ const source = `
 // Reading ends when DiffOwl exits and closes the pipe, which also ends the helper.
 export const windowsOwnerScript = `
   $ErrorActionPreference = 'Stop'
-  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
   Add-Type -TypeDefinition '${source}'
   while ($null -ne ($line = [Console]::In.ReadLine())) {
     $id, $target = $line -split ' '
-    [Console]::Out.WriteLine($id + ' ' + [DiffOwlOwner]::Image([int]$target))
+    $image = [System.Text.Encoding]::UTF8.GetBytes([DiffOwlOwner]::Image([int]$target))
+    [Console]::Out.WriteLine($id + ' ' + [Convert]::ToBase64String($image))
   }`;
