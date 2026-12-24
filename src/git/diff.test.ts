@@ -755,8 +755,6 @@ async function createGitRepo(prefix: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(root);
   await execa("git", ["init", "--initial-branch=main"], { cwd: root });
-  await execa("git", ["config", "user.name", "DiffOwl Test"], { cwd: root });
-  await execa("git", ["config", "user.email", "diffowl@example.test"], { cwd: root });
   return root;
 }
 

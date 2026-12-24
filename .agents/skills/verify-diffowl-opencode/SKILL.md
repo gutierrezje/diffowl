@@ -23,7 +23,7 @@ one disposable run. Read the [shared evidence contract](../../../skills/verify-d
    stop. For recipe-driven hook work, use the shared manual evidence path.
 4. Inspect the receipt plus `network-summary` and `wait-settle`. VERIFIED requires
    the selected recipe's outcome. Successful reviews require the exact target,
-   structured output, immutable report, database, repository safety, and complete
+   structured output, database, repository safety, and complete
    server/review teardown; lifecycle and cancellation have their own assertions.
 5. For cancellation, create the run first, start it with `--run <run-id>`, and
    issue `cancel` from another terminal. Only the recorded process group is

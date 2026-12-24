@@ -149,7 +149,7 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
    diffowl findings
    ```
 
-2. Read one finding in full. You can name it by ID, by a unique ID prefix, or as `latest:N`, the number shown in the newest report for your current commit:
+2. Read one finding in full. You can name it by ID, by a unique ID prefix, or as `latest:N`, the number that the newest review of your current commit printed:
 
    ```bash
    diffowl findings show fnd_abc
@@ -168,7 +168,7 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
 
 ## Have a coding agent resolve findings
 
-The optional `diffowl-resolve` skill lets a coding agent check each finding against the current code instead of trusting the review. The agent fixes confirmed problems, records dismissals and deferrals, and keeps the report history.
+The optional `diffowl-resolve` skill lets a coding agent check each finding against the current code instead of trusting the review. The agent fixes confirmed problems and records dismissals and deferrals.
 
 1. Install the skill:
 
@@ -184,7 +184,7 @@ The optional `diffowl-resolve` skill lets a coding agent check each finding agai
    Resolve the latest DiffOwl review.
    ```
 
-You can also ask it to investigate one finding, resolve every open review, or archive reports whose findings are all handled.
+You can also ask it to investigate one finding or resolve every open finding.
 
 If the agent does not load the skill, run `npx skills list` to confirm that it is installed, then restart the agent.
 

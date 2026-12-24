@@ -193,7 +193,6 @@ export async function executeRun({ adapter, featureId, options }) {
       repositoryImmutable &&
       teardown &&
       preservation.complete &&
-      (feature.report === true || feature.report === "not-required") &&
       (feature.database === true || feature.database === "not-required");
     run.manifest.effectiveBackend = feature.effectiveBackend ?? null;
     run.manifest.effectiveModel = feature.effectiveModel;
@@ -263,7 +262,6 @@ export async function executeRun({ adapter, featureId, options }) {
       receipt: receiptPath,
       verification: {
         behavior: feature.behavior,
-        report: feature.report,
         database: feature.database,
         repositoryImmutable,
         teardown,
@@ -279,8 +277,7 @@ export async function executeRun({ adapter, featureId, options }) {
       runResult.error = !identityAfter.ok
         ? identityFailure(identityAfter, "after feature actions").details
         : {
-            expected:
-              "behavior, report, database, repository immutability, and teardown checks to agree",
+            expected: "behavior, database, repository immutability, and teardown checks to agree",
             observed: JSON.stringify(runResult.verification),
             likelyCause:
               result === "INCONCLUSIVE"
@@ -342,7 +339,6 @@ function inconclusiveFeature(error) {
   return {
     result: "INCONCLUSIVE",
     behavior: false,
-    report: false,
     database: false,
     effectiveBackend: null,
     effectiveModel: null,

@@ -26,7 +26,6 @@ const reviewColumns = `
   operation.context_depth AS depth,
   COALESCE(execution.session_id, review.skipped_session_id) AS sessionId,
   review.summary,
-  review.report_path AS reportPath,
   review.diagnostics_json AS diagnosticsJson,
   review.timings_json AS timingsJson,
   review.skipped_reason AS skippedReason
@@ -48,7 +47,6 @@ const ReviewRowSchema = z.object({
   depth: ReviewContextDepthSchema,
   sessionId: z.string(),
   summary: z.string(),
-  reportPath: z.string().nullable(),
   diagnosticsJson: z.string(),
   timingsJson: z.string(),
   skippedReason: z.string().nullable(),
@@ -62,7 +60,6 @@ export function insertReview(db: SqliteDatabase, input: InsertReviewInput): Revi
     operationId: input.operation.id,
     createdAt,
     summary: input.summary,
-    reportPath: input.reportPath ?? null,
     diagnosticsJson: JSON.stringify(input.diagnostics ?? []),
     timingsJson: JSON.stringify(input.timings ?? []),
   };
@@ -72,10 +69,10 @@ export function insertReview(db: SqliteDatabase, input: InsertReviewInput): Revi
       db.prepare(`
         INSERT INTO reviews (
           id, operation_id, source_execution_id, created_at, skipped_model, skipped_reasoning,
-          skipped_session_id, summary, report_path, diagnostics_json, timings_json, skipped_reason
+          skipped_session_id, summary, diagnostics_json, timings_json, skipped_reason
         ) VALUES (
           @id, @operationId, @sourceExecutionId, @createdAt, NULL, NULL,
-          NULL, @summary, @reportPath, @diagnosticsJson, @timingsJson, NULL
+          NULL, @summary, @diagnosticsJson, @timingsJson, NULL
         )
       `).run({ ...common, sourceExecutionId: input.sourceExecutionId });
       break;
@@ -83,10 +80,10 @@ export function insertReview(db: SqliteDatabase, input: InsertReviewInput): Revi
       db.prepare(`
         INSERT INTO reviews (
           id, operation_id, source_execution_id, created_at, skipped_model, skipped_reasoning,
-          skipped_session_id, summary, report_path, diagnostics_json, timings_json, skipped_reason
+          skipped_session_id, summary, diagnostics_json, timings_json, skipped_reason
         ) VALUES (
           @id, @operationId, NULL, @createdAt, @model, @reasoning,
-          @sessionId, @summary, @reportPath, @diagnosticsJson, @timingsJson, @skippedReason
+          @sessionId, @summary, @diagnosticsJson, @timingsJson, @skippedReason
         )
       `).run({
         ...common,
@@ -147,35 +144,15 @@ export function getLatestReviewOfCommit(
   return mapReviewRow(ReviewRowSchema.parse(rawRow));
 }
 
-export interface UpdateReviewInput {
-  reportPath?: string | null;
-  diagnostics?: string[];
-}
-
-export function updateReview(
+export function updateReviewDiagnostics(
   db: SqliteDatabase,
   id: string,
-  input: UpdateReviewInput,
-): ReviewRecord {
-  const existing = getReviewById(db, id);
-  if (!existing) {
-    throw new StateDatabaseError(`Review ${id} was not found.`);
-  }
-
-  const reportPath = input.reportPath === undefined ? existing.reportPath : input.reportPath;
-  const diagnostics = input.diagnostics ?? existing.diagnostics;
-  db.prepare(`
-    UPDATE reviews
-    SET report_path = @reportPath,
-        diagnostics_json = @diagnosticsJson
-    WHERE id = @id
-  `).run({
-    id: existing.id,
-    reportPath,
-    diagnosticsJson: JSON.stringify(diagnostics),
-  });
-
-  return { ...existing, reportPath, diagnostics };
+  diagnostics: string[],
+): void {
+  db.prepare("UPDATE reviews SET diagnostics_json = ? WHERE id = ?").run(
+    JSON.stringify(diagnostics),
+    id,
+  );
 }
 
 function mapReviewRow(row: z.output<typeof ReviewRowSchema>): ReviewRecord {
@@ -195,7 +172,6 @@ function mapReviewRow(row: z.output<typeof ReviewRowSchema>): ReviewRecord {
     depth: row.depth,
     sessionId: row.sessionId,
     summary: row.summary,
-    reportPath: row.reportPath,
     diagnostics: parseDiagnostics(row.diagnosticsJson, row.id),
     timings: parseTimings(row.timingsJson, row.id),
     skippedReason: row.skippedReason,

@@ -7,6 +7,17 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- DiffOwl no longer writes a Markdown report for each review. Text output now prints the
+  summary, numbered findings with their IDs and full text, notes about files outside the change, and
+  diagnostics. Hook reviews write the same text to `.diffowl/hook.log`. Existing files in
+  `.diffowl/reviews/` stay in place, and DiffOwl does not read them.
+- The review JSON no longer has `report_path`, and its `schema_version` is now 10. Use
+  `review.id` to identify a review.
+- An older DiffOwl that shares a database with this version reports `review-failed` for
+  the new version's reviews. Update every DiffOwl install and hook that uses the same checkout.
+
 ### Fixed
 
 - Commands run in a repository or worktree that has no `.diffowl.yml` no longer use
@@ -17,7 +28,7 @@ increments that may include backward-compatible features and fixes.
   `init`, now use the repository root instead of that subfolder. If you chose a backend
   or model from such a subfolder, choose it again.
 - A branch that adds or changes a binary file, such as an image, can now reach `ready`.
-  The report lists binary files whose raw contents were not reviewed. Text that DiffOwl
+  The review lists binary files whose raw contents were not reviewed. Text that DiffOwl
   can't read and formats that can run, such as `.wasm`, still block. The review policy version changes, so branches need a
   new full review after upgrading.
 - `diffowl readiness` no longer reports `incomplete-coverage` or `incompatible-policy`
@@ -45,11 +56,18 @@ increments that may include backward-compatible features and fixes.
 - `diffowl readiness` no longer reports `ready` when Git's diff hid all or part
   of a change to a text file, as a `-diff` attribute or a textconv driver can. Set the file's
   `diff` attribute or exclude it. Run a new full branch review after upgrading.
-- Review reports, terminal warnings, and JSON output now name each changed file whose
+- Terminal output and JSON output now name each changed file whose
   contents or changes DiffOwl could not show the reviewer, with the reason.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The report notes how Codex ended. DiffOwl previously discarded the
   finished review and recorded it as failed.
+- On macOS, a Claude review that failed because the CLI left processes running could
+  report `kill EPERM` instead. It now says that descendants were left running.
+- A Claude review is now rejected when the CLI exits but leaves a process holding its
+  error output open. DiffOwl stopped that process but accepted the review.
+- Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
+  To detect files changed during a review, DiffOwl ran several Git commands at once, and one
+  could replace the Git index while another was opening it.
 
 ## [0.6.0] - 2026-12-14
 
