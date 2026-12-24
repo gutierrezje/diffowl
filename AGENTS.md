@@ -19,7 +19,8 @@ Use the GitHub workflow labels defined in `CONTRIBUTING.md`.
 
 ### Domain docs
 
-DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
+`CONTEXT.md` defines DiffOwl's terms. Use them in issues, plans, tests, and code, and
+avoid the synonyms it rules out.
 
 ## Structure
 
@@ -59,7 +60,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Finding fingerprints / durable ids                | `src/state/fingerprint.ts`                              |
 | `--format json` review document                   | `src/output/json.ts`                                    |
 | Findings list/detail CLI rendering                | `src/output/findings.ts`                                |
-| Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/`                      |
+| Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/` (linked for Claude)  |
 | Landing page web fonts (run by hand)              | `scripts/subset-fonts.py`, `docs/fonts/`                |
 
 ## Conventions
