@@ -9,6 +9,14 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- DiffOwl reviews `.test` and `.spec` files by default. It used to skip them, so a
+  change that only weakened tests could pass `diffowl readiness` unread. Projects
+  whose `.diffowl.yml` still has the generated `exclude` list get the new default and
+  a notice. If you edited that list, remove `**/*.test.*` and `**/*.spec.*` yourself.
+  Reviews now include more code, including test snapshots, and open branches need a
+  new review after upgrading. To keep skipping tests, exclude `**/*.{test,spec}.*`.
+  A snapshot over 512 KiB, or a large one marked `-diff`, now blocks `ready`. Exclude
+  it, or set its `diff` attribute if Git hides the change.
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the
   summary, numbered findings with their IDs and full text, notes about files outside the change, and
   diagnostics. Hook reviews write the same text to `.diffowl/hook.log`. Existing files in

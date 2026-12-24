@@ -13,6 +13,7 @@ import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
   renderReviewContext,
+  renderReviewContextDocument,
 } from "./context.js";
 import type { ReviewContextSource } from "./context-source.js";
 import type { DiffOwlConfig } from "../config.js";
@@ -756,6 +757,92 @@ describe("buildReviewContext", () => {
     expect(renderReviewContext(unfiltered)).toContain("outsideSetup(connect)");
     const repeated = await buildReviewContextFromDiff(snapshot, policy);
     expect(repeated.references).toEqual(context.references);
+  });
+
+  it("lists production callers instead of unchanged tests that import the change", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.ts", "export const price = 1;\n");
+    for (let index = 0; index < 9; index++) {
+      await writeFile(`a${index}.test.ts`, 'import { price } from "./price.js";\nexpect(price);\n');
+    }
+    await writeFile(
+      "total.ts",
+      'import { price } from "./price.js";\nexport const total = price;\n',
+    );
+    await commitAll(root, "base");
+    await writeFile("price.ts", "export const price = 2;\n");
+    await execa("git", ["add", "price.ts"]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references.find((reference) => reference.term === "price")?.matches).toEqual([
+      expect.objectContaining({
+        path: "total.ts",
+        snippet: expect.stringContaining("total = price"),
+      }),
+    ]);
+  });
+
+  it("resolves callers of an export changed in a test module", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("fixtures.test.ts", "export const fixture = 1;\n");
+    await writeFile("total.ts", 'import { fixture } from "./fixtures.test.js";\nuse(fixture);\n');
+    await commitAll(root, "base");
+    await writeFile("fixtures.test.ts", "export const fixture = 2;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.references).toContainEqual(
+      expect.objectContaining({
+        term: "fixture",
+        matches: [expect.objectContaining({ path: "total.ts" })],
+      }),
+    );
+  });
+
+  it("excerpts source instead of unchanged tests that mention a changed file", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.php", "<?php $price = 1;\n");
+    for (const name of ["a", "b", "c", "d"]) {
+      await writeFile(`${name}.test.php`, "<?php require 'price.php';\n");
+    }
+    await writeFile("total.php", "<?php require 'price.php';\n");
+    await commitAll(root, "base");
+    await writeFile("price.php", "<?php $price = 2;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["total.php"]);
+  });
+
+  it("matches names from changed source before names from changed tests", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("total.vue", "applyDiscount(basePrice)\n");
+    await commitAll(root, "base");
+    // Git lists price.test.vue first, and it has enough names to fill the limit.
+    const names = Array.from({ length: 64 }, (_, index) => `checkCase${index}()`);
+    await writeFile("price.test.vue", `${names.join("\n")}\n`);
+    await writeFile("price.vue", "applyDiscount(basePrice, 2)\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["total.vue"]);
+  });
+
+  it("spends the shallow diff limit on source before tests", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("price.test.ts", "// case\n".repeat(2_000));
+    await writeFile("price.ts", "export const price = 1;\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config, "shallow");
+    const { text, degradations } = renderReviewContextDocument(context, { depth: "shallow" });
+    expect(text).toContain("+export const price = 1;");
+    expect(degradations).toContainEqual({ code: "render-diff-truncated", count: 1 });
   });
 
   it("keeps excluded modules in resolution so their callers are not reassigned", async () => {
@@ -2626,6 +2713,17 @@ describe("buildReviewContext", () => {
       expect(excluded.relatedFiles).toEqual([]);
     },
   );
+
+  it("finds source that still includes a renamed test header", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("Kernel.test.h", "int run_fixture();\n");
+    await writeFile("Kernel.cpp", '#include "Kernel.test.h"\n');
+    await commitAll(root, "base");
+    await execa("git", ["mv", "Kernel.test.h", "Api.test.h"]);
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["Kernel.cpp"]);
+  });
 
   it("collects source excerpts and import references in SHA-256 repositories", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-sha256-"));

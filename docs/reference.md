@@ -60,17 +60,17 @@ At the default depth, DiffOwl keeps the complete collected diff. For small edits
 
 For source files outside the TypeScript import index, DiffOwl also checks nearby code and build definitions in the Git snapshot. For example, a change to `Kernel.h` can bring in the lines that include it in `Kernel.cpp` and the target that builds it in `CMakeLists.txt`. A sibling file can also match on a changed declaration’s name or two distinct compound identifiers from edited lines. These text matches help the reviewer decide where to look. They don’t prove that one file calls another.
 
-DiffOwl checks up to 48 candidates, starting with build files and files that share the changed file’s base name. It skips files over 128 KiB. It includes up to four numbered excerpts of 1,600 characters each. These files follow your `include` and `exclude` rules. In large directories, some matches can fall outside the search limit.
+DiffOwl checks up to 48 candidates, starting with build files and files that share the changed file’s base name. It skips files over 128 KiB. It includes up to four numbered excerpts of 1,600 characters each. These files follow your `include` and `exclude` rules and leave out unchanged `.test` and `.spec` files. In large directories, some matches can fall outside the search limit.
 
-DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. The [default exclusion list](#project-configuration) still allows those siblings as context. If you customize the list, all your exclusions apply to related tests.
+DiffOwl also looks for related tests at the default depth. For example, it pairs `prices.py` with `tests/test_prices.py`, `balance.go` with `balance_test.go`, and `src/fees.rs` with `tests/fees.rs`. It recognizes Java and Kotlin test trees, Ruby specs, and sibling `.test` and `.spec` files. Your [`exclude` list](#project-configuration) applies to related tests too.
 
-For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
+For TypeScript modules, DiffOwl lists callers from relative ES module imports and re-exports. It leaves out unchanged `.test` and `.spec` files so they don’t crowd out production callers. Its index skips `require()`, dynamic imports, and path aliases. The reviewer can use [read-only tools](#backend-tool-policies) to check other callers.
 
 DiffOwl does not review the raw contents of common binary formats, such as images, fonts, and archives, when the first 8,000 bytes contain a NUL byte. The reviewer sees that the file changed, and the review output lists it under **Diagnostics**. A binary file does not prevent [readiness](#readiness). A file in any other format that DiffOwl can't read does, for example UTF-16 text or a text file over 512 KiB. Convert the file to UTF-8, split it, or [exclude it](#project-configuration). Formats that can run, such as `.wasm`, `.exe`, and `.jar`, also prevent readiness, because their code was not reviewed. To accept one, exclude it.
 
 A large text file also prevents readiness when Git's diff hides part of its change, because of a `-diff` attribute or a textconv driver. The review names the file. To show the full change, add a line such as `path/to/file diff` to `.gitattributes` or `.git/info/attributes`, or exclude the file.
 
-`--depth shallow` caps the diff at 12K characters and skips nearby line excerpts, related files, and import references.
+`--depth shallow` caps the diff at 12K characters, puts `.test` and `.spec` files last, and skips nearby line excerpts, related files, and import references.
 
 ## Findings
 
@@ -202,7 +202,11 @@ DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit t
 | `retention.failed_execution_days`  | `14`       | Age limit for failed review executions                          |
 | `retention.failed_execution_limit` | `200`      | Count limit for failed review executions                        |
 
-The default `exclude` list is `**/*.test.*`, `**/*.spec.*`, `**/*.lock`, `**/node_modules/**`, `**/dist/**`, `**/build/**`, and `**/.git/**`.
+The default `exclude` list is `**/*.lock`, `**/node_modules/**`, `**/dist/**`, `**/build/**`, and `**/.git/**`.
+
+DiffOwl 0.6 and earlier also skipped `**/*.test.*` and `**/*.spec.*`, and saved that list to `.diffowl.yml`. If your file still has the exact list those versions saved, DiffOwl uses the current defaults and shows a notice until you remove `exclude`. A list you edited keeps skipping whatever it names, including tests.
+
+To skip tests on purpose, add `**/*.{test,spec}.*`. Changes that touch only excluded files then pass [readiness](#readiness) without a review, so a weakened test can go unread.
 
 When the file filters exclude every changed file, DiffOwl records a skipped review without starting a reviewer. JSON output shows `status: "skipped"` and `skipped_reason: "all-files-excluded"`. [Readiness](#readiness) accepts that review for the committed branch or repair under the same policy.
 
@@ -221,7 +225,6 @@ include:
   - "src/**/*"
 
 exclude:
-  - "**/*.test.*"
   - "**/*.lock"
   - "**/dist/**"
 

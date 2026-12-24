@@ -79,6 +79,13 @@ under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
 
+Review policy version 17 reviews test files by default. DiffOwl reads the
+`exclude` list that earlier versions generated as the current default, both in
+the working tree and at the merge base, so removing that list is not a policy
+change. Coverage recorded while tests were excluded no longer applies. Test
+snapshots now follow the rules for any other text file, including the size limit
+and the version 16 check for changes that Git's diff hides.
+
 Review policy version 16 blocks coverage when Git's diff may not show the whole
 change to a text file. Git prints only `Binary files ... differ` when a file has
 the `-diff` attribute, or when text replaces a binary file. A textconv driver can
