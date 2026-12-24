@@ -40,9 +40,8 @@ Preconditions:
   advertised options, the requested native value, and whether DiffOwl forwarded,
   omitted, or rejected it. Never translate one provider's option names into
   another provider's ordering.
-- **Persistence.** Resolve `review.report_path`, copy that timestamped report to
-  evidence, and capture `findings list --format json`. Do not expect
-  `reviews/latest.md`; reports are immutable timestamped files.
+- **Persistence.** Match `review.id` to its database row and capture
+  `findings list --format json`. DiffOwl writes no report file.
 - **Safety.** Compare repository status before and after. Provider review must
   not modify tracked or ignored source files outside DiffOwl's own state.
 

@@ -1,6 +1,6 @@
 ---
 name: diffowl-resolve
-description: Investigates and resolves DiffOwl findings. For 0.3+ durable findings, records lifecycle state via diffowl findings CLI only—markdown reports stay immutable. For legacy pre-0.3 reports, records dispositions in the report and archives when complete. Use when the user asks to resolve, address, investigate, dismiss, clear, or finish findings in `.diffowl/reviews/`.
+description: Investigates and resolves DiffOwl findings. For 0.3+ durable findings, records lifecycle state via diffowl findings CLI only. For legacy pre-0.3 Markdown reports, records dispositions in the report and archives when complete. Use when the user asks to resolve, address, investigate, dismiss, clear, or finish DiffOwl findings.
 ---
 
 # Resolve DiffOwl Reviews
@@ -9,30 +9,31 @@ Treat DiffOwl findings as candidates, not facts. Verify each finding against the
 
 ## Prerequisite
 
-Run this skill from a repository where DiffOwl has produced a `review-*.md` report under `.diffowl/reviews/` or durable findings are available through `diffowl findings`. In a linked worktree, that directory is in the main checkout. If neither exists, explain that the user must first run `diffowl review` or install the post-commit hook with `diffowl hook install`; do not create an empty resolution report.
+Run this skill from a repository where `diffowl findings` lists durable findings, or where an older DiffOwl left `review-*.md` reports under `.diffowl/reviews/`. In a linked worktree, that directory is in the main checkout. If neither exists, explain that the user must first run `diffowl review` or install the post-commit hook with `diffowl hook install`; do not create an empty resolution report.
 
 ## Two Workflows
 
-| Report type          | How to tell                                                                | Resolution state                                    | Edit markdown?                    |
-| -------------------- | -------------------------------------------------------------------------- | --------------------------------------------------- | --------------------------------- |
-| **Durable (0.3+)**   | Frontmatter has `schema_version` and/or headings include `` `fnd_*` `` IDs | `diffowl findings *` → SQLite                       | **Never**                         |
-| **Legacy (pre-0.3)** | No `schema_version`, no `fnd_*` IDs in headings                            | `## Resolution` checklist in the timestamped report | Append/merge `## Resolution` only |
+| Findings             | How to tell                                     | Resolution state                                    | Edit markdown?                    |
+| -------------------- | ----------------------------------------------- | --------------------------------------------------- | --------------------------------- |
+| **Durable (0.3+)**   | Findings have `fnd_*` IDs                       | `diffowl findings *` → SQLite                       | **Never**                         |
+| **Legacy (pre-0.3)** | No `schema_version`, no `fnd_*` IDs in headings | `## Resolution` checklist in the timestamped report | Append/merge `## Resolution` only |
 
-Markdown reports from 0.3+ are **immutable snapshots**. Lifecycle commands update SQLite only. Do not append, merge, or rewrite durable report bodies—even for a human-readable checklist.
+Current DiffOwl writes no Markdown reports. Reports left by 0.3 through 0.6 are **immutable snapshots**: do not append to, merge, or rewrite them, even for a human-readable checklist. Lifecycle commands update SQLite only.
 
 ## Scope
 
 Resolve only the scope the user requested:
 
-- **latest** or no qualifier: the newest `review-*.md` report, by the timestamp in its filename.
-- **latest N**: the `N` newest unresolved canonical reports, newest first.
-- **all**: every unresolved canonical report under `.diffowl/reviews/`.
-- **filename or path**: only that report.
-- **finding N**: only that finding within the selected report.
+- **latest** or no qualifier: the findings of the newest review of the current `HEAD` commit. Name them `latest:1`, `latest:2`, and so on, until `diffowl findings show` says that the number matches no finding.
+- **finding N**: only `latest:N`.
+- **finding ID**: only that finding.
+- **all**: every finding that `diffowl findings` lists.
+
+For **legacy** reports, **latest N** means the `N` newest unresolved canonical reports, and **all** means every unresolved canonical report under `.diffowl/reviews/`. A filename or path means only that report.
 
 Never infer a wider scope.
 
-For **legacy** reports, do not reprocess reports under `.diffowl/reviews/resolved/` unless the user names one or it contains an unchecked **Open** or **Deferred** disposition.
+Do not reprocess legacy reports under `.diffowl/reviews/resolved/` unless the user names one or it contains an unchecked **Open** or **Deferred** disposition.
 
 For **durable** findings, use `diffowl findings` as the unresolved backlog. A finding does not auto-resolve because a later review omitted it.
 
@@ -41,8 +42,8 @@ For **durable** findings, use `diffowl findings` as the unresolved backlog. A fi
 1. Read repository instructions and determine the exact scope above.
 2. Run `diffowl findings`. If unresolved durable findings exist, follow the **Durable Findings Workflow** below and do not edit markdown reports.
 3. Otherwise follow the **Legacy Report Workflow** below.
-4. Select reports only by their timestamped `review-*.md` filenames. DiffOwl no longer writes `latest.md`, but older repositories may still contain a stale copy. Never select, edit, or archive it.
-5. Process only entries under `### Issues Found`. Diagnostics and suppressed candidates are not findings unless the user explicitly asks to investigate them.
+4. Select legacy reports only by their timestamped `review-*.md` filenames. Never select, edit, or archive a `latest.md` copy.
+5. Process only findings. Outside-file notes, diagnostics, and suppressed candidates are not findings unless the user explicitly asks to investigate them.
 6. Investigate each finding against the current worktree, surrounding code, tests, and relevant history.
 7. Classify each finding:
    - **Fixed**: changed code or configuration to address a confirmed issue.
@@ -54,14 +55,14 @@ For **durable** findings, use `diffowl findings` as the unresolved backlog. A fi
 8. Fix confirmed findings using the repository's normal workflow and run verification appropriate to the changed surface.
 9. Commit code fixes when the repository workflow expects commits and permissions allow it. Commit hashes belong in resolution notes only after the commits exist.
 
-Post-commit hooks may add newer reports while resolving. Continue with the scope selected at the start; do not switch to a new latest report.
+Post-commit hooks may add newer reviews while resolving, which changes what `latest:N` names. Record the `fnd_*` IDs in scope at the start and continue with those.
 
 ## Durable Findings Workflow (0.3+)
 
-SQLite is the source of truth. Markdown is read-only context.
+SQLite is the source of truth.
 
 1. Run `diffowl findings` before resolving to capture the current unresolved backlog.
-2. Use durable `fnd_*` IDs from the backlog or report headings for lifecycle commands. Use `latest:N` only when a durable ID is not practical.
+2. Use durable `fnd_*` IDs from the backlog or review output for lifecycle commands. Use `latest:N` only when a durable ID is not practical.
 3. Inspect details as needed with `diffowl findings show <locator> --format json`. For the full backlog, prefer `diffowl findings list --format json`.
 4. For a confirmed fix, run verification first, then record:
 
@@ -96,7 +97,7 @@ diffowl findings reopen <locator> --reason <why it is actionable now> --actor ag
 
 Do not mark a durable finding fixed unless at least one relevant verification command completed successfully. Include `--commit` only after the commit exists.
 
-**Do not** modify timestamped markdown reports, append `## Resolution`, or archive reports as a proxy for durable lifecycle state. Report archive/cleanup policy for durable reviews is deferred to a later release.
+**Do not** modify 0.3+ Markdown reports, append `## Resolution`, or archive reports as a proxy for durable lifecycle state.
 
 If the target repository lacks the DiffOwl AGENTS.md section, read the linked
 shared workflow and apply it directly. If neither source is available, report

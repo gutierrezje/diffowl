@@ -1,178 +1,87 @@
 import chalk from "chalk";
-import { rename, unlink, writeFile, mkdir } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { stringify } from "yaml";
 import type { ReviewFinding, ReviewReport } from "./types.js";
-import type { ReviewInputIdentity } from "./provenance.js";
-
-export const REPORT_SCHEMA_VERSION = 2 as const;
 
 const OUTSIDE_CHANGED_FILES_HEADING = "Outside Changed Files";
 
-type ReviewMetadata = {
-  schema_version: typeof REPORT_SCHEMA_VERSION;
-  review_id: string;
-  session_id: string;
-  project_root: string;
-  target: {
-    kind: ReviewInputIdentity["targetKind"];
-    ref: string | null;
-    base_commit: string | null;
-    merge_base_commit: string | null;
-    commit: string | null;
-  };
-};
-
-function formatFindingHeading(index: number, finding: ReviewFinding): string {
-  const ordinal = `Finding ${index + 1}`;
-  if (!finding.durable) {
-    return `#### ${ordinal}`;
-  }
-
-  const classification = formatFindingClassification(finding.durable);
-  return `#### ${ordinal} (\`${finding.durable.id}\`) — ${classification}`;
-}
-
-function formatFindingClassification(durable: NonNullable<ReviewFinding["durable"]>): string {
-  if (durable.lifecycleSuppressed) {
-    return `**suppressed (${durable.status})**`;
-  }
-  return `**${durable.classification}**`;
-}
-
 /**
- * Render a structured review into the markdown format we persist.
+ * Render a finished review for the terminal and the hook log. Findings keep their review order,
+ * which is what `latest:N` counts.
  */
-export function renderMarkdown(report: ReviewReport): string {
-  const lines: string[] = [];
-
-  lines.push("### Summary");
-  lines.push(report.summary.trim() || "No summary provided.");
-  lines.push("");
-
-  lines.push("### Issues Found");
-
-  if (report.findings.length === 0) {
-    lines.push("No issues were reported.");
-  } else {
-    for (const [index, finding] of report.findings.entries()) {
-      lines.push(formatFindingHeading(index, finding));
-      lines.push(`**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}**`);
-      pushFindingContent(lines, finding);
-    }
-  }
-
-  if (report.outsideChangedFiles && report.outsideChangedFiles.length > 0) {
-    lines.push("");
-    lines.push(`### ${OUTSIDE_CHANGED_FILES_HEADING}`);
-    lines.push(
-      "The reviewer reported these in files this change did not edit. They are informational: they are not findings, do not affect the status, and do not block readiness. Check whether the change left them stale.",
+export function formatReview(report: ReviewReport): string {
+  const sections = [report.summary.trim() || "No summary provided."];
+  if (report.findings.length > 0) {
+    sections.push(
+      report.findings.map((finding, index) => formatFinding(finding, `${index + 1}.`)).join("\n"),
     );
-    lines.push("");
-    for (const [index, finding] of report.outsideChangedFiles.entries()) {
-      lines.push(`#### Note ${index + 1}`);
-      lines.push(formatQualifiedLocation(finding));
-      pushFindingContent(lines, finding);
-    }
   }
-
-  if (report.suppressedFindings && report.suppressedFindings.length > 0) {
-    lines.push("");
-    lines.push("### Suppressed Findings");
-    lines.push("These findings were excluded from the actionable review set.");
-    lines.push("");
-    for (const [index, finding] of report.suppressedFindings.entries()) {
-      lines.push(formatFindingHeading(report.findings.length + index, finding));
-      lines.push(formatQualifiedLocation(finding));
-      pushFindingContent(lines, finding);
-    }
+  if (report.outsideChangedFiles?.length) {
+    sections.push(
+      [
+        chalk.bold(OUTSIDE_CHANGED_FILES_HEADING),
+        "These are notes, not findings. They do not block readiness and DiffOwl does not store them. Check whether the change left these files stale.",
+        ...report.outsideChangedFiles.map((finding) => formatFinding(finding, "-")),
+      ].join("\n"),
+    );
   }
-
-  if (report.diagnostics && report.diagnostics.length > 0) {
-    lines.push("");
-    lines.push("### Diagnostics");
-    for (const diagnostic of report.diagnostics) {
-      lines.push(`- ${diagnostic}`);
-    }
+  if (report.suppressedFindings?.length) {
+    sections.push(
+      [
+        chalk.bold("Suppressed findings"),
+        ...report.suppressedFindings.map((finding) => formatFinding(finding, "-")),
+      ].join("\n"),
+    );
   }
-
-  lines.push("");
-  lines.push("### Status");
-  lines.push(resolveMarkdownReviewStatus(report.findings));
-
-  return lines.join("\n");
+  if (report.diagnostics?.length) {
+    sections.push(
+      [
+        chalk.bold("Diagnostics"),
+        ...report.diagnostics.map((diagnostic) => `- ${diagnostic}`),
+      ].join("\n"),
+    );
+  }
+  sections.push(formatFindingCounts(report.findings));
+  if (report.findings.some((finding) => finding.durable)) {
+    sections.push(chalk.dim("Read a finding: diffowl findings show <id or latest:N>"));
+  }
+  return sections.join("\n\n");
 }
 
-function formatQualifiedLocation(finding: ReviewFinding): string {
-  return `**[${finding.severity.toUpperCase()}] ${finding.file}:${finding.line}** (${finding.confidence} confidence)`;
+/** `diffowl findings show` has the details of a stored finding. Nothing else has the others. */
+function formatFinding(finding: ReviewFinding, marker: string): string {
+  const { durable } = finding;
+  const heading = `${marker} ${colorSeverity(finding.severity)} ${finding.file}:${finding.line} ${finding.title.trim()}`;
+  if (durable) {
+    const state = durable.lifecycleSuppressed ? durable.status : durable.classification;
+    return `${heading}\n   ${chalk.dim(`${durable.id} (${state})`)}`;
+  }
+  const details = [finding.body.trim()];
+  if (finding.evidence) details.unshift(`Evidence: ${finding.evidence.trim()}`);
+  return `${heading}\n${details.join("\n").replace(/^(?=.)/gm, "   ")}`;
 }
 
-function pushFindingContent(lines: string[], finding: ReviewFinding): void {
-  lines.push(finding.title.trim());
-  lines.push("");
-  if (finding.evidence) {
-    lines.push(`> **Evidence:** ${formatMarkdownCodeSpan(finding.evidence)}`);
-    lines.push("");
-  }
-  lines.push(finding.body.trim());
-  lines.push("");
-}
-
-function resolveMarkdownReviewStatus(
-  findings: ReviewReport["findings"],
-): "Open" | "Advisory" | "Resolved" {
-  if (findings.length === 0) {
-    return "Resolved";
-  }
-  if (findings.some((finding) => finding.severity === "error" || finding.severity === "warning")) {
-    return "Open";
-  }
-  return "Advisory";
-}
-
-/**
- * Format and write the review output as a markdown file
- */
-export async function writeMarkdownReport(
-  diffOwlDir: string,
-  review: string,
-  metadata?: ReviewMetadata,
-): Promise<string> {
-  const dir = join(diffOwlDir, "reviews");
-  if (!existsSync(dir)) {
-    await mkdir(dir, { recursive: true });
-  }
-
-  // UUID suffix avoids same-ms collisions when concurrent reviews share a checkout.
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const filename = `review-${timestamp}-${randomUUID().slice(0, 8)}.md`;
-  const filepath = join(dir, filename);
-
-  const content = `${metadata ? renderReviewFrontmatter(metadata) : ""}# DiffOwl Review
-_${new Date().toLocaleString()}_
-
-${review}
-`;
-
-  await writeFileAtomic(filepath, content);
-  return filepath;
-}
-
-async function writeFileAtomic(filepath: string, content: string): Promise<void> {
-  const tempPath = `${filepath}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf-8");
-  try {
-    await rename(tempPath, filepath);
-  } catch (error) {
-    await unlink(tempPath).catch(() => {});
-    throw error;
+function colorSeverity(severity: ReviewFinding["severity"]): string {
+  switch (severity) {
+    case "error":
+      return chalk.red(severity);
+    case "warning":
+      return chalk.yellow(severity);
+    case "info":
+      return chalk.blue(severity);
   }
 }
 
-function renderReviewFrontmatter(metadata: ReviewMetadata): string {
-  return `---\n${stringify({ diffowl: metadata }, { lineWidth: 0 })}---\n\n`;
+function formatFindingCounts(findings: ReviewFinding[]): string {
+  const count = (severity: ReviewFinding["severity"]) =>
+    findings.filter((finding) => finding.severity === severity).length;
+  const errors = count("error");
+  const warnings = count("warning");
+  const infos = count("info");
+  const parts: string[] = [];
+  if (errors > 0) parts.push(chalk.red(`${errors} error${errors > 1 ? "s" : ""}`));
+  if (warnings > 0) parts.push(chalk.yellow(`${warnings} warning${warnings > 1 ? "s" : ""}`));
+  if (infos > 0) parts.push(chalk.blue(`${infos} suggestion${infos > 1 ? "s" : ""}`));
+  if (parts.length === 0) return chalk.green("✓ No issues found. Clean commit!");
+  return `Found ${parts.join(", ")}`;
 }
 
 /**
@@ -182,57 +91,6 @@ export function printHeader(): void {
   console.log();
   console.log(chalk.bold("diffowl") + chalk.dim(" reviewing..."));
   console.log(chalk.dim("─".repeat(50)));
-  console.log();
-}
-
-/**
- * Print the review footer with summary
- */
-export function printFooter(report: ReviewReport, reportPath?: string): void {
-  console.log();
-  console.log(chalk.dim("─".repeat(50)));
-
-  let errors = 0;
-  let warnings = 0;
-  let infos = 0;
-
-  for (const finding of report.findings) {
-    switch (finding.severity) {
-      case "error":
-        errors++;
-        break;
-      case "warning":
-        warnings++;
-        break;
-      case "info":
-        infos++;
-        break;
-    }
-  }
-
-  const parts: string[] = [];
-  if (errors > 0) parts.push(chalk.red(`${errors} error${errors > 1 ? "s" : ""}`));
-  if (warnings > 0) parts.push(chalk.yellow(`${warnings} warning${warnings > 1 ? "s" : ""}`));
-  if (infos > 0) parts.push(chalk.blue(`${infos} suggestion${infos > 1 ? "s" : ""}`));
-
-  if (parts.length === 0) {
-    console.log(chalk.green("✓ No issues found. Clean commit!"));
-  } else {
-    console.log(`Found ${parts.join(", ")}`);
-  }
-
-  const notes = report.outsideChangedFiles?.length ?? 0;
-  if (notes > 0) {
-    console.log(
-      chalk.cyan(
-        `${notes} informational note${notes === 1 ? "" : "s"} in files outside this change; see the report.`,
-      ),
-    );
-  }
-
-  if (reportPath) {
-    console.log(chalk.dim(`Report saved: ${reportPath}`));
-  }
   console.log();
 }
 

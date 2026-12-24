@@ -19,7 +19,7 @@ import type {
   ReviewTargetKind,
 } from "../state/types.js";
 
-export const JSON_OUTPUT_SCHEMA_VERSION = 9 as const;
+export const JSON_OUTPUT_SCHEMA_VERSION = 10 as const;
 
 const ReviewOutputFormatSchema = z.preprocess(
   (value) => (value === undefined ? "text" : value),
@@ -193,7 +193,7 @@ export interface ReviewJsonExecutionV5 extends Omit<
   telemetry: ReviewJsonExecutionTelemetryV1;
 }
 
-export interface ReviewJsonDocumentV9 {
+export interface ReviewJsonDocumentV10 {
   schema_version: typeof JSON_OUTPUT_SCHEMA_VERSION;
   review: {
     id: string;
@@ -223,7 +223,6 @@ export interface ReviewJsonDocumentV9 {
     session_id: string;
     summary: string;
     status: ReviewJsonStatus;
-    report_path: string | null;
     skipped_reason: string | null;
   };
   findings: ReviewJsonFindingV2[];
@@ -267,14 +266,14 @@ export function parseReviewOutputFormat(
   throw new Error(`Invalid output format: ${String(value)}. Expected text or json.`);
 }
 
-export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJsonDocumentV9 {
+export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJsonDocumentV10 {
   const observations = selectJsonObservations(
     input.persisted.reconcile.observations,
     input.verbose,
   );
   const untracked = untrackedActionableFindings(input.persisted.actionableFindings);
 
-  const document: ReviewJsonDocumentV9 = {
+  const document: ReviewJsonDocumentV10 = {
     schema_version: JSON_OUTPUT_SCHEMA_VERSION,
     review: {
       id: input.review.id,
@@ -298,7 +297,6 @@ export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJson
       session_id: input.review.sessionId,
       summary: input.review.summary,
       status: reviewStatusFromPersisted(input.review, input.persisted),
-      report_path: input.review.reportPath,
       skipped_reason: input.review.skippedReason,
     },
     findings: [
@@ -325,7 +323,7 @@ export function buildReviewJsonDocument(input: BuildReviewJsonInput): ReviewJson
   return document;
 }
 
-export function renderReviewJsonDocument(document: ReviewJsonDocumentV9): string {
+export function renderReviewJsonDocument(document: ReviewJsonDocumentV10): string {
   return `${JSON.stringify(document)}\n`;
 }
 
@@ -347,7 +345,7 @@ export function renderJsonErrorDocument(
   return `${JSON.stringify(document)}\n`;
 }
 
-export async function writeReviewJsonSuccess(document: ReviewJsonDocumentV9): Promise<void> {
+export async function writeReviewJsonSuccess(document: ReviewJsonDocumentV10): Promise<void> {
   await writeFully(process.stdout, renderReviewJsonDocument(document));
 }
 

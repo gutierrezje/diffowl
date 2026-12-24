@@ -69,7 +69,6 @@ describe("human-gated Codex App Server live harness", () => {
       });
       expect(outcome.artifactPath).toMatch(/\.json$/);
       expect(await readFile(outcome.artifactPath, "utf8")).not.toContain("OPENAI_API_KEY");
-      expect(outcome.pipeline.reportPath).toBeTruthy();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

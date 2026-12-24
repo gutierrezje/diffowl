@@ -95,7 +95,7 @@ import {
 } from "./integrations/agent-path.js";
 import { installClaudeCodeHook } from "./integrations/claude-code.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
-import { printHeader, printFooter } from "./review/formatter.js";
+import { formatReview, printHeader } from "./review/formatter.js";
 import {
   getPersistedReview,
   loadFindingOccurrenceCounts,
@@ -547,7 +547,6 @@ program
           });
         } else {
           console.warn(chalk.yellow(outcome.summary));
-          if (outcome.reportPath) console.log(chalk.dim(`Report saved: ${outcome.reportPath}`));
         }
         if (options.hook) {
           await writeHookStatus(0, hookCommit);
@@ -580,7 +579,7 @@ program
           execution: outcome.execution,
         });
       } else {
-        printFooter(report, outcome.reportPath);
+        console.log(`${formatReview(report)}\n`);
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }
@@ -881,7 +880,7 @@ async function installPostCommitHookFromCli(): Promise<void> {
   console.log(chalk.dim(`Hook Node: ${await describeNodeRuntime(command.node)}`));
   console.log(chalk.dim(`Hook Entrypoint: ${command.cli}`));
   console.log(chalk.dim("Reviews will run automatically after each commit (non-blocking)"));
-  console.log(chalk.dim("Hook output: .diffowl/hook.log; reports: .diffowl/reviews/"));
+  console.log(chalk.dim("Review output: .diffowl/hook.log; findings: diffowl findings"));
 }
 
 function printAgentPathResult(result: AgentPathResult): void {

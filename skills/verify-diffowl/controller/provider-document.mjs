@@ -9,7 +9,6 @@ const ReviewDocumentSchema = z.object({
     effective_model: z.string().nullable(),
     target: z.object({ kind: z.enum(["staged", "commit", "last-commit", "base"]) }),
     session_id: z.string(),
-    report_path: z.string().nullable(),
   }),
 });
 

@@ -21,7 +21,7 @@ App Server child. Read the [shared evidence contract](../../../skills/verify-dif
    These runs snapshot Git before and after the turn. Drive execution-contract
    recipes manually through the shared evidence path.
 4. Inspect `codex receipt --run <run-id> --json` against the selected claim.
-   Successful reviews require matching JSON, report, database state, repository
+   Successful reviews require matching JSON, database state, repository
    safety, model provenance, and child teardown. Failure and cancellation recipes
    assert their own terminal outcomes. Manual recipes need a separate assessment.
 5. Use `console`, `wait-settle`, and `network-summary` for incomplete runs.

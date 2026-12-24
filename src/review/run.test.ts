@@ -76,7 +76,6 @@ describe("runReviewSkipChecks", () => {
     const outcome = await runReviewSkipChecks(skipInput(deps.executor), deps);
     expect(outcome.kind).toBe("continue");
     expect(deps.persistSkippedReview).not.toHaveBeenCalled();
-    expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
   });
 
   it("returns a non-persisted empty-diff outcome when persistence is not requested", async () => {
@@ -92,7 +91,6 @@ describe("runReviewSkipChecks", () => {
     expect(outcome.kind === "empty-diff" ? outcome.timings : null).not.toBe(inputTimings);
     expect(inputTimings).toEqual([{ phase: "preflight", label: "Preflight", ms: 1 }]);
     expect(deps.persistSkippedReview).not.toHaveBeenCalled();
-    expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
   });
 
   it("persists empty-diff skipped outcomes when requested", async () => {
@@ -103,7 +101,7 @@ describe("runReviewSkipChecks", () => {
       deps,
     );
 
-    expect(outcome).toMatchObject({ kind: "skipped", reason: "empty-diff", reportPath: null });
+    expect(outcome).toMatchObject({ kind: "skipped", reason: "empty-diff" });
     expect(deps.persistSkippedReview).toHaveBeenCalledWith(
       "/repo/.diffowl",
       expect.objectContaining({
@@ -122,7 +120,6 @@ describe("runReviewSkipChecks", () => {
         summary: "No staged changes to review.",
       }),
     );
-    expect(deps.writeMarkdownReport).not.toHaveBeenCalled();
   });
 
   it("persists empty branch diffs with their captured target identity", async () => {
@@ -135,7 +132,7 @@ describe("runReviewSkipChecks", () => {
       deps,
     );
 
-    expect(outcome).toMatchObject({ kind: "skipped", reason: "empty-diff", reportPath: null });
+    expect(outcome).toMatchObject({ kind: "skipped", reason: "empty-diff" });
     expect(deps.persistSkippedReview).toHaveBeenCalledWith(
       "/repo/.diffowl",
       expect.objectContaining({
@@ -152,7 +149,7 @@ describe("runReviewSkipChecks", () => {
     expect(deps.executor.execute).not.toHaveBeenCalled();
   });
 
-  it("writes a documentation-only skipped report and records its path", async () => {
+  it("records a documentation-only skipped review without coverage", async () => {
     const deps = makeDeps(
       makeSnapshot([
         { ...docFile(), additions: 4, deletions: 1 },
@@ -169,23 +166,13 @@ describe("runReviewSkipChecks", () => {
     expect(outcome).toMatchObject({
       kind: "skipped",
       reason: "documentation-only",
-      reportPath: "/repo/.diffowl/reviews/review.md",
     });
-    expect(deps.writeMarkdownReport).toHaveBeenCalledWith(
-      "/repo/.diffowl",
-      `### Summary
-Documentation-only changes detected. No code review performed.
-
-### Changed Files
-- README.md (+4/-1)
-- docs/usage.md (+12/-0)`,
-      expect.anything(),
-    );
     expect(outcome.kind === "skipped" ? outcome.timings : null).not.toBe(inputTimings);
     expect(inputTimings).toEqual([{ phase: "preflight", label: "Preflight", ms: 1 }]);
-    expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
-      reportPath: "/repo/.diffowl/reviews/review.md",
-    });
+    expect(deps.persistSkippedReview).toHaveBeenCalledWith(
+      "/repo/.diffowl",
+      expect.objectContaining({ skippedReason: "documentation-only", coverage: null }),
+    );
   });
 
   it("persists the commit captured by a doc-only snapshot", async () => {
@@ -208,30 +195,6 @@ Documentation-only changes detected. No code review performed.
         }),
       }),
     );
-    expect(deps.writeMarkdownReport).toHaveBeenCalledWith("/repo/.diffowl", expect.any(String), {
-      schema_version: 2,
-      review_id: "rev_1",
-      session_id: "",
-      project_root: "/repo",
-      target: {
-        kind: "commit",
-        ref: "HEAD~1",
-        base_commit: "first-parent",
-        merge_base_commit: null,
-        commit: "abc123",
-      },
-    });
-  });
-
-  it("records diagnostics and rethrows documentation-only report write failures", async () => {
-    const deps = makeDeps(makeSnapshot([docFile()]));
-    vi.mocked(deps.writeMarkdownReport).mockRejectedValue(new Error("disk full"));
-
-    await expect(runReviewSkipChecks(skipInput(deps.executor), deps)).rejects.toThrow("disk full");
-    expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
-      reportPath: null,
-      diagnostics: ["Report write failed: disk full"],
-    });
   });
 });
 
@@ -400,7 +363,6 @@ describe("runReviewPipeline", () => {
 
     expect(outcome).toMatchObject({
       kind: "completed",
-      reportPath: "/repo/.diffowl/reviews/review.md",
       sessionId: "session",
       effectiveModel: "resolved-model",
       execution: expect.objectContaining({
@@ -441,23 +403,18 @@ describe("runReviewPipeline", () => {
           telemetry: expect.objectContaining({ activePhase: "persistence" }),
         },
         findings: [kept],
+        diagnostics: ["excluded summary"],
+        coverage: {
+          inputVerified: true,
+          policySha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        },
       }),
     );
-    expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
-      reportPath: "/repo/.diffowl/reviews/review.md",
-      diagnostics: ["excluded summary"],
-      coverage: {
-        inputVerified: true,
-        policySha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-        untrackedActionableCount: 1,
-      },
-    });
   });
 
-  it("lists candidates outside the changed files in the report without making them findings", async () => {
+  it("returns candidates outside the changed files without making them findings", async () => {
     const deps = makeDeps(makeSnapshot([codeFile()]));
     deps.filterFindingsByChangedFiles = defaultReviewPipelineDeps.filterFindingsByChangedFiles;
-    deps.renderMarkdown = defaultReviewPipelineDeps.renderMarkdown;
     const kept = makeFinding("src/app.ts");
     const stale = {
       ...makeFinding("src/integrations/agent-path.ts"),
@@ -484,12 +441,7 @@ describe("runReviewPipeline", () => {
       "/repo/.diffowl",
       expect.objectContaining({ findings: [kept] }),
     );
-    const markdown = vi.mocked(deps.writeMarkdownReport).mock.calls[0]?.[1] ?? "";
-    const outsideSection = markdown.slice(markdown.indexOf("### Outside Changed Files"));
-    expect(outsideSection).toContain("**[WARNING] src/integrations/agent-path.ts:42**");
-    expect(outsideSection).toContain(stale.title);
-    expect(outsideSection).toContain(stale.body);
-    expect(markdown).not.toContain("### Suppressed Findings");
+    expect(outcome.kind === "completed" ? outcome.report.outsideChangedFiles : []).toEqual([stale]);
   });
 
   it("preserves the selected executor's assignment and runtime provenance", async () => {
@@ -551,31 +503,6 @@ describe("runReviewPipeline", () => {
         }),
       }),
     );
-  });
-
-  it("writes the exact commit comparison into report metadata", async () => {
-    const snapshot = {
-      ...makeSnapshot([codeFile()], { kind: "commit", ref: "merge-head" }),
-      baseCommit: "first-parent",
-      targetCommit: "merge-head",
-    };
-    const deps = makeDeps(snapshot);
-
-    await runReviewPipeline(skipInput(deps.executor), deps);
-
-    expect(deps.writeMarkdownReport).toHaveBeenCalledWith("/repo/.diffowl", "markdown", {
-      schema_version: 2,
-      review_id: "rev_1",
-      session_id: "session",
-      project_root: "/repo",
-      target: {
-        kind: "commit",
-        ref: "merge-head",
-        base_commit: "first-parent",
-        merge_base_commit: null,
-        commit: "merge-head",
-      },
-    });
   });
 
   it("passes the pipeline cancellation signal and status sink to its executor", async () => {
@@ -747,8 +674,6 @@ describe("runReviewPipeline", () => {
       "context-render",
       "executor",
       "persist-state",
-      "render-report",
-      "write-report",
       "model",
     ]);
     expect(deps.persistCanonicalReview).toHaveBeenCalledWith(
@@ -759,15 +684,28 @@ describe("runReviewPipeline", () => {
     );
   });
 
-  it("records diagnostics and rethrows completed-path report write failures", async () => {
-    const deps = makeDeps(makeSnapshot([codeFile()]));
-    vi.mocked(deps.writeMarkdownReport).mockRejectedValue(new Error("disk full"));
-
-    await expect(runReviewPipeline(skipInput(deps.executor), deps)).rejects.toThrow("disk full");
-    expect(deps.updatePersistedReview).toHaveBeenCalledWith("/repo/.diffowl", "rev_1", {
-      reportPath: null,
-      diagnostics: ["Report write failed: disk full"],
+  it("keeps findings but not coverage when the checkout cannot be read after the review", async () => {
+    const deps = makeDeps(makeSnapshot([codeFile()], { kind: "commit", ref: "abc123" }));
+    const finding = makeFinding("src/app.ts");
+    vi.mocked(deps.executor.execute).mockResolvedValue({
+      review: { report: { summary: "summary", findings: [finding] }, sessionId: "session" },
+      timings: [],
+      runtimeProvenance: completedRuntimeProvenance("session"),
     });
+    vi.mocked(deps.readReviewCheckout)
+      .mockResolvedValueOnce({ head: "abc123", status: "" })
+      .mockRejectedValueOnce(new Error("checkout is gone"));
+
+    await runReviewPipeline(skipInput(deps.executor), deps);
+
+    expect(deps.persistCanonicalReview).toHaveBeenCalledWith(
+      "/repo/.diffowl",
+      expect.objectContaining({
+        findings: [finding],
+        coverage: expect.objectContaining({ inputVerified: false }),
+        diagnostics: [expect.stringContaining("its input is unverified")],
+      }),
+    );
   });
 
   it("qualifies same-named methods by their enclosing class in persistence context", async () => {

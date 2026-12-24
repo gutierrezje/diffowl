@@ -111,6 +111,7 @@ describe("review operation persistence", () => {
       diagnostics: [],
       timings: [],
       findings: [],
+      coverage: null,
     });
     await persistReviewExecutionAttempt(dir, {
       operation,
@@ -130,6 +131,7 @@ describe("review operation persistence", () => {
       diagnostics: [],
       timings: [],
       findings: [],
+      coverage: null,
     });
     await persistReviewExecutionAttempt(dir, {
       operation: capturedOperation("op_skipped"),
@@ -361,6 +363,7 @@ describe("review operation persistence", () => {
       diagnostics: [],
       timings: [],
       findings: [],
+      coverage: null,
     });
     await expect(
       persistCanonicalReview(dir, {
@@ -370,6 +373,7 @@ describe("review operation persistence", () => {
         diagnostics: [],
         timings: [],
         findings: [],
+        coverage: null,
       }),
     ).rejects.toThrow();
 
@@ -409,6 +413,7 @@ describe("review operation persistence", () => {
       diagnostics: [],
       timings: [],
       findings: [],
+      coverage: null,
     });
 
     const state = await openStateDatabase(dir);
@@ -444,6 +449,7 @@ describe("review operation persistence", () => {
       diagnostics: [],
       timings: [],
       findings: [],
+      coverage: null,
     });
 
     await expect(
@@ -454,6 +460,7 @@ describe("review operation persistence", () => {
         diagnostics: [],
         timings: [],
         findings: [],
+        coverage: null,
       }),
     ).rejects.toThrow();
 

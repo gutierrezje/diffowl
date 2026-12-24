@@ -422,7 +422,6 @@ async function runBaselineReview(
   return result;
 }
 
-/** Trials grade findings, not reports: no markdown is rendered and no report file is written. */
 function buildEvalPipelineDeps(
   onPersistInput: (findings: ReviewFinding[]) => void,
 ): ReviewPipelineDeps {
@@ -432,9 +431,6 @@ function buildEvalPipelineDeps(
       onPersistInput(input.findings);
       return defaultReviewPipelineDeps.persistCanonicalReview(diffOwlDir, input);
     },
-    renderMarkdown: () => "",
-    writeMarkdownReport: async () => "",
-    updatePersistedReview: async () => undefined,
   };
 }
 
