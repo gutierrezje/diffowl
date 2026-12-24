@@ -127,7 +127,8 @@ describe("Codex model lines", () => {
   });
 });
 
-describe("inspectCodexModelAvailability", () => {
+// macOS can hold the first launch of a new executable for seconds before it runs.
+describe("inspectCodexModelAvailability", { timeout: 20_000 }, () => {
   it("uses the configured executable and checks visible aliases and hidden pins", async () => {
     const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-catalog-"));
     const executable = join(directory, "codex.mjs");
@@ -167,6 +168,47 @@ describe("inspectCodexModelAvailability", () => {
         requests.some(({ method }) => method === "thread/start" || method === "turn/start"),
       ).toBe(false);
     } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an available model when Codex takes seconds to start", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-slow-"));
+    const executable = join(directory, "codex.mjs");
+    const fixture = new URL("./fixtures/mock-app-server.mjs", import.meta.url).href;
+    try {
+      await writeFile(
+        executable,
+        `#!${process.execPath}\nawait new Promise((resolve) => setTimeout(resolve, 3_000));\nawait import(${JSON.stringify(fixture)});\n`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("DIFFOWL_CODEX_EXECUTABLE", executable);
+      vi.stubEnv("MOCK_APP_SERVER_MODE", "catalog-inspect");
+      vi.stubEnv("MOCK_APP_SERVER_CATALOG", JSON.stringify([[entry("gpt-6-luna")]]));
+      await expect(inspectCodexModelAvailability("luna")).resolves.toBe("available");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("gives up on a Codex process that never replies", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-hung-"));
+    const executable = join(directory, "codex.mjs");
+    // Reach the deadline quickly instead of waiting it out.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => timeout(Math.min(ms, 200)));
+    try {
+      await writeFile(executable, `#!${process.execPath}\nsetInterval(() => {}, 1_000);\n`, {
+        mode: 0o755,
+      });
+      vi.stubEnv("DIFFOWL_CODEX_EXECUTABLE", executable);
+      await expect(inspectCodexModelAvailability("luna")).resolves.toBe("unverified");
+    } finally {
+      timeoutSpy.mockRestore();
       vi.unstubAllEnvs();
       await rm(directory, { recursive: true, force: true });
     }
