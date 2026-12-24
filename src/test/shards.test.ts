@@ -1,7 +1,7 @@
 import { globSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assignShards } from "./shards.js";
+import { assignShards, BalancedSequencer, sequencerFor } from "./shards.js";
 
 const projectRoot = join(import.meta.dirname, "../..");
 const files = globSync("src/**/*.test.ts", { cwd: projectRoot }).map((path) =>
@@ -31,4 +31,18 @@ describe("test shards", () => {
     ];
     expect(new Set(slowest.map(shardOf)).size).toBe(3);
   });
+
+  it("balances only sharded runs", () => {
+    expect(sequencerFor(["run", "--shard=1/3"])).toBe(BalancedSequencer);
+    expect(sequencerFor(["run", "--shard", "1/3"])).toBe(BalancedSequencer);
+    expect(sequencerFor(["run"])).toBeUndefined();
+  });
+
+  it.each(["--sequence.shuffle", "--sequence.shuffle.files", "--sequence.shuffle.files=true"])(
+    "leaves file order to Vitest with %s",
+    (flag) => {
+      expect(sequencerFor(["run", flag])).toBeUndefined();
+      expect(sequencerFor(["run", "--shard=1/3", flag])).toBeUndefined();
+    },
+  );
 });

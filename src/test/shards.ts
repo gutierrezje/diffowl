@@ -49,6 +49,17 @@ export function assignShards(paths: string[], count: number): string[][] {
   return shards.map((shard) => shard.paths);
 }
 
+/**
+ * The sequencer for a Vitest command line, or undefined for Vitest's own choice.
+ *
+ * Setting any sequencer makes Vitest ignore `--sequence.shuffle.files`, and it drops that option
+ * before a sequencer could read it. So balance only sharded runs that did not ask to shuffle.
+ */
+export function sequencerFor(argv: string[]): typeof BalancedSequencer | undefined {
+  const passed = (option: string) => argv.some((argument) => argument.startsWith(option));
+  return passed("--shard") && !passed("--sequence.shuffle") ? BalancedSequencer : undefined;
+}
+
 export class BalancedSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { shard } = this.ctx.config;
