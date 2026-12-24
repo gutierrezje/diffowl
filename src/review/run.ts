@@ -442,6 +442,7 @@ async function runReviewInCheckout(
   let reportPath: string;
   try {
     reportPath = await deps.writeMarkdownReport(
+      input.diffOwlDir,
       markdown,
       buildReportMetadata({
         operation,
@@ -635,6 +636,7 @@ export async function runReviewSkipChecks(
   });
   try {
     const reportPath = await deps.writeMarkdownReport(
+      input.diffOwlDir,
       buildSkippedReviewMarkdown(diff, summary),
       buildReportMetadata({
         operation,
@@ -669,7 +671,7 @@ function buildReportMetadata(input: {
   reviewId: string;
   sessionId: string;
   projectRoot: string;
-}): NonNullable<Parameters<typeof writeMarkdownReport>[1]> {
+}): NonNullable<Parameters<typeof writeMarkdownReport>[2]> {
   return {
     schema_version: REPORT_SCHEMA_VERSION,
     review_id: input.reviewId,
