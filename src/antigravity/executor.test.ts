@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,11 +11,20 @@ import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
+import { antigravityTemporaryRoot } from "../test/helpers.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
-import { getInstalledAntigravityVersion } from "./runtime.js";
+import * as runtime from "./runtime.js";
+import * as windowsProcesses from "./windows-processes.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
+const WINDOWS = process.platform === "win32";
+const temporaryRoot = antigravityTemporaryRoot();
+// Starting processes is slower on Windows, and each command adds a descendant check.
+const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
+const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
+vi.setConfig({ testTimeout: WINDOWS ? 90_000 : 5_000 });
+
 async function stagedSnapshot(root: string) {
   const index = await openStagedIndex(root);
   onTestFinished(index.dispose);
@@ -27,33 +36,13 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("refuses Windows before accessing the repository or starting the CLI", async () => {
-  const platform = process.platform;
-  Object.defineProperty(process, "platform", { value: "win32" });
-  try {
-    const executor = createAntigravityReviewExecutor({ model: "gemini-4-neon-high" });
-    await expect(
-      executor.execute({
-        review: {
-          target: { kind: "staged" },
-          directory: "/missing/repository",
-          config: DiffOwlConfigSchema.parse({}),
-          depth: "shallow",
-        },
-      }),
-    ).rejects.toThrow("Windows");
-  } finally {
-    Object.defineProperty(process, "platform", { value: platform });
-  }
-});
-
-describe.skipIf(process.platform === "win32")("Antigravity review executor", () => {
+describe("Antigravity review executor", () => {
   it("reports the configured executable version", async () => {
     const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
-    expect(await getInstalledAntigravityVersion()).toBe(process.versions.node);
+    expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
     setTemporaryRoot(setup.directory);
-    expect(await getInstalledAntigravityVersion()).toBeNull();
+    expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
@@ -111,73 +100,82 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await expect(stat(request.cwd)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("searches and reads only eligible Git blobs, preserving the evidence through repair", async () => {
-    const setup = await repository();
-    const { root, directory } = setup;
-    const git = (...args: string[]) => execa("git", args, { cwd: directory });
-    const put = (path: string, content: string) => writeFile(join(directory, path), content);
-    const forbidden = "PRICE_CONTRACT forbidden";
-    await put("../outside.ts", forbidden);
-    await symlink("../outside.ts", join(directory, "link.ts"));
-    await put(".gitignore", "ignored.ts\n");
-    await put("ignored.ts", forbidden);
-    await put(".env", forbidden);
-    await put("AGENTS.md", forbidden);
-    await put("excluded.test.ts", forbidden);
-    await put("component.svelte", forbidden);
-    await put("interface.pyi", forbidden);
-    await put("view.vue", forbidden);
-    await put("credentials.json", forbidden);
-    await put("secrets.ts", forbidden);
-    await put("oversized.ts", forbidden.padEnd(600_000, "x"));
-    await put("binary.ts", forbidden + "\0");
-    await writeFile(
-      join(directory, "invalid.ts"),
-      Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
-    );
-    // Later copies of the first hit must not crowd the contract out of the search window.
-    await put("a.ts", "PRICE_CONTRACT");
-    for (let i = 0; i < 16; i++) await put(`z${i}.ts`, "PRICE_CONTRACT");
-    await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
-    await git("add", ".");
-    await git(
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "commit",
-      "-qm",
-      "initial",
-    );
-    const { stdout: sha } = await git("rev-parse", "HEAD");
-    await git("rm", "-q", "contract-base.ts");
-    await put("contract-new.ts", "PRICE_CONTRACT\nproof=staged");
-    await git("add", "contract-new.ts");
-    await put("contract-new.ts", forbidden);
-    await put("untracked.ts", forbidden);
-    const evidence = join(root, "request.json");
-    for (const [snapshot, expected] of [
-      [await stagedSnapshot(directory), "staged"],
-      [await loadReviewSnapshot(directory, { kind: "commit", ref: sha }), "committed"],
-    ] as const) {
-      const result = await run(
-        setup,
-        "explore",
-        { MOCK_AGY_EVIDENCE: evidence },
-        { depth: "default", snapshot },
+  it(
+    "searches and reads only eligible Git blobs, preserving the evidence through repair",
+    async () => {
+      const setup = await repository();
+      const { root, directory } = setup;
+      const git = (...args: string[]) => execa("git", args, { cwd: directory });
+      const put = (path: string, content: string) => writeFile(join(directory, path), content);
+      const forbidden = "PRICE_CONTRACT forbidden";
+      await put("../outside.ts", forbidden);
+      await put(".gitignore", "ignored.ts\n");
+      await put("ignored.ts", forbidden);
+      await put(".env", forbidden);
+      await put("AGENTS.md", forbidden);
+      await put("excluded.test.ts", forbidden);
+      await put("component.svelte", forbidden);
+      await put("interface.pyi", forbidden);
+      await put("view.vue", forbidden);
+      await put("credentials.json", forbidden);
+      await put("secrets.ts", forbidden);
+      await put("oversized.ts", forbidden.padEnd(600_000, "x"));
+      await put("binary.ts", forbidden + "\0");
+      await writeFile(
+        join(directory, "invalid.ts"),
+        Buffer.concat([Buffer.from(forbidden), Buffer.of(0xff)]),
       );
-      expect(result.review.report.summary).toBe(expected);
-      const request = JSON.parse(await readFile(evidence, "utf8"));
-      expect(request.prompt.message.content).not.toContain("forbidden");
-      expect(request.prompt.message.content).not.toContain("outside.ts:1");
-      expect(request.prompt.message.content).toContain("Previous review document:");
-      expect(request.instructions).toContain("tools: [finish]");
-      expect(request.instructions).not.toContain("proof=");
-      expect(
-        JSON.parse(request.args[request.args.indexOf("--settings") + 1]).permissions.deny,
-      ).toContain("read_file(*)");
-    }
-  }, 20_000);
+      // Later copies of the first hit must not crowd the contract out of the search window.
+      await put("a.ts", "PRICE_CONTRACT");
+      for (let i = 0; i < 16; i++) await put(`z${i}.ts`, "PRICE_CONTRACT");
+      await put("contract-base.ts", "PRICE_CONTRACT\nproof=committed");
+      await git("add", ".");
+      // Windows needs extra privileges to create a symlink on disk. Git can record one without it.
+      const link = await execa("git", ["hash-object", "-w", "--stdin"], {
+        cwd: directory,
+        input: "../outside.ts",
+      });
+      await git("update-index", "--add", "--cacheinfo", `120000,${link.stdout},link.ts`);
+      await git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "initial",
+      );
+      const { stdout: sha } = await git("rev-parse", "HEAD");
+      await git("rm", "-q", "contract-base.ts");
+      await put("contract-new.ts", "PRICE_CONTRACT\nproof=staged");
+      await git("add", "contract-new.ts");
+      await put("contract-new.ts", forbidden);
+      await put("untracked.ts", forbidden);
+      const evidence = join(root, "request.json");
+      for (const [snapshot, expected] of [
+        [await stagedSnapshot(directory), "staged"],
+        [await loadReviewSnapshot(directory, { kind: "commit", ref: sha }), "committed"],
+      ] as const) {
+        const result = await run(
+          setup,
+          "explore",
+          { MOCK_AGY_EVIDENCE: evidence },
+          { depth: "default", snapshot },
+        );
+        expect(result.review.report.summary).toBe(expected);
+        const request = JSON.parse(await readFile(evidence, "utf8"));
+        expect(request.prompt.message.content).not.toContain("forbidden");
+        expect(request.prompt.message.content).not.toContain("outside.ts:1");
+        expect(request.prompt.message.content).toContain("Previous review document:");
+        expect(request.instructions).toContain("tools: [finish]");
+        expect(request.instructions).not.toContain("proof=");
+        expect(
+          JSON.parse(request.args[request.args.indexOf("--settings") + 1]).permissions.deny,
+        ).toContain("read_file(*)");
+      }
+    },
+    LONG_TEST_MS,
+  );
 
   it.each(["restage", "commit", "intent-to-add"])(
     "rejects a stale staged diff after %s",
@@ -217,76 +215,90 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     },
   );
 
-  it("requires an explicit final response and fits extra evidence around the complete diff", async () => {
-    const setup = await repository();
-    await writeFile(join(setup.directory, "sample.ts"), "start-of-excerpt" + "x".repeat(12_000));
-    await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
-    const snapshot = await stagedSnapshot(setup.directory);
-    const options = { depth: "default", snapshot } as const;
-    const repaired = await run(setup, "missing-requests", {}, options);
-    expect(repaired.review.report.summary).toBe("Repaired review");
-    const evidence = join(setup.root, "bounded.json");
-    const userPrompt = "Complete diff".padEnd(REVIEW_INPUT_LIMIT_CHARS - 400, "x");
-    await run(setup, "bounded", { MOCK_AGY_EVIDENCE: evidence }, { ...options, userPrompt });
-    const { prompt } = JSON.parse(await readFile(evidence, "utf8"));
-    expect(prompt.message.content.startsWith(userPrompt)).toBe(true);
-    expect(prompt.message.content).toContain("start-of-excerpt");
-    expect(prompt.message.content).toContain("truncated");
-    expect(prompt.message.content.length).toBeLessThanOrEqual(REVIEW_INPUT_LIMIT_CHARS);
-  }, 15_000);
+  it(
+    "requires an explicit final response and fits extra evidence around the complete diff",
+    async () => {
+      const setup = await repository();
+      await writeFile(join(setup.directory, "sample.ts"), "start-of-excerpt" + "x".repeat(12_000));
+      await execa("git", ["add", "sample.ts"], { cwd: setup.directory });
+      const snapshot = await stagedSnapshot(setup.directory);
+      const options = { depth: "default", snapshot } as const;
+      const repaired = await run(setup, "missing-requests", {}, options);
+      expect(repaired.review.report.summary).toBe("Repaired review");
+      const evidence = join(setup.root, "bounded.json");
+      const userPrompt = "Complete diff".padEnd(REVIEW_INPUT_LIMIT_CHARS - 400, "x");
+      await run(setup, "bounded", { MOCK_AGY_EVIDENCE: evidence }, { ...options, userPrompt });
+      const { prompt } = JSON.parse(await readFile(evidence, "utf8"));
+      expect(prompt.message.content.startsWith(userPrompt)).toBe(true);
+      expect(prompt.message.content).toContain("start-of-excerpt");
+      expect(prompt.message.content).toContain("truncated");
+      expect(prompt.message.content.length).toBeLessThanOrEqual(REVIEW_INPUT_LIMIT_CHARS);
+    },
+    LONG_TEST_MS,
+  );
 
-  it("keeps numbered excerpts and lets the reviewer finish after the last batch", async () => {
-    const setup = await repository();
-    const snapshot = await stagedSnapshot(setup.directory);
-    const evidence = join(setup.root, "last-batch.json");
-    const turns: number[] = [];
-    const phases: string[] = [];
-    const sessions: string[] = [];
-    const result = await run(
-      setup,
-      "last-batch",
-      { MOCK_AGY_EVIDENCE: evidence },
-      {
-        depth: "default",
-        snapshot,
-        onTelemetry(event) {
-          if (event.type !== "phase") return;
-          if (event.phase === "turn-start") turns.push(event.attempt!);
-          if (event.phase === "validation-repair" || event.phase === "tool-activity")
-            phases.push(event.phase);
+  it(
+    "keeps numbered excerpts and lets the reviewer finish after the last batch",
+    async () => {
+      const setup = await repository();
+      const snapshot = await stagedSnapshot(setup.directory);
+      const evidence = join(setup.root, "last-batch.json");
+      const turns: number[] = [];
+      const phases: string[] = [];
+      const sessions: string[] = [];
+      const result = await run(
+        setup,
+        "last-batch",
+        { MOCK_AGY_EVIDENCE: evidence },
+        {
+          depth: "default",
+          snapshot,
+          onTelemetry(event) {
+            if (event.type !== "phase") return;
+            if (event.phase === "turn-start") turns.push(event.attempt!);
+            if (event.phase === "validation-repair" || event.phase === "tool-activity")
+              phases.push(event.phase);
+          },
+          onProgress(event) {
+            if (event.type === "session") sessions.push(event.message);
+          },
         },
-        onProgress(event) {
-          if (event.type === "session") sessions.push(event.message);
-        },
-      },
-    );
-    expect(turns).toEqual([1, 2, 3, 4, 5]);
-    expect(phases).toEqual([
-      "tool-activity",
-      "tool-activity",
-      "tool-activity",
-      "validation-repair",
-      "validation-repair",
-    ]);
-    expect(sessions).toHaveLength(1);
-    expect(result.review.report.summary).toBe("Repaired review");
-    const request = JSON.parse(await readFile(evidence, "utf8"));
-    const args = request.args;
-    const prompt = request.prompt.message.content;
-    expect(Number.parseInt(args[args.indexOf("--print-timeout") + 1], 10)).toBeLessThan(5);
-    expect(prompt).toContain("exploration limit");
-    expect(prompt.match(/1: export const value = 1;/g)).toHaveLength(3);
-    expect(prompt).toContain('"line":2},"matches":[]');
-  }, 15_000);
+      );
+      expect(turns).toEqual([1, 2, 3, 4, 5]);
+      expect(phases).toEqual([
+        "tool-activity",
+        "tool-activity",
+        "tool-activity",
+        "validation-repair",
+        "validation-repair",
+      ]);
+      expect(sessions).toHaveLength(1);
+      expect(result.review.report.summary).toBe("Repaired review");
+      const request = JSON.parse(await readFile(evidence, "utf8"));
+      const args = request.args;
+      const prompt = request.prompt.message.content;
+      expect(Number.parseInt(args[args.indexOf("--print-timeout") + 1], 10)).toBeLessThan(
+        TIMEOUT_SECONDS,
+      );
+      expect(prompt).toContain("exploration limit");
+      expect(prompt.match(/1: export const value = 1;/g)).toHaveLength(3);
+      expect(prompt).toContain('"line":2},"matches":[]');
+    },
+    LONG_TEST_MS,
+  );
 
-  it("never publishes an unfinished request loop as an empty review", async () => {
-    const setup = await repository();
-    const snapshot = await stagedSnapshot(setup.directory);
-    await expect(run(setup, "endless", {}, { depth: "default", snapshot })).rejects.toThrow(
-      "exploration limit",
-    );
-    await expect(run(setup, "endless")).rejects.toThrow("after 3 attempts");
-  }, 15_000);
+  it(
+    "never publishes an unfinished request loop as an empty review",
+    async () => {
+      const setup = await repository();
+      const snapshot = await stagedSnapshot(setup.directory);
+      await expect(run(setup, "endless", {}, { depth: "default", snapshot })).rejects.toThrow(
+        "exploration limit",
+      );
+      await expect(run(setup, "endless")).rejects.toThrow("after 3 attempts");
+    },
+    LONG_TEST_MS,
+  );
 
   it("refuses global hooks, plugins, or MCP configuration without reading or changing it", async () => {
     const setup = await repository();
@@ -296,6 +308,16 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await writeFile(hooks, "synthetic configuration\n");
     await expect(run(setup, "success")).rejects.toThrow("global customization");
     expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+  });
+
+  // Git Bash sets HOME, but the CLI loads its profile from USERPROFILE on Windows.
+  it.runIf(WINDOWS)("checks the profile the CLI loads when HOME differs", async () => {
+    const setup = await repository();
+    await mkdir(join(setup.home, ".gemini"));
+    await writeFile(join(setup.home, ".gemini", "AGENTS.md"), "synthetic instructions\n");
+    await expect(run(setup, "success", { HOME: setup.root })).rejects.toThrow(
+      "global customization",
+    );
   });
 
   it("refuses customizations loaded from global discovery manifests", async () => {
@@ -393,24 +415,28 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     expect(await readFile(ignored, "utf8")).toBe("changed\n");
   });
 
-  it("allows a successful final repository check to use the review deadline", async () => {
-    const setup = await repository();
-    const capture = repositoryGuard.captureRepositoryState;
-    let snapshots = 0;
-    const spy = vi
-      .spyOn(repositoryGuard, "captureRepositoryState")
-      .mockImplementation(async (...args) => {
-        if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
-        return capture(...args);
-      });
-    try {
-      await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
-        review: { report: { summary: "Synthetic review" } },
-      });
-    } finally {
-      spy.mockRestore();
-    }
-  }, 20_000);
+  it(
+    "allows a successful final repository check to use the review deadline",
+    async () => {
+      const setup = await repository();
+      const capture = repositoryGuard.captureRepositoryState;
+      let snapshots = 0;
+      const spy = vi
+        .spyOn(repositoryGuard, "captureRepositoryState")
+        .mockImplementation(async (...args) => {
+          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
+          return capture(...args);
+        });
+      try {
+        await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
+          review: { report: { summary: "Synthetic review" } },
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    LONG_TEST_MS,
+  );
 
   it("checks for changes when cancelled during the final snapshot", async () => {
     const setup = await repository();
@@ -448,13 +474,13 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
         { MOCK_AGY_EVIDENCE: path },
         {
           signal: controller.signal,
-          timeout: termination === "timeout" ? 3 : 5,
+          timeout: (termination === "timeout" ? 3 : 5) * (WINDOWS ? 6 : 1),
         },
       );
       const outcome = pending.catch((error: Error) => error);
       try {
         await vi.waitFor(async () => expect(await readFile(path, "utf8")).toBe("changed\n"), {
-          timeout: 2_500,
+          timeout: WINDOWS ? 20_000 : 2_500,
           interval: 20,
         });
         if (termination === "cancel") controller.abort();
@@ -486,7 +512,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     );
     try {
       const request = await vi.waitFor(async () => JSON.parse(await readFile(evidence, "utf8")), {
-        timeout: 3_000,
+        timeout: WINDOWS ? 20_000 : 3_000,
         interval: 20,
       });
       controller.abort();
@@ -498,12 +524,90 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     }
   });
 
+  it.runIf(WINDOWS).each(["tool", "hang"])(
+    "reports failed process cleanup along with why a %s review stopped",
+    async (mode) => {
+      const setup = await repository();
+      const controller = new AbortController();
+      const spy = vi
+        .spyOn(windowsProcesses, "stopWindowsDescendants")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockRejectedValue(new Error("synthetic cleanup failure"));
+      const options: Parameters<typeof run>[3] = { signal: controller.signal };
+      if (mode === "hang") options.onProgress = () => controller.abort();
+      try {
+        const error = await run(setup, mode, {}, options).catch((cause: Error) => cause);
+        expect(error).not.toBeInstanceOf(ReviewCancelledError);
+        expect(error).toMatchObject({
+          message: expect.stringMatching(
+            /(disallowed activity|cancelled).*synthetic cleanup failure/,
+          ),
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(WINDOWS)("reports failed process cleanup along with a changed repository", async () => {
+    const setup = await repository();
+    const spy = vi
+      .spyOn(windowsProcesses, "stopWindowsDescendants")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValue(new Error("synthetic cleanup failure"));
+    try {
+      await expect(
+        run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
+      ).rejects.toThrow(/sample\.ts\. Process cleanup failed: synthetic cleanup failure/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.runIf(WINDOWS)(
+    "keeps a failed process cleanup when the review is cancelled during workspace removal",
+    async () => {
+      const setup = await repository();
+      const controller = new AbortController();
+      const stop = vi
+        .spyOn(windowsProcesses, "stopWindowsDescendants")
+        .mockRejectedValue(new Error("synthetic cleanup failure"));
+      const remove = vi
+        .spyOn(runtime, "removeAntigravityWorkspace")
+        .mockImplementation(async () => controller.abort());
+      try {
+        await expect(
+          run(setup, "success", {}, { signal: controller.signal }),
+        ).rejects.toMatchObject({ message: expect.stringContaining("synthetic cleanup failure") });
+      } finally {
+        stop.mockRestore();
+        remove.mockRestore();
+      }
+    },
+  );
+
+  it("reports why the review failed when its workspace cannot be removed", async () => {
+    const setup = await repository();
+    const removal = new Error("synthetic removal failure");
+    const spy = vi.spyOn(runtime, "removeAntigravityWorkspace").mockRejectedValue(removal);
+    try {
+      await expect(run(setup, "signed-out")).rejects.toMatchObject({
+        message: expect.stringContaining("signed out"),
+        cause: removal,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("bounds all setup and review attempts with one timeout", async () => {
     const setup = await repository();
     await expect(run(setup, "hang", {}, { timeout: 1 })).rejects.toBeInstanceOf(ReviewTimeoutError);
   });
 
-  it.skipIf(process.platform === "win32")("stops a descendant left behind by the CLI", async () => {
+  it("stops a descendant left behind by the CLI", async () => {
     const setup = await repository();
     const evidence = join(setup.root, "pid");
     try {
@@ -527,8 +631,9 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
 });
 
 async function repository() {
-  const root = await mkdtemp(join(tmpdir(), "diffowl-agy-test-"));
+  const root = await mkdtemp(join(temporaryRoot, "diffowl-agy-test-"));
   roots.push(root);
+  if (temporaryRoot !== tmpdir()) setTemporaryRoot(root);
   const directory = join(root, "repo");
   const home = join(root, "home");
   await mkdir(directory);
@@ -565,7 +670,7 @@ function run(
   const review: ReviewOptions = {
     target: options.snapshot?.target ?? { kind: "staged" },
     directory: setup.directory,
-    config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? 5 },
+    config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? TIMEOUT_SECONDS },
     depth: options.depth ?? "shallow",
     localContext: "Synthetic local context",
   };

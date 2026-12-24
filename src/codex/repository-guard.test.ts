@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -286,6 +286,41 @@ describe("repository guard", () => {
     await prepare(directory);
     const comparison = compareRepositoryStates(before, await captureRepositoryState(directory));
     expect(comparison).toEqual({ kind: "changed", changedPaths: [expectedPath] });
+  });
+
+  // The extended prefix gives the path its own root, as a file on another drive has.
+  it.runIf(process.platform === "win32")(
+    "checks a preference file under another root",
+    async () => {
+      const directory = await repository();
+      const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+      repositories.push(outside);
+      const path = toNamespacedPath(join(outside, "preferences.yml"));
+      await writeFile(path, "before");
+      const options = { ignoredPaths: "metadata" as const, preferencePaths: [path] };
+      const before = await captureRepositoryState(directory, options);
+      await writeFile(path, "changed");
+      expect(
+        compareRepositoryStates(before, await captureRepositoryState(directory, options)),
+      ).toEqual({
+        kind: "changed",
+        changedPaths: [path],
+      });
+    },
+  );
+
+  it("notices when a linked preference can no longer be created at its target", async () => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    const path = join(outside, "preferences");
+    // Windows allows a junction without extra rights. Other platforms ignore the type.
+    await symlink(join(outside, "parent", "target"), path, "junction");
+    const options = { ignoredPaths: "metadata" as const, preferencePaths: [path] };
+    const before = await captureRepositoryState(directory, options);
+    await writeFile(join(outside, "parent"), "");
+    const after = await captureRepositoryState(directory, options);
+    expect(compareRepositoryStates(before, after).kind).toBe("changed");
   });
 
   it("hashes symlink text without following an outside target", async () => {

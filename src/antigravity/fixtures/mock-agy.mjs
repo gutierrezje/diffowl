@@ -69,6 +69,8 @@ if (args.includes("--version")) {
       cleanup: false,
       reject: false,
       stdio: "ignore",
+      // Windows stops a Node process's attached children when it exits.
+      detached: process.platform === "win32",
     });
     void child.catch(() => undefined);
     child.unref();

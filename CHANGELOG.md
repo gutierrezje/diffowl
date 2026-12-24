@@ -7,6 +7,14 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
+  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
+  temporary directory without agent configuration, and on Windows the default temporary
+  directory is inside your home directory. See the
+  [setup guide](docs/how-to.md#antigravity).
+
 ### Changed
 
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the

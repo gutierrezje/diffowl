@@ -25,9 +25,9 @@ describe("test shards", () => {
     const shardOf = (path: string) => shards.findIndex((shard) => shard.includes(path));
 
     const slowest = [
+      "src/antigravity/executor.test.ts",
       "src/cli.integration.test.ts",
       "src/review/context.test.ts",
-      "src/review/readiness.test.ts",
     ];
     expect(new Set(slowest.map(shardOf)).size).toBe(3);
   });

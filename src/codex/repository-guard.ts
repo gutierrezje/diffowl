@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
 import { lstat, readlink, stat } from "node:fs/promises";
-import { join, posix, relative } from "node:path";
+import { dirname, posix, relative, resolve } from "node:path";
 import { execa } from "execa";
 import {
   type ChildEnvironment,
@@ -230,7 +230,8 @@ async function hashPath(
   signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
-  const absolutePath = join(directory, path);
+  // A preference file on another Windows drive has no relative path and stays absolute.
+  const absolutePath = resolve(directory, path);
   try {
     if (mode !== "content") {
       const stats = await lstat(absolutePath, { bigint: true });
@@ -239,9 +240,10 @@ async function hashPath(
       if (mode === "preferences" && stats.isSymbolicLink()) {
         const target = await stat(absolutePath, { bigint: true })
           .then(fileMetadata)
-          .catch((error: NodeJS.ErrnoException) => {
-            if (isMissingFile(error)) return error.code;
-            throw error;
+          .catch(async (error: NodeJS.ErrnoException) => {
+            if (!isMissingFile(error)) throw error;
+            const link = resolve(dirname(absolutePath), await readlink(absolutePath));
+            return (await hasFileParent(link)) ? "ENOTDIR" : error.code;
           });
         metadata += `\0${target}`;
       }
@@ -257,9 +259,23 @@ async function hashPath(
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
     // A missing preference is valid, but a non-directory parent prevents loading it.
-    if (isMissingFile(error)) return digest(`${error.code}\0${status}`);
-    throw error;
+    if (!isMissingFile(error)) throw error;
+    const code =
+      mode === "preferences" && (await hasFileParent(absolutePath)) ? "ENOTDIR" : error.code;
+    return digest(`${code}\0${status}`);
   }
+}
+
+// Windows reports ENOENT for a path below a regular file, where POSIX reports ENOTDIR.
+async function hasFileParent(path: string): Promise<boolean> {
+  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+    try {
+      return !(await stat(parent)).isDirectory();
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+  }
+  return false;
 }
 
 function fileMetadata(stats: BigIntStats): string {

@@ -23,7 +23,7 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
-import { removeTempDir } from "./test/helpers.js";
+import { antigravityTemporaryRoot, removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { formatReview } from "./review/formatter.js";
@@ -693,90 +693,89 @@ describe("diffowl CLI", () => {
     30_000,
   );
 
-  it.skipIf(process.platform === "win32")(
-    "previews and runs a default-depth Antigravity alias through the CLI and the hook queue",
-    async () => {
-      const repo = await createRepo("diffowl-cli-agy-");
-      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
-      tempDirs.push(home);
-      const dir = join(repo, ".diffowl");
-      const evidence = join(home, "review.json");
-      const env = {
-        HOME: home,
-        USERPROFILE: home,
-        DIFFOWL_MODEL: "",
-        DIFFOWL_AUTHOR: "openai",
-        DIFFOWL_ANTIGRAVITY_EXECUTABLE: await createMockAntigravityExecutable(home, { evidence }),
-        DIFFOWL_CODEX_EXECUTABLE: join(home, "must-not-run"),
-      };
-      const run = (...args: string[]) =>
-        execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
-      await writeFile(join(repo, ".diffowl.yml"), "{}\n");
-      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
-      await stageCodeChange(repo);
-      await commitAll(repo, "initial");
-      await run("backend", "antigravity");
-      await run("model", "gemini-neon-high");
-      await run("reasoning", "high");
-      const preferences = await readFile(join(dir, "preferences.yml"), "utf8");
-      const preview = await run(
-        "reviewers",
-        "codex:luna",
-        "antigravity:gemini-neon-high",
-        "--format",
-        "json",
+  // Runs the CLI about a dozen times, which takes much longer on Windows.
+  it("previews and runs a default-depth Antigravity alias through the CLI and the hook queue", async () => {
+    const repo = await createRepo("diffowl-cli-agy-");
+    const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+    tempDirs.push(home);
+    const dir = join(repo, ".diffowl");
+    const evidence = join(home, "review.json");
+    const env = {
+      HOME: home,
+      USERPROFILE: home,
+      TEMP: home,
+      TMP: home,
+      DIFFOWL_MODEL: "",
+      DIFFOWL_AUTHOR: "openai",
+      DIFFOWL_ANTIGRAVITY_EXECUTABLE: await createMockAntigravityExecutable(home, { evidence }),
+      DIFFOWL_CODEX_EXECUTABLE: join(home, "must-not-run"),
+    };
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd: repo, env });
+    await writeFile(join(repo, ".diffowl.yml"), "{}\n");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await stageCodeChange(repo);
+    await commitAll(repo, "initial");
+    await run("backend", "antigravity");
+    await run("model", "gemini-neon-high");
+    await run("reasoning", "high");
+    const preferences = await readFile(join(dir, "preferences.yml"), "utf8");
+    const preview = await run(
+      "reviewers",
+      "codex:luna",
+      "antigravity:gemini-neon-high",
+      "--format",
+      "json",
+    );
+    expect(JSON.parse(preview.stdout).route).toMatchObject({
+      candidate: { backend: "antigravity", model: "gemini-neon-high" },
+      reason: "cross-family",
+    });
+    expect(
+      JSON.parse((await run("reviewers", "--author", "gemini", "--format", "json")).stdout).route
+        .candidate.backend,
+    ).toBe("codex");
+    expect(existsSync(evidence)).toBe(false);
+    const result = await run("review", "--format", "json");
+    expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
+      backend: "antigravity",
+      requested_model: "gemini-neon-high",
+      effective_model: null,
+      session_id: "agy-fixture-conversation",
+    });
+    const { args } = JSON.parse(await readFile(evidence, "utf8"));
+    expect(args).toContain("gemini-4-neon-high");
+    expect(JSON.parse(args[args.indexOf("--json-schema") + 1]).properties.requests).toBeDefined();
+    const lock = join(dir, "hook-review.lock");
+    await writeFile(lock, String(process.pid));
+    await run("hook-run");
+    await unlink(lock);
+    await execa(process.execPath, [cliPath, "hook-worker"], {
+      cwd: repo,
+      env: { ...env, DIFFOWL_AUTHOR: "gemini" },
+    });
+    const db = await openStateDatabase(dir);
+    try {
+      const rows = db.db
+        .prepare(
+          "SELECT backend, requested_model, reasoning_effort, terminal_outcome, json_extract(telemetry_json, '$.activity.status') AS activity FROM review_executions",
+        )
+        .all();
+      expect(rows).toEqual(
+        Array(2).fill({
+          backend: "antigravity",
+          requested_model: "gemini-neon-high",
+          reasoning_effort: "high",
+          activity: "active",
+          terminal_outcome: "completed",
+        }),
       );
-      expect(JSON.parse(preview.stdout).route).toMatchObject({
-        candidate: { backend: "antigravity", model: "gemini-neon-high" },
-        reason: "cross-family",
-      });
-      expect(
-        JSON.parse((await run("reviewers", "--author", "gemini", "--format", "json")).stdout).route
-          .candidate.backend,
-      ).toBe("codex");
-      expect(existsSync(evidence)).toBe(false);
-      const result = await run("review", "--format", "json");
-      expect(CliReviewDocumentSchema.parse(JSON.parse(result.stdout)).review).toMatchObject({
-        backend: "antigravity",
-        requested_model: "gemini-neon-high",
-        effective_model: null,
-        session_id: "agy-fixture-conversation",
-      });
-      const { args } = JSON.parse(await readFile(evidence, "utf8"));
-      expect(args).toContain("gemini-4-neon-high");
-      expect(JSON.parse(args[args.indexOf("--json-schema") + 1]).properties.requests).toBeDefined();
-      const lock = join(dir, "hook-review.lock");
-      await writeFile(lock, String(process.pid));
-      await run("hook-run");
-      await unlink(lock);
-      await execa(process.execPath, [cliPath, "hook-worker"], {
-        cwd: repo,
-        env: { ...env, DIFFOWL_AUTHOR: "gemini" },
-      });
-      const db = await openStateDatabase(dir);
-      try {
-        const rows = db.db
-          .prepare(
-            "SELECT backend, requested_model, reasoning_effort, terminal_outcome, json_extract(telemetry_json, '$.activity.status') AS activity FROM review_executions",
-          )
-          .all();
-        expect(rows).toEqual(
-          Array(2).fill({
-            backend: "antigravity",
-            requested_model: "gemini-neon-high",
-            reasoning_effort: "high",
-            activity: "active",
-            terminal_outcome: "completed",
-          }),
-        );
-      } finally {
-        closeStateDatabase(db);
-      }
-      await run("reviewers", "--reset");
-      expect(await readFile(join(dir, "preferences.yml"), "utf8")).toBe(preferences);
-    },
-    30_000,
-  );
+    } finally {
+      closeStateDatabase(db);
+    }
+    await run("reviewers", "--reset");
+    expect(await readFile(join(dir, "preferences.yml"), "utf8")).toBe(preferences);
+  }, 90_000);
 
   it("reports an environment-provided Cursor SDK key without displaying it", async () => {
     const repo = await createRepo("diffowl-cli-cursor-status-");

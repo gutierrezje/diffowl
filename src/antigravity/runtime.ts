@@ -1,13 +1,41 @@
-import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { createInterface } from "node:readline";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+import { CLEANUP_MS, stopWindowsDescendants } from "./windows-processes.js";
 
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
+export const MISSING_EXECUTABLE =
+  "Antigravity executable was not found. Install `agy` and ensure it is on PATH.";
+
+/** A command failed and DiffOwl could not confirm that its processes stopped. */
+export class AntigravityCleanupError extends AggregateError {
+  readonly cleanup: Error;
+
+  constructor(failure: Error, cleanup: Error) {
+    // The cleanup can itself be the only thing that failed.
+    const alone = failure === cleanup;
+    super(
+      alone ? [cleanup] : [failure, cleanup],
+      alone ? cleanup.message : `${failure.message} Process cleanup failed: ${cleanup.message}`,
+    );
+    this.cleanup = cleanup;
+  }
+}
 
 export interface AntigravityCommand {
   executable: string;
@@ -16,11 +44,50 @@ export interface AntigravityCommand {
 }
 
 export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): string {
-  return env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim() || "agy";
+  const executable = env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim() || "agy";
+  // Behind a command shim, DiffOwl could only track the shell and not the CLI it starts.
+  if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable))
+    throw new Error("Antigravity needs the native agy.exe on Windows, not a command shim.");
+  return executable;
+}
+
+// Execa would run a missing command, or one with a shim, through cmd.exe.
+async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+  const executable = getAntigravityExecutable();
+  if (process.platform !== "win32") return executable;
+  const file = extname(executable) ? executable : `${executable}.exe`;
+  // The command runs in a temporary workspace, so a relative override must be resolved here.
+  const candidates =
+    basename(file) === file
+      ? (env["PATH"] ?? "")
+          .split(delimiter)
+          .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
+          .filter(isAbsolute)
+          .map((directory) => join(directory, file))
+      : [resolve(file)];
+  for (const candidate of candidates) {
+    signal.throwIfAborted();
+    if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
+  }
+  throw new Error(MISSING_EXECUTABLE);
+}
+
+// Checking a PATH entry on an unreachable network drive can take a long time.
+function withAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolvePromise, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void work.then(resolvePromise, reject).finally(() => {
+      signal.removeEventListener("abort", abort);
+    });
+  });
 }
 
 export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const allowed = new Set([
+  const windows = process.platform === "win32";
+  // Windows variable names ignore case. PowerShell supplies Path, Git Bash supplies PATH.
+  const normalize = (key: string) => (windows ? key.toUpperCase() : key);
+  const names = [
     "PATH",
     "HOME",
     "USER",
@@ -36,19 +103,18 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
     "PATHEXT",
     "SystemRoot",
     "WINDIR",
-  ]);
+  ];
+  const allowed = new Map(names.map((name) => [normalize(name), name]));
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries({ ...process.env, ...overrides })) {
-    if (value !== undefined && (allowed.has(key) || key.startsWith("LC_"))) {
-      environment[key] = value;
-    }
+    const name = allowed.get(normalize(key)) ?? (key.startsWith("LC_") ? key : undefined);
+    if (value !== undefined && name) environment[name] = value;
   }
   environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
   return environment;
 }
 
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  if (process.platform === "win32") return null;
   try {
     const cwd = await createAntigravityWorkspace();
     try {
@@ -59,12 +125,13 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
         ["--version"],
         cwd,
         env,
-        AbortSignal.timeout(5_000),
+        // The check for leftover processes takes about a second on Windows.
+        AbortSignal.timeout(process.platform === "win32" ? 15_000 : 5_000),
       );
       if (result.failed) return null;
       return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
     } finally {
-      await rm(cwd, { recursive: true, force: true });
+      await removeAntigravityWorkspace(cwd);
     }
   } catch {
     return null;
@@ -81,6 +148,11 @@ export async function createAntigravityWorkspace(repository?: string) {
   }
   await checkAncestorCustomizations(root);
   return mkdtemp(join(root, "diffowl-agy-"));
+}
+
+export async function removeAntigravityWorkspace(directory: string): Promise<void> {
+  // Windows can briefly hold a directory open after the process using it exits.
+  await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 async function checkAncestorCustomizations(directory: string): Promise<void> {
@@ -105,7 +177,7 @@ async function checkAncestorCustomizations(directory: string): Promise<void> {
         throw new Error("Antigravity needs a temporary directory outside any Git worktree.");
       if (entry)
         throw new Error(
-          "Antigravity temporary workspace has inherited customizations. Set a clean temporary directory outside the repository.",
+          "Antigravity temporary workspace has inherited customizations. Set TEMP and TMP (TMPDIR on macOS and Linux) to a directory with no agent configuration in it or its parents.",
         );
     }
     if (dirname(current) === current) return;
@@ -122,30 +194,55 @@ export async function runCommand(
   onLine?: (line: string) => Promise<void>,
 ) {
   signal.throwIfAborted();
+  const windows = process.platform === "win32";
   const childOptions = {
     cwd,
     env,
     extendEnv: false,
     cancelSignal: signal,
     reject: false,
-    detached: true,
+    detached: !windows,
     buffer: !onLine,
     maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
     forceKillAfterDelay: 1_000,
     stderr: onLine ? ("ignore" as const) : ("pipe" as const),
   };
   if (input !== undefined) Object.assign(childOptions, { input });
-  const child = execa(
-    command?.executable ?? getAntigravityExecutable(),
-    [...(command?.prefixArgs ?? []), ...args],
-    childOptions,
-  );
+  const executable =
+    command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal));
+  signal.throwIfAborted();
+  const launchedAt = Date.now();
+  const child = execa(executable, [...(command?.prefixArgs ?? []), ...args], childOptions);
+  const startedAt = Date.now();
   const completion = child.then((exit) => exit);
   void completion.catch(() => undefined);
-  let stopping: Promise<void> | undefined;
+  let windowsCleanup: Promise<boolean> | undefined;
+  if (windows && child.pid !== undefined) {
+    const { pid } = child;
+    // Starts on exit, not when output ends: a leftover process can hold the output open.
+    windowsCleanup = new Promise<number>((resolve) => {
+      child.once("exit", () => resolve(Date.now()));
+    }).then((exitedAt) => stopWindowsDescendants({ pid, launchedAt, startedAt, exitedAt }));
+    // A process that could not be stopped may never close the output, so stop reading it.
+    void windowsCleanup.catch((error: Error) => {
+      child.stdout.destroy(error);
+      child.stderr?.destroy(error);
+    });
+  }
+  let stopping: Promise<unknown> | undefined;
   const stopGroup = () => {
     if (child.pid === undefined) return Promise.resolve();
-    stopping ??= stopProcessGroup(child.pid, completion);
+    if (windowsCleanup) {
+      child.kill("SIGKILL");
+      stopping ??= Promise.race([
+        windowsCleanup,
+        delay(CLEANUP_MS + 2_000, undefined, { ref: false }).then(() => {
+          throw new Error("Could not confirm Antigravity process shutdown.");
+        }),
+      ]);
+    } else {
+      stopping ??= stopProcessGroup(child.pid, completion);
+    }
     return stopping;
   };
   let rejectAbort: () => void = () => undefined;
@@ -188,9 +285,10 @@ export async function runCommand(
       }
     }
     const exit = await Promise.race([completion, aborted]);
-    if (child.pid !== undefined && processGroupAlive(child.pid)) {
-      throw new Error("Antigravity left running descendants in its process group after exit.");
-    }
+    const left = windowsCleanup
+      ? await windowsCleanup
+      : child.pid !== undefined && processGroupAlive(child.pid);
+    if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();
     return {
       failed: exit.failed,
@@ -200,14 +298,13 @@ export async function runCommand(
       stderr: exit.stderr ?? "",
     };
   } catch (error) {
-    const failure = signal.aborted ? signal.reason : error;
-    const cleanupError = await stopGroup().catch((cause: Error) => cause);
-    if (cleanupError) {
-      throw new AggregateError(
-        [failure, cleanupError],
-        `${failure instanceof Error ? failure.message : String(failure)} Process group cleanup failed: ${cleanupError.message}`,
-      );
-    }
+    const cause = signal.aborted ? signal.reason : error;
+    const failure = cause instanceof Error ? cause : new Error(String(cause));
+    const cleanupError = await stopGroup().then(
+      () => undefined,
+      (cause: Error) => cause,
+    );
+    if (cleanupError) throw new AntigravityCleanupError(failure, cleanupError);
     throw failure;
   } finally {
     signal.removeEventListener("abort", stop);
