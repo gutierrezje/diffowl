@@ -69,13 +69,21 @@ export class GitHubClient {
   }
 
   async listComments(pullRequest: PullRequest): Promise<IssueComment[]> {
-    const pages = await this.api(
-      pullRequest,
-      `/issues/${pullRequest.number}/comments?per_page=100`,
-      z.array(z.array(IssueCommentSchema)),
-      { flags: ["--paginate", "--slurp"] },
-    );
-    return pages.flat();
+    const { host, path } = repositoryOf(pullRequest);
+    // One comment per line. `--slurp` would return valid JSON, but gh before 2.48 lacks it.
+    const stdout = await this.run([
+      "api",
+      "--hostname",
+      host,
+      "--paginate",
+      "--jq",
+      ".[] | {id, body, user}",
+      `${path}/issues/${pullRequest.number}/comments?per_page=100`,
+    ]);
+    return stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => IssueCommentSchema.parse(JSON.parse(line)));
   }
 
   async createComment(pullRequest: PullRequest, body: string): Promise<string> {
@@ -106,8 +114,8 @@ export class GitHubClient {
     schema: z.ZodType<T>,
     { flags = [], input }: { flags?: string[]; input?: string } = {},
   ): Promise<T> {
-    const { host, owner, name } = repositoryOf(pullRequest);
-    const args = ["api", "--hostname", host, ...flags, `repos/${owner}/${name}${path}`];
+    const { host, path: repository } = repositoryOf(pullRequest);
+    const args = ["api", "--hostname", host, ...flags, `${repository}${path}`];
     return schema.parse(JSON.parse(await this.run(args, input)));
   }
 
@@ -148,5 +156,5 @@ function repositoryOf(pullRequest: PullRequest) {
   if (owner === undefined || name === undefined) {
     throw new Error(`GitHub returned an unexpected pull request URL: ${pullRequest.url}`);
   }
-  return { host, owner, name };
+  return { host, path: `repos/${owner}/${name}` };
 }

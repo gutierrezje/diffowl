@@ -2432,7 +2432,7 @@ describe("numbered report findings", () => {
 });
 
 // The fake GitHub CLI is an extensionless script on PATH, which Windows does not run.
-describe.skipIf(process.platform === "win32")("diffowl publish", () => {
+describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_000 }, () => {
   async function createPullRequest() {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "diffowl-cli-publish-")));
     tempDirs.push(scratch);

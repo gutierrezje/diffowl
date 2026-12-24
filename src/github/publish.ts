@@ -77,7 +77,12 @@ export async function publishBranchReview(
       if (!(await io.confirm({ body, url: pullRequest.url }))) return { kind: "declined" };
       // The prompt can stay open for a long time.
       const current = await github.getPullRequest(pullRequest.number);
-      if (current.state !== "OPEN" || current.headRefOid !== headCommit) {
+      if (
+        current.state !== "OPEN" ||
+        current.headRefOid !== headCommit ||
+        current.baseRefName !== pullRequest.baseRefName ||
+        (await github.getBaseCommit(current)) !== base
+      ) {
         throw new Error("The pull request changed while waiting. Publish again.");
       }
     }

@@ -42,8 +42,11 @@ if (endpoint.startsWith(`${repo}/git/ref/heads/`)) {
   reply({ object: { sha: state.branches[endpoint.slice(`${repo}/git/ref/heads/`.length)] } });
 }
 if (method === "GET" && endpoint === `${repo}/issues/7/comments?per_page=100`) {
+  if (flag("--jq") !== ".[] | {id, body, user}") fail(`unexpected call: ${args}`);
   // One comment per page, so a reader that stops at the first page fails.
-  reply(state.comments.length === 0 ? [[]] : state.comments.map((comment) => [comment]));
+  const pages = args.includes("--paginate") ? state.comments : state.comments.slice(0, 1);
+  process.stdout.write(pages.map((comment) => `${JSON.stringify(comment)}\n`).join(""));
+  process.exit(0);
 }
 const { body } = JSON.parse(readFileSync(0, "utf8"));
 if (method === "POST" && endpoint === `${repo}/issues/7/comments`) {
