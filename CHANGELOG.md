@@ -17,6 +17,14 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- DiffOwl reviews `.test` and `.spec` files by default. It used to skip them, so a
+  change that only weakened tests could pass `diffowl readiness` unread. Projects
+  whose `.diffowl.yml` still has the generated `exclude` list get the new default and
+  a notice. If you edited that list, remove `**/*.test.*` and `**/*.spec.*` yourself.
+  Reviews now include more code, including test snapshots, and open branches need a
+  new review after upgrading. To keep skipping tests, exclude `**/*.{test,spec}.*`.
+  A snapshot over 512 KiB, or a large one marked `-diff`, now blocks `ready`. Exclude
+  it, or set its `diff` attribute if Git hides the change.
 - DiffOwl no longer writes a Markdown report for each review. Text output now prints the
   summary, numbered findings with their IDs and full text, notes about files outside the change, and
   diagnostics. Hook reviews write the same text to `.diffowl/hook.log`. Existing files in
@@ -43,6 +51,15 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
+- On Windows, OpenCode reviews no longer fail before they start because the first
+  check of the server's process took more than 10 seconds. DiffOwl now finds the
+  process with `netstat` and allows a slow first check 30 seconds. If it still
+  times out, the error says so instead of asking whether PowerShell is installed.
+- On Windows, connections to the OpenCode server after the first are verified in about
+  50 ms instead of about two seconds. DiffOwl keeps one PowerShell process running to
+  check who owns the server, and still checks every new connection.
+- On Windows, `diffowl server stop` now finds the server when `netstat` prints
+  connection states in another language.
 - Hooks installed with Homebrew's Node or DiffOwl now keep working after `brew upgrade`.
   The Claude Code session hook stored a versioned path that the upgrade removed, and then
   failed at every session start. Run `diffowl agent-hook install --client claude` once in
@@ -60,6 +77,10 @@ increments that may include backward-compatible features and fixes.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The report notes how Codex ended. DiffOwl previously discarded the
   finished review and recorded it as failed.
+- On macOS, a Claude review that failed because the CLI left processes running could
+  report `kill EPERM` instead. It now says that descendants were left running.
+- A Claude review is now rejected when the CLI exits but leaves a process holding its
+  error output open. DiffOwl stopped that process but accepted the review.
 - Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
   To detect files changed during a review, DiffOwl ran several Git commands at once, and one
   could replace the Git index while another was opening it.

@@ -3,6 +3,11 @@ import { languageForPath } from "./language.js";
 
 const TEST_DIRECTORIES = new Set(["__tests__", "test", "tests", "spec", "specs"]);
 
+/** Whether a filename uses the `.test.` or `.spec.` convention. */
+export function isTestFile(path: string): boolean {
+  return /\.(?:test|spec)\.[^/]*$/.test(path);
+}
+
 /** Return a small set of conventional test paths for a repo-relative Git path. */
 export function testCandidates(path: string): string[] {
   const parts = path.split("/");
@@ -11,7 +16,7 @@ export function testCandidates(path: string): string[] {
   const base = posix.basename(filename, ext);
   const dir = posix.dirname(path);
   if (!ext || parts.slice(0, -1).some((part) => TEST_DIRECTORIES.has(part))) return [];
-  if (/\.(?:test|spec)(?:-d)?$/.test(base)) return [];
+  if (isTestFile(path) || /\.(?:test|spec)-d$/.test(base)) return [];
 
   switch (languageForPath(path)) {
     case "python": {

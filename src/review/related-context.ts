@@ -4,6 +4,7 @@ import type { ReviewContextSource } from "./context-source.js";
 import type { ChangedFileContext, RelatedFileContext } from "./context-types.js";
 import { codeLanguageForPath, languageForPath } from "./language.js";
 import { nearbyLines } from "./nearby.js";
+import { isTestFile } from "./related-tests.js";
 
 const MAX_CANDIDATES = 48;
 const MAX_CANDIDATE_BYTES = 128 * 1024;
@@ -38,7 +39,11 @@ export async function findRelatedExcerpts(
 ): Promise<{ excerpts: RelatedFileContext[]; omitted: number }> {
   if (!source.readCandidates) return { excerpts: [], omitted: 0 };
   const directories = new Map<string, Directory>();
-  for (const { file, content, astSymbols } of changed) {
+  // Paths sort price.test.vue before price.vue. Tests must not use up the identifier limit first.
+  const sourceFirst = [...changed].sort(
+    (a, b) => Number(isTestFile(a.file.path)) - Number(isTestFile(b.file.path)),
+  );
+  for (const { file, content, astSymbols } of sourceFirst) {
     if (file.status === "renamed" && include(file.oldPath))
       addSourcePath(directories, file.oldPath);
     if (file.status !== "deleted" && content.status !== "loaded") continue;
@@ -62,6 +67,8 @@ export async function findRelatedExcerpts(
         scope.filenames.size &&
         (sameStem || scope.extensions.has(ext) || codeLanguageForPath(path));
       if (!build && !sibling) continue;
+      // Conventional tests are paired by name. Others would take excerpts meant for source.
+      if (isTestFile(path)) continue;
       const group = build || sameStem ? preferred : siblings;
       if (group.length < MAX_CANDIDATES && include(path)) group.push(path);
     }

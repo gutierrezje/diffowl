@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listenerProcessId } from "./inspection.js";
 import { ensureServer, getServerHealth, getRunningServer } from "./server.js";
-import { fakeServeChild, netstatLine, useServerFixture, v1Health } from "./server.test-support.js";
+import {
+  fakeServeChild,
+  netstatConnection,
+  netstatLine,
+  useServerFixture,
+  v1Health,
+} from "./server.test-support.js";
 import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 
 const { mocks, dependencies, withListener, pidFile } = useServerFixture();
@@ -42,6 +49,36 @@ describe("Windows executable lifecycle", () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   });
 
+  it.each([
+    ["uses", "C:\\bin\\opencode.exe", 11111],
+    ["never overrides a refusal from", "", null],
+  ])("%s the owner helper", async (_kind, image, expected) => {
+    // The one-shot check would accept, so only the helper can refuse here.
+    const listener = {
+      ...withListener(),
+      windowsOpenCode: async () => "C:\\bin\\opencode.exe",
+      windowsProcessImage: async () => image,
+    };
+    for (const identity of ["owner", "installed"] as const) {
+      await expect(
+        listenerProcessId(4096, identity, listener, undefined, { pid: 11111, clientPort: 55555 }),
+      ).resolves.toBe(expected);
+    }
+  });
+
+  it("does not fall back when the owner helper fails", async () => {
+    const failure = new Error("helper stopped");
+    const listener = {
+      ...withListener(),
+      windowsProcessImage: async () => {
+        throw failure;
+      },
+    };
+    await expect(
+      listenerProcessId(4096, "owner", listener, undefined, { pid: 11111, clientPort: 55555 }),
+    ).rejects.toBe(failure);
+  });
+
   it("excludes implicit and relative Windows checkout paths from command lookup", async () => {
     const files = new Set(["opencode.exe", "repo\\opencode.exe", "C:\\bin\\opencode.cmd"]);
     const access = async (path: string) => {
@@ -58,47 +95,115 @@ describe("Windows executable lifecycle", () => {
     expect(() => windowsSystemTool("opencode")).toThrow("absolute");
   });
 
-  it("checks the Windows listener and connected socket in one process before health", async () => {
-    // Simulate a cold CIM query that outlasts the usual five-second connection budget.
+  const image = "C:\\bin\\opencode.exe";
+  const listening = "  TCP    127.0.0.1:4096    0.0.0.0:0    LISTENING    11111";
+  const connected = "  TCP    127.0.0.1:4096    127.0.0.1:55555    ESTABLISHED    11111";
+
+  /** Answers successive connection-table reads, repeating the last, and names the process image. */
+  function inspectWindows(...tables: string[][]) {
+    let reads = 0;
+    mocks.fetch.mockResolvedValue(v1Health("1.19.6"));
+    mocks.execa.mockImplementation(async (command) => {
+      if (command !== "netstat") return { stdout: image };
+      return { stdout: (tables[Math.min(reads++, tables.length - 1)] ?? []).join("\r\n") };
+    });
+    return getRunningServer(4096, { ...withListener(), execa: mocks.execa });
+  }
+
+  it("allows a cold first Windows check more than ten seconds", async () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
-      ms <= 5000 ? AbortSignal.abort() : timeout(ms),
+      ms <= 10_000 ? AbortSignal.abort() : timeout(ms),
     );
-    mocks.execa.mockResolvedValue({ stdout: "11111\r\nC:\\bin\\opencode.exe" });
-    mocks.fetch.mockResolvedValue(v1Health("1.19.6"));
 
-    const health = await getRunningServer(4096, {
-      ...withListener(),
-      execa: mocks.execa,
-    });
+    const health = await inspectWindows([listening, connected]);
 
-    expect(mocks.fetch.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
     expect(health?.listenerPid).toBe(11111);
-    expect(mocks.execa).toHaveBeenCalledOnce();
-    expect(mocks.execa).toHaveBeenCalledWith(
-      "powershell",
-      expect.arrayContaining([expect.stringMatching(/4096[\s\S]*55555/)]),
-      expect.objectContaining({ timeout: 10_000, cancelSignal: expect.any(AbortSignal) }),
-    );
+    expect(mocks.fetch.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
+  });
+
+  it.each([
+    ["a localized state", [[listening.replace("LISTENING", "ABHÖREN"), connected]]],
+    ["a connection that appears late", [[listening], [listening, connected]]],
+    [
+      "unrelated rows",
+      [
+        [
+          "  Proto  Local Address    Foreign Address    State    PID",
+          "  TCP    127.0.0.1:40960    0.0.0.0:0    LISTENING    22222",
+          "  TCP    127.0.0.1:55555    127.0.0.1:4096    ESTABLISHED    22222",
+          "  TCP    127.0.0.1:4096    127.0.0.1:50001    TIME_WAIT    0",
+          listening,
+          connected,
+        ],
+      ],
+    ],
+  ])("identifies the Windows listener with %s", async (_name, tables) => {
+    expect((await inspectWindows(...tables))?.listenerPid).toBe(11111);
+  });
+
+  it.each([
+    ["the connection belongs to another process", [listening, connected.replace("11111", "22222")]],
+    ["the connection never appears", [listening]],
+    ["nothing is listening", [connected]],
+    ["two processes are listening", [listening, listening.replace("11111", "22222"), connected]],
+    ["the listener accepts remote hosts", [listening.replace("127.0.0.1", "0.0.0.0"), connected]],
+  ])("sends nothing to a Windows listener when %s", async (_name, table) => {
+    await expect(inspectWindows(table)).rejects.toThrow("Could not verify the OpenCode listener");
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it("uses the normal Windows inspection deadline once health pins the listener", async () => {
-    const image = "C:\\bin\\opencode.exe";
-    mocks.execa.mockResolvedValue({ stdout: "11111\r\n" + image });
     mocks.fetch.mockResolvedValue({
       ok: true,
       json: async () => ({ healthy: true, version: "2.5.1", pid: 11111 }),
     });
+    const budgets: (number | undefined)[] = [];
+    const listener = withListener(image);
     const health = await getRunningServer(4096, {
-      ...withListener(),
+      ...listener,
       windowsOpenCode: async () => image,
-      execa: mocks.execa,
+      execa: (command, args, options) => {
+        budgets.push(options?.timeout);
+        return listener.execa(command, args, options);
+      },
     });
 
     expect(health?.listenerPid).toBe(11111);
-    expect(mocks.execa.mock.calls.map(([, , options]) => options?.timeout)).toEqual([
-      10_000, 5000, 5000,
-    ]);
+    const pinned = budgets.findIndex((budget) => budget === 5000);
+    expect(
+      budgets.slice(0, pinned).every((budget) => budget !== undefined && budget > 10_000),
+    ).toBe(true);
+    expect(pinned).toBeGreaterThan(0);
+    expect(budgets.slice(pinned).every((budget) => budget === 5000)).toBe(true);
+  });
+
+  it("says that a slow Windows check timed out instead of blaming the installation", async () => {
+    const expired = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    mocks.execa.mockRejectedValue(new Error("inspection cancelled", { cause: expired }));
+
+    const result = getRunningServer(4096, { ...withListener(), execa: mocks.execa });
+
+    await expect(result).rejects.toThrow(/timed out.*port 4096.*try again/i);
+    await expect(result).rejects.not.toThrow(/installed/);
+  });
+
+  it("says that the OpenCode 2 executable check timed out instead of asking for a password", async () => {
+    mocks.fetch.mockImplementation(async (url) => ({
+      ok: true,
+      json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 11111 } : null),
+    }));
+    const listener = withListener(image);
+    const result = getRunningServer(4096, {
+      ...listener,
+      // The executable check is the first inspection after both health requests.
+      execa: (command, args, options) =>
+        command === "powershell" && mocks.fetch.mock.calls.length === 2
+          ? Promise.reject(Object.assign(new Error("Command timed out"), { timedOut: true }))
+          : listener.execa(command, args, options),
+    });
+
+    await expect(result).rejects.toThrow(/timed out.*port 4096.*try again/i);
   });
 
   it("ends a stalled Windows PATH search at the verification deadline", async () => {
@@ -113,7 +218,7 @@ describe("Windows executable lifecycle", () => {
       () =>
         new Promise<void>((resolve) => {
           finishAccess = resolve;
-          queueMicrotask(() => timeout.abort(new Error("lookup expired")));
+          queueMicrotask(() => timeout.abort(new DOMException("lookup expired", "TimeoutError")));
         }),
     );
     const realpath = vi.fn(async (path: string) => path);
@@ -121,7 +226,12 @@ describe("Windows executable lifecycle", () => {
       ok: true,
       json: async () => (url.endsWith("/api/info") ? { version: "2.5.1", pid: 12345 } : null),
     }));
-    mocks.execa.mockResolvedValue({ stdout: "12345\r\nC:\\slow\\opencode.exe" });
+    mocks.execa.mockImplementation(async (command) => ({
+      stdout:
+        command === "netstat"
+          ? netstatConnection(4096, undefined, 12345)
+          : "C:\\slow\\opencode.exe",
+    }));
 
     const health = getServerHealth(
       4096,
@@ -133,7 +243,7 @@ describe("Windows executable lifecycle", () => {
       },
       caller.signal,
     );
-    await expect(health).resolves.toEqual({ healthy: false, authenticationRequired: true });
+    await expect(health).rejects.toThrow(/timed out.*port 4096/i);
     expect(caller.signal.aborted).toBe(false);
     expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 5000)).toHaveLength(1);
     expect(access).toHaveBeenCalledExactlyOnceWith("C:\\slow\\opencode.exe");
@@ -188,7 +298,11 @@ describe("Windows executable lifecycle", () => {
           started = true;
           return child;
         }
-        if (command === "powershell") return Promise.resolve({ stdout: `12345\r\n${executable}` });
+        if (command === "netstat")
+          return Promise.resolve({
+            stdout: started ? netstatConnection(4096, undefined, 12345) : "",
+          });
+        if (command === "powershell") return Promise.resolve({ stdout: executable });
         return Promise.resolve({ stdout: "" });
       });
 

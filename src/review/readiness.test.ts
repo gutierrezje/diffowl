@@ -38,6 +38,17 @@ import {
   useReadinessRepository,
 } from "./readiness.test-support.js";
 
+/** What `diffowl init` saved while test files were excluded by default. */
+const GENERATED_TEST_EXCLUDES = `exclude:
+  - "**/*.test.*"
+  - "**/*.spec.*"
+  - "**/*.lock"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/build/**"
+  - "**/.git/**"
+`;
+
 describe("review readiness", () => {
   useReadinessRepository();
 
@@ -99,11 +110,11 @@ describe("review readiness", () => {
     await mkdir(join(root, ".git", "info"), { recursive: true });
     await writeFile(join(root, ".git", "info", "attributes"), "price.ts diff=constant\n");
     await git("config", "diff.constant.textconv", "echo same; :");
-    await writeFile(join(root, "price.test.ts"), "export {};\n");
-    await git("add", "price.test.ts");
+    await writeFile(join(root, "price.lock"), "export {};\n");
+    await git("add", "price.lock");
     await git("commit", "-m", "add excluded test alongside price change");
     const patch = await git("diff", "--patch", "main", "HEAD");
-    expect(patch).toContain("diff --git a/price.test.ts");
+    expect(patch).toContain("diff --git a/price.lock");
     expect(patch).not.toContain("diff --git a/price.ts");
 
     await expect(pipelineReview()).rejects.toThrow(/missing.*patch.*textconv/i);
@@ -115,7 +126,7 @@ describe("review readiness", () => {
 
   it("reviews the removal when a file moves out of scope", async () => {
     await git("config", "diff.renames", "true");
-    await git("mv", "price.ts", "price.test.ts");
+    await git("mv", "price.ts", "price.lock");
     await git("commit", "-m", "move price into an excluded file");
 
     const result = await pipelineReview(
@@ -125,7 +136,7 @@ describe("review readiness", () => {
       async (_, __, context) => {
         expect(context).toContain("deleted file mode");
         expect(context).toContain("-export const price = 12;");
-        expect(context).not.toContain("### File Context: price.test.ts");
+        expect(context).not.toContain("### File Context: price.lock");
       },
     );
     if (result.kind !== "completed") throw new Error("Expected a review of the source deletion");
@@ -135,13 +146,39 @@ describe("review readiness", () => {
     });
   });
 
+  it.each([
+    ["the default policy", null],
+    ["the list DiffOwl used to write", GENERATED_TEST_EXCLUDES],
+  ])("sends a test-only change to the reviewer under %s", async (_, exclude) => {
+    if (exclude !== null) await writeFile(join(root, ".diffowl.yml"), exclude);
+    await writeFile(join(root, "price.test.ts"), "expect(price).toBe(12);\n");
+    await git("add", ".");
+    await git("commit", "-m", "add test");
+    const tested = await git("rev-parse", "HEAD");
+    await writeFile(join(root, "price.test.ts"), "expect(price).toBeDefined();\n");
+    await git("commit", "-am", "weaken test");
+
+    let reviewed = "";
+    const result = await pipelineReview(
+      [],
+      { kind: "base", ref: tested },
+      root,
+      async (_directory, _disposable, context) => {
+        reviewed = context ?? "";
+      },
+    );
+    expect(result.kind).toBe("completed");
+    expect(reviewed).toContain("-expect(price).toBe(12);");
+    expect(reviewed).not.toContain("Skipped by include/exclude rules");
+  });
+
   it("covers an excluded repair without covering an earlier code change", async () => {
     const checkpoint = await reviewBranch();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");
     await git("commit", "-am", "change price");
     const gap = await git("rev-parse", "HEAD");
-    await writeFile(join(root, "price.test.ts"), "export {};\n");
-    await git("add", "price.test.ts");
+    await writeFile(join(root, "price.lock"), "export {};\n");
+    await git("add", "price.lock");
     await git("commit", "-m", "add test");
     const repair = await pipelineReview([], { kind: "last-commit" });
     if (repair.kind !== "skipped") throw new Error("Expected a skipped review");
@@ -576,8 +613,8 @@ describe("review readiness", () => {
   });
 
   it("does not publish coverage for a cancelled file exclusion", async () => {
-    await writeFile(join(root, "price.test.ts"), "export {};\n");
-    await git("add", "price.test.ts");
+    await writeFile(join(root, "price.lock"), "export {};\n");
+    await git("add", "price.lock");
     await git("commit", "-m", "add test");
     const cancel = new AbortController();
     await expect(
