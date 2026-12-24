@@ -528,6 +528,10 @@ describe("readiness CLI", () => {
 });
 
 beforeAll(async () => {
+  // Commands such as `model` and `backend` start the reviewers' own tools. Point them at nothing, so
+  // no test depends on what this computer has installed. Tests that need a tool pass a fake one.
+  for (const tool of ["ANTIGRAVITY", "CLAUDE", "CODEX"])
+    vi.stubEnv(`DIFFOWL_${tool}_EXECUTABLE`, join(tmpdir(), "diffowl-tool-not-installed"));
   await execa("pnpm", ["run", "build"], { cwd: projectRoot });
 }, 30_000);
 
@@ -1180,7 +1184,11 @@ describe("diffowl CLI", () => {
       const runtime = `#!${process.execPath}\nrequire("node:fs").writeFileSync(process.env.MARKER, "started");\n`;
       await writeFile(join(bin, "opencode"), runtime, { mode: 0o755 });
       await writeFile(join(bin, "codex"), runtime, { mode: 0o755 });
-      const env = { PATH: bin, MARKER: marker };
+      const env = {
+        PATH: bin,
+        DIFFOWL_CODEX_EXECUTABLE: join(bin, "codex"),
+        MARKER: marker,
+      };
 
       await execa(process.execPath, [cliPath, "backend", "codex"], { cwd: repo, env });
       await execa(process.execPath, [cliPath, "backend", "--reset"], { cwd: repo, env });
