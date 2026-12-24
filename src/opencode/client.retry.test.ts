@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
 import { SchemaValidationError, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import type { ReviewProgressEvent } from "../review/types.js";
@@ -7,6 +7,9 @@ import { extractSessionMessageResult } from "./client.js";
 import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
 import { createOpenCodeReviewExecutor } from "./executor.js";
 import type { BoundaryValue } from "./wire.js";
+
+// Outlast the first Windows listener check, which this file runs for real.
+vi.setConfig({ testTimeout: 45_000 });
 
 const invalid = 'FINAL_REVIEW_JSON\n{"summary":7,"findings":[]}';
 const valid = (summary: string) =>
@@ -708,8 +711,8 @@ async function review(
   try {
     const config = DiffOwlConfigSchema.parse({
       server: { port: fixture.port, auto_start: false },
-      // The first verified connection can take over six seconds on Windows CI.
-      timeout: options.timeout ?? 12,
+      // The first verified connection can be slow on Windows CI.
+      timeout: options.timeout ?? 40,
     });
     const executor = createOpenCodeReviewExecutor(assignment);
     return await executor.execute({

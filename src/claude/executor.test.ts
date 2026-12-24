@@ -198,6 +198,109 @@ describe("Claude review executor", () => {
     }
   });
 
+  it("rejects a successful CLI process whose descendant only holds stderr open", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    const evidence = join(dirname(directory), `${basename(directory)}-stderr.txt`);
+    try {
+      await expect(
+        execute(directory, "descendant-stderr", { MOCK_CLAUDE_EVIDENCE: evidence }),
+      ).rejects.toThrow("descendants");
+      const pid = Number(await readFile(evidence, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      await rm(evidence, { force: true });
+    }
+  });
+
+  it("accepts a clean exit that a stalled event loop delivers after the close deadline", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    let stalled = false;
+    const executor = createClaudeReviewExecutor({
+      model: "sonnet",
+      command: {
+        executable: process.execPath,
+        prefixArgs: [fixture],
+        env: { MOCK_CLAUDE_MODE: "slow-exit" },
+      },
+      closeTimeoutMs: 250,
+    });
+    const result = await executor.execute({
+      review: {
+        target: { kind: "staged" },
+        directory,
+        config: DiffOwlConfigSchema.parse({}),
+        depth: "default",
+        onProgress: () => {
+          if (stalled) return;
+          stalled = true;
+          // Stall after stdout closes but before the CLI exits, until both events are overdue.
+          // Outside the timer phase, so Node runs the overdue deadline before it sees the exit.
+          const stall = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000);
+          setTimeout(() => setImmediate(stall), 50);
+        },
+      },
+    });
+    expect(stalled).toBe(true);
+    expect(result.review.sessionId).toBe("claude-fixture-session");
+  });
+
+  // macOS answers EPERM for a process group whose remaining members are already exiting.
+  it.each(["probe", "kill"] as const)(
+    "reports descendants when the group %s briefly returns EPERM",
+    async (step) => {
+      if (process.platform === "win32") return;
+      const directory = await repository();
+      const evidence = join(dirname(directory), `${basename(directory)}-eperm.txt`);
+      const kill = process.kill.bind(process);
+      let killed = false;
+      let denied = false;
+      const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (pid >= 0) return kill(pid, signal);
+        const deny = !denied && (step === "kill" ? signal === "SIGKILL" : killed);
+        if (signal === "SIGKILL") {
+          kill(pid, signal);
+          killed = true;
+        }
+        if (!deny) return signal === "SIGKILL" ? true : kill(pid, signal);
+        denied = true;
+        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      });
+      try {
+        await expect(
+          execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
+        ).rejects.toThrow("descendants");
+        expect(denied).toBe(true);
+        const pid = Number(await readFile(evidence, "utf8"));
+        expect(() => kill(pid, 0)).toThrow();
+      } finally {
+        spy.mockRestore();
+        await rm(evidence, { force: true });
+      }
+    },
+  );
+
+  it("reports EPERM when a live descendant cannot be signalled", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    const evidence = join(dirname(directory), `${basename(directory)}-denied.txt`);
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid >= 0) return kill(pid, signal);
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    try {
+      await expect(
+        execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
+      ).rejects.toMatchObject({ code: "EPERM" });
+    } finally {
+      spy.mockRestore();
+      kill(Number(await readFile(evidence, "utf8")), "SIGKILL");
+      await rm(evidence, { force: true });
+    }
+  });
+
   it.each(["timeout", "cancel"] as const)(
     "bounds %s when a descendant keeps the output pipe open",
     async (termination) => {

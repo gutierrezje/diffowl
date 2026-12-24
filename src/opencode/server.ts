@@ -11,8 +11,10 @@ import {
   inspectCommand,
   inspectServerArguments,
   installedVersion,
+  isTimeout,
   listenerProcessId,
   listenerTimeoutMs,
+  parseNetstat,
   resolveServerCommand,
   supportedMajor,
   versionPattern,
@@ -131,6 +133,7 @@ export async function getServerHealth(
   signal?.throwIfAborted();
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   let preserveListener = false;
+  let checkingExecutable = false;
   const probe: ListenerProbe = { signal };
   const unavailable = (): ServerHealth | null => {
     if (preserveListener) return denied;
@@ -183,9 +186,11 @@ export async function getServerHealth(
     let info = v2Info.safeParse(response.ok ? body : null);
     if (!challenge && !info.success) return unavailable();
     preserveListener = true;
+    checkingExecutable = true;
     const pid = await listenerProcessId(port, "installed", dependencies, signal, {
       pid: probe.pid,
     });
+    checkingExecutable = false;
     signal?.throwIfAborted();
     if (!pid) return denied;
     probe.pid = pid;
@@ -212,10 +217,17 @@ export async function getServerHealth(
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof DeletedListenerImageError) throw error;
-    if (probe.inspecting) {
-      const tool = process.platform === "win32" ? "PowerShell" : "lsof";
+    // An HTTP request can time out too, so only name the listener while inspecting it.
+    if ((probe.inspecting || checkingExecutable) && error instanceof Error && isTimeout(error)) {
       throw new Error(
-        `Could not verify the OpenCode listener on port ${port}. Check that ${tool} is installed and your account owns the loopback listener.`,
+        `Timed out identifying the process listening on port ${port}. The computer may be busy. Try again.`,
+        { cause: error },
+      );
+    }
+    if (probe.inspecting) {
+      const tools = process.platform === "win32" ? "netstat and PowerShell are" : "lsof is";
+      throw new Error(
+        `Could not verify the OpenCode listener on port ${port}. Check that ${tools} installed and your account owns the loopback listener.`,
         { cause: error },
       );
     }
@@ -545,31 +557,10 @@ async function findListenerPids(
 }
 
 function parseWindowsListeners(stdout: string, port: number): number[] {
-  const lines = stdout.split(/\r?\n/);
-  const pids = new Set<number>();
-
-  for (const line of lines) {
-    // Columns: Proto, Local Address, Foreign Address, State, PID. Only the local endpoint's
-    // complete port may match, so 4096 never selects 40960 or a foreign endpoint on 4096.
-    const parts = line.trim().split(/\s+/);
-    // `netstat -p tcpv6` labels IPv6 rows TCPv6; plain `-ano` rows are TCP with `[::]` endpoints.
-    if (parts.length < 5 || !/^TCP(v6)?$/i.test(parts[0] ?? "")) {
-      continue;
-    }
-    const localEndpoint = parts[1] ?? "";
-    const localPort = localEndpoint.slice(localEndpoint.lastIndexOf(":") + 1);
-    if (parts[3]?.toUpperCase() !== "LISTENING" || localPort !== String(port)) {
-      continue;
-    }
-
-    const pid = parseInt(parts[4] ?? "", 10);
-    if (!Number.isInteger(pid) || pid <= 0) {
-      continue;
-    }
-
-    pids.add(pid);
-  }
-  return [...pids];
+  // Match the complete port, so 4096 never selects 40960.
+  return parseNetstat(stdout)
+    .filter((row) => row.listening && row.pid > 0 && row.local.endsWith(`:${port}`))
+    .map((row) => row.pid);
 }
 
 function parsePids(stdout: string): number[] {

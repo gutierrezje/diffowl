@@ -355,19 +355,24 @@ async function runAttempt(
   }
   const closeTimeoutMs = options.closeTimeoutMs ?? 5_000;
   let exit: Awaited<typeof exitPromise>;
+  let forced = false;
   try {
     exit = await within(exitPromise, closeTimeoutMs);
   } catch {
-    if (child.pid !== undefined) await killTree(child.pid);
+    // After a stall this deadline can fire before an exit that already happened is delivered.
+    await delay(25);
+    forced = !exited;
+    if (forced && child.pid !== undefined) await killTree(child.pid);
     exit = await within(exitPromise, closeTimeoutMs);
   }
   if (child.pid !== undefined && process.platform !== "win32" && isAlive(-child.pid)) {
     await killTree(child.pid);
-    for (let attempt = 0; attempt < 10 && isAlive(-child.pid); attempt++) await delay(25);
     throw new Error("Claude CLI left running descendants after exit.");
   }
   if (failure) throw failure;
   signal.throwIfAborted();
+  // A CLI that succeeded but needed forced cleanup had a descendant holding its pipes open.
+  if (forced && !exit.failed) throw new Error("Claude CLI left running descendants after exit.");
   // Windows command lookup can fail through cmd.exe without an ENOENT code.
   if (
     exit.failed &&
@@ -414,6 +419,8 @@ function isAlive(pid: number): boolean {
     return true;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    // EPERM still proves the target exists. macOS also returns it for a group whose members are exiting.
+    if (error instanceof Error && "code" in error && error.code === "EPERM") return true;
     throw error;
   }
 }
@@ -428,11 +435,15 @@ async function killTree(pid: number): Promise<void> {
     });
     return;
   }
+  let killError: unknown;
   try {
     process.kill(-pid, "SIGKILL");
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+    killError = error;
   }
+  for (let attempt = 0; attempt < 10 && isAlive(-pid); attempt++) await delay(25);
+  // A refused signal matters only if the group outlives the time an exiting one needs to vanish.
+  if (killError && isAlive(-pid)) throw killError;
 }
 
 function claudeEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {

@@ -44,6 +44,12 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
+- On Windows, OpenCode reviews no longer fail before they start because the first
+  check of the server's process took more than 10 seconds. DiffOwl now finds the
+  process with `netstat` and allows a slow first check 30 seconds. If it still
+  times out, the error says so instead of asking whether PowerShell is installed.
+- On Windows, `diffowl server stop` now finds the server when `netstat` prints
+  connection states in another language.
 - Hooks installed with Homebrew's Node or DiffOwl now keep working after `brew upgrade`.
   The Claude Code session hook stored a versioned path that the upgrade removed, and then
   failed at every session start. Run `diffowl agent-hook install --client claude` once in
@@ -61,6 +67,13 @@ increments that may include backward-compatible features and fixes.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The report notes how Codex ended. DiffOwl previously discarded the
   finished review and recorded it as failed.
+- On macOS, a Claude review that failed because the CLI left processes running could
+  report `kill EPERM` instead. It now says that descendants were left running.
+- A Claude review is now rejected when the CLI exits but leaves a process holding its
+  error output open. DiffOwl stopped that process but accepted the review.
+- Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
+  To detect files changed during a review, DiffOwl ran several Git commands at once, and one
+  could replace the Git index while another was opening it.
 
 ## [0.6.0] - 2026-12-14
 
