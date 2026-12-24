@@ -60,6 +60,8 @@ The model can be an alias such as `sonnet` or a full model ID. See the [Claude a
 
 Antigravity reviews require a trusted installation of `agy`. DiffOwl checks that the CLI left nothing running before it accepts a review. On macOS and Linux it checks the CLI’s process group, so it cannot track helpers that detach into a separate session. On Windows it looks for processes the CLI started, which adds one or two seconds for each `agy` command, usually three per review. It cannot track a helper there once the process that started it has exited.
 
+On Windows, the directory that contains `agy.exe` must be on `PATH`. DiffOwl runs that file directly and does not use a wrapper such as `agy.cmd`, even if `agy` works in your terminal.
+
 Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
 
 It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. On Windows the default temporary directory is inside your home directory, so a `.agents` folder there blocks reviews. To review without changing your own profile, point `USERPROFILE`, `TEMP` and `TMP` at clean directories outside your home directory for that terminal. Windows keeps the `agy` sign-in when `USERPROFILE` changes.

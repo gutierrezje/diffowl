@@ -243,9 +243,8 @@ async function hashPath(
           .catch(async (error: NodeJS.ErrnoException) => {
             if (!isMissingFile(error)) throw error;
             if (process.platform !== "win32") return error.code;
-            return (await hasFileParent(await followLinks(absolutePath, signal)))
-              ? "ENOTDIR"
-              : error.code;
+            const end = await followLinks(absolutePath, signal);
+            return (await isBlockedByFile(dirname(end), signal)) ? "ENOTDIR" : error.code;
           });
         metadata += `\0${target}`;
       }
@@ -263,7 +262,9 @@ async function hashPath(
     // A missing preference is valid, but a non-directory parent prevents loading it.
     if (!isMissingFile(error)) throw error;
     const code =
-      mode === "preferences" && (await hasFileParent(absolutePath)) ? "ENOTDIR" : error.code;
+      mode === "preferences" && (await isBlockedByFile(dirname(absolutePath), signal))
+        ? "ENOTDIR"
+        : error.code;
     return digest(`${code}\0${status}`);
   }
 }
@@ -290,14 +291,28 @@ async function followLinks(path: string, signal?: AbortSignal): Promise<string> 
   return current;
 }
 
-// Windows reports ENOENT for a path below a regular file, where POSIX reports ENOTDIR.
-async function hasFileParent(path: string): Promise<boolean> {
-  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+/**
+ * Returns whether a regular file takes the place of a directory or one of its parents. Windows
+ * reports ENOENT for a path below a regular file, where POSIX reports ENOTDIR.
+ */
+async function isBlockedByFile(
+  directory: string,
+  signal?: AbortSignal,
+  seen = new Set<string>(),
+): Promise<boolean> {
+  for (let current = directory; current !== dirname(current); current = dirname(current)) {
+    // Links can lead back to a directory that was already checked.
+    if (seen.has(current)) return false;
+    seen.add(current);
     try {
-      return !(await stat(parent)).isDirectory();
+      return !(await stat(current)).isDirectory();
     } catch (error) {
       if (!isMissingFile(error)) throw error;
     }
+    if (process.platform !== "win32") continue;
+    // A link that leads nowhere is also missing, but its target can be blocked.
+    const end = await followLinks(current, signal);
+    if (end !== current) return isBlockedByFile(end, signal, seen);
   }
   return false;
 }

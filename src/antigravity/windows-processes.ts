@@ -48,7 +48,7 @@ $consoleHost = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
 while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $seen = [DateTimeOffset]::Now
   $children = @{}
-  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CreationDate FROM Win32_Process').Get()) {
+  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process').Get()) {
     if ($p.ProcessId -eq $PID) { continue }
     if (-not $p.CreationDate) {
       $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $null })
@@ -56,7 +56,8 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     }
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
-    $isHost = $p.ExecutablePath -eq $consoleHost
+    # Windows passes a handle to the hosts that it attaches. Any other host was started to run a command.
+    $isHost = $p.ExecutablePath -eq $consoleHost -and $p.CommandLine -match 'conhost\\.exe"?\\s+(0x|.*--server\\s+0x)'
     $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created; IsHost = $isHost })
   }
   $running = [Collections.ArrayList]@()
@@ -71,7 +72,8 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
-      if ($null -eq $child.From) { $unsure = $true }
+      # The parent may have exited while the list was read. Leave newer children for the next pass.
+      if ($null -eq $child.From -or $child.From -gt $seen) { $unsure = $true }
       elseif ($child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }

@@ -845,6 +845,34 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
+  // Neither Windows nor root is stopped by a read-only directory.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails when a runtime check leaves its workspace behind, after listing every backend",
+    async () => {
+      const repo = await createRepo("diffowl-cli-backend-check-");
+      const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+      tempDirs.push(home);
+      const executable = join(home, "agy");
+      const script = "#!/bin/sh\nmkdir sub && touch sub/file && chmod 500 sub && echo 1.5.32\n";
+      await writeFile(executable, script, { mode: 0o755 });
+      const env = { TMPDIR: home, DIFFOWL_ANTIGRAVITY_EXECUTABLE: executable };
+      try {
+        const result = await execa(process.execPath, [cliPath, "backend"], {
+          cwd: repo,
+          env,
+          reject: false,
+        });
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain("Antigravity runtime: check failed");
+        expect(result.stdout).toContain("Claude runtime:");
+        expect(result.stdout).toContain("Local preference:");
+        expect(result.stderr).toContain("sub");
+      } finally {
+        await execa("chmod", ["-R", "u+w", home]);
+      }
+    },
+  );
+
   it("explains tracked and local Husky hook ownership during installation", async () => {
     const repo = await realpath(await createRepo("diffowl-cli-husky-install-"));
     const huskyInternalDir = join(repo, ".husky", "_");

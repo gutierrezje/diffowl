@@ -1052,7 +1052,10 @@ program
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,
       );
-      if (error) console.error(chalk.red(`  ${error.message}`));
+      if (error) {
+        console.error(chalk.red(`  ${error.message}`));
+        process.exitCode = 1;
+      }
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
     exitOnceWritten();

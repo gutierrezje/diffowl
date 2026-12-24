@@ -325,6 +325,39 @@ describe("repository guard", () => {
     expect(compareRepositoryStates(before, after).kind).toBe("changed");
   });
 
+  it("notices when a preference below a link becomes blocked", async () => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    const link = join(outside, "link");
+    await symlink(join(outside, "parent", "target"), link, "junction");
+    const options = {
+      ignoredPaths: "metadata" as const,
+      preferencePaths: [join(link, "preferences")],
+    };
+    const before = await captureRepositoryState(directory, options);
+    await writeFile(join(outside, "parent"), "");
+    const after = await captureRepositoryState(directory, options);
+    expect(compareRepositoryStates(before, after).kind).toBe("changed");
+  });
+
+  it("handles a preference below links that lead to each other", async () => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    await symlink(join(outside, "b", "x"), join(outside, "a"), "junction");
+    await symlink(join(outside, "a", "x"), join(outside, "b"), "junction");
+    const options = {
+      ignoredPaths: "metadata" as const,
+      preferencePaths: [join(outside, "a", "preferences")],
+      signal: AbortSignal.timeout(10_000),
+    };
+    // Some systems reject such a loop and others call it missing. Neither may hang.
+    await captureRepositoryState(directory, options).catch((error: NodeJS.ErrnoException) => {
+      expect(error.code).toBe("ELOOP");
+    });
+  });
+
   // Windows needs extra rights for a relative link, and a junction cannot hold this target.
   it.skipIf(process.platform === "win32")(
     "handles a preference link that leads back to itself through a missing folder",
