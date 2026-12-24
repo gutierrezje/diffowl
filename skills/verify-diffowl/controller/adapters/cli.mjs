@@ -76,7 +76,6 @@ export const cliAdapter = {
         return {
           result: versionMatches && helpMatches ? "VERIFIED" : "NOT VERIFIED",
           behavior: versionMatches && helpMatches,
-          report: "not-required",
           database: "not-required",
           effectiveModel: null,
           observed: [
@@ -376,7 +375,6 @@ export const cliAdapter = {
         return {
           result: "INCONCLUSIVE",
           behavior: false,
-          report: "not-required",
           database: "not-required",
           effectiveModel: null,
           observed: [
@@ -405,7 +403,6 @@ function offlineResult({
     result:
       behavior && (database === true || database === "not-required") ? "VERIFIED" : "NOT VERIFIED",
     behavior,
-    report: "not-required",
     database,
     effectiveModel: null,
     sessionId: null,

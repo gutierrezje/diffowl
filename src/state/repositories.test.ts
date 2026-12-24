@@ -35,7 +35,6 @@ describe("review repository", () => {
         depth: "default",
         sessionId: "session-1",
         summary: "Looks good.",
-        reportPath: ".diffowl/reviews/latest.md",
         diagnostics: ["context warning"],
         timings: [{ phase: "total", label: "Total", ms: 42 }],
       });

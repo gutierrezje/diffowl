@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { ControllerError } from "../errors.mjs";
 import { parseReviewDocument } from "../provider-document.mjs";
-import { inspectPersistedProviderState, validateReviewReport } from "../provider-state.mjs";
+import { inspectPersistedProviderState } from "../provider-state.mjs";
 import { prepareReviewTarget, reviewTargetArguments, reviewTargetKind } from "../review-target.mjs";
 import { pathExists, runCommand } from "../system.mjs";
 
@@ -109,23 +109,18 @@ export const codexAdapter = {
       const cancellationObserved =
         captured.exitCode === 130 &&
         /cancel|interrupt/i.test(`${captured.stdout}\n${captured.stderr}`);
-      const databaseState = await inspectPersistedProviderState(
-        databasePath,
-        run.manifest.scratch,
-        {
-          backend: "codex",
-          requestedModel: options.model,
-          effectiveModel: null,
-          sessionId: null,
-          terminalOutcome: "cancelled",
-          targetKind: reviewTargetKind(featureId),
-          reportPath: null,
-        },
-      );
+      const databaseState = await inspectPersistedProviderState(databasePath, {
+        backend: "codex",
+        requestedModel: options.model,
+        effectiveModel: null,
+        sessionId: null,
+        terminalOutcome: "cancelled",
+        targetKind: reviewTargetKind(featureId),
+        reviewId: null,
+      });
       return {
         result: cancellationObserved && databaseState.agrees ? "VERIFIED" : "NOT VERIFIED",
         behavior: cancellationObserved,
-        report: "not-required",
         database: databaseState.agrees,
         effectiveBackend: "codex",
         effectiveModel: null,
@@ -160,31 +155,21 @@ export const codexAdapter = {
       document.review?.requested_model === options.model &&
       document.review?.target?.kind === expectedTarget &&
       document.review?.effective_model !== null;
-    const report = document
-      ? await validateReviewReport(run.manifest.scratch, document.review.report_path, {
-          reviewId: document.review.id,
-          sessionId: document.review.session_id,
-          targetKind: document.review.target.kind,
-        })
-      : null;
-    const reportPath = report?.path ?? null;
-    const reportPersisted = reportPath !== null;
     const databaseState = document
-      ? await inspectPersistedProviderState(databasePath, run.manifest.scratch, {
+      ? await inspectPersistedProviderState(databasePath, {
           backend: "codex",
           requestedModel: document.review.requested_model,
           effectiveModel: document.review.effective_model,
           sessionId: document.review.session_id,
           terminalOutcome: "completed",
           targetKind: document.review.target.kind,
-          reportPath,
+          reviewId: document.review.id,
         })
       : { present: databasePersisted, agrees: false, row: null, inspectionError: null };
-    const complete = structuredReview && reportPersisted && databaseState.agrees;
+    const complete = structuredReview && databaseState.agrees;
     return {
       result: complete ? "VERIFIED" : "NOT VERIFIED",
       behavior: structuredReview,
-      report: reportPersisted,
       database: databaseState.agrees,
       effectiveBackend: "codex",
       effectiveModel: document?.review?.effective_model ?? null,
@@ -201,24 +186,13 @@ export const codexAdapter = {
           sessionId: document?.review?.session_id ?? null,
         },
         {
-          check: "immutable report identity agrees",
-          ok: reportPersisted,
-          path: reportPath,
-          bytes: report?.bytes ?? null,
-          hash: report?.hash ?? null,
-        },
-        {
           check: "database review agrees",
           ok: databaseState.agrees,
           path: databasePath,
           state: databaseState,
         },
       ],
-      artifacts: [
-        captured.actionDirectory,
-        ...(reportPersisted ? [reportPath] : []),
-        ...(databasePersisted ? [databasePath] : []),
-      ],
+      artifacts: [captured.actionDirectory, ...(databasePersisted ? [databasePath] : [])],
       mutationRecords: [],
       confounds: complete
         ? []
@@ -231,7 +205,6 @@ function recipeDrivenResult(featureId) {
   return {
     result: "INCONCLUSIVE",
     behavior: false,
-    report: "not-required",
     database: "not-required",
     effectiveBackend: null,
     effectiveModel: null,

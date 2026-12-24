@@ -1,15 +1,14 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { digest, inspectProcess, pathExists, runCommand } from "./system.mjs";
 
 export async function captureState(run) {
-  const [git, database, processes, reviews] = await Promise.all([
+  const [git, database, processes] = await Promise.all([
     captureGit(run.manifest.scratch),
     captureDatabase(run.manifest.scratch),
     captureProcesses(run.manifest),
-    captureReviews(run.manifest.scratch),
   ]);
-  return { git, database, processes, reviews };
+  return { git, database, processes };
 }
 
 export async function captureGit(scratch) {
@@ -83,27 +82,4 @@ async function captureProcesses(manifest) {
   return Promise.all(
     ownedProcesses.map(async (owned) => ({ ...owned, ...(await inspectProcess(owned.pid)) })),
   );
-}
-
-async function captureReviews(scratch) {
-  const reviewsDir = join(scratch, ".diffowl", "reviews");
-  if (!(await pathExists(reviewsDir))) {
-    return [];
-  }
-  const entries = await readdir(reviewsDir, { recursive: true, withFileTypes: true });
-  const reviews = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) {
-      continue;
-    }
-    const path = join(entry.parentPath, entry.name);
-    const details = await stat(path);
-    reviews.push({
-      name: basename(path),
-      path,
-      bytes: details.size,
-      hash: digest(await readFile(path)),
-    });
-  }
-  return reviews.sort((left, right) => left.path.localeCompare(right.path));
 }

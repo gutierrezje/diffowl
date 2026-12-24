@@ -111,7 +111,7 @@ const helpByCommand = {
   },
   snapshot: {
     usage: "<surface> snapshot --run <run-id> [--label <safe-name>] [--json]",
-    purpose: "Capture Git, SQLite, immutable reports, and owned-process state together.",
+    purpose: "Capture Git, SQLite, and owned-process state together.",
     prerequisites: "The recorded scratch still exists.",
     sideEffects: "Writes one snapshot artifact under the run evidence directory.",
     authority: "Reads the disposable target and writes only its evidence.",
@@ -141,7 +141,7 @@ const helpByCommand = {
   "wait-settle": {
     usage:
       "<surface> wait-settle --run <run-id> [--timeout-ms <1..60000>] [--interval-ms <10..5000>] [--json]",
-    purpose: "Wait for owned children, the owned listener, reports, and database state to settle.",
+    purpose: "Wait for owned children, the owned listener, and database state to settle.",
     prerequisites: "A recorded run whose scratch still exists.",
     sideEffects: "None.",
     authority: "Read-only bounded polling.",

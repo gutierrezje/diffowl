@@ -66,7 +66,6 @@ export type CommandProvenance = {
 type PipelineSummary = {
   kind: ReviewPipelineOutcome["kind"];
   reviewId: string | null;
-  reportPath: string | null;
   sessionId: string | null;
   suppressed: { outsideChangedFiles: number; belowConfidence: number } | null;
   timings: readonly ReviewTiming[];
@@ -225,7 +224,6 @@ function summarizePipeline(result: ReviewPipelineOutcome): PipelineSummary {
     return {
       kind: result.kind,
       reviewId: result.persisted.reviewId,
-      reportPath: result.reportPath,
       sessionId: result.sessionId,
       suppressed: {
         outsideChangedFiles: result.suppressed.outsideChangedFiles.length,
@@ -237,7 +235,6 @@ function summarizePipeline(result: ReviewPipelineOutcome): PipelineSummary {
   return {
     kind: result.kind,
     reviewId: result.kind === "skipped" ? result.persisted.reviewId : null,
-    reportPath: result.kind === "skipped" ? result.reportPath : null,
     sessionId: null,
     suppressed: null,
     timings: result.timings,

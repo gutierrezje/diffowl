@@ -56,7 +56,7 @@ schema instead of embedding another schema copy in this recipe.
 
 For terminal failure persistence, retain stdout/stderr and exit status, then
 query the operation and execution for this target. Assert the intended failure
-classification and absence of a success report or unintended finding changes.
+classification and absence of a published review or unintended finding changes.
 A deterministic local failure may prove persistence without spending provider
 usage; it does not prove authentication, transport, or model behavior.
 
