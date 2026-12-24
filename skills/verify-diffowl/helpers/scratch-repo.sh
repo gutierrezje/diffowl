@@ -81,8 +81,11 @@ skip_doc_only: false
 verbose: false
 YAML
 
-mkdir -p .diffowl .diffowl-verify
-cat >.diffowl/preferences.yml <<'YAML'
+mkdir -p .diffowl .git/diffowl .diffowl-verify
+# Git status lists an ignored directory only once it holds a file. Seed one so the state a
+# review writes there does not look like a repository change.
+: >.diffowl/.keep
+cat >.git/diffowl/preferences.yml <<'YAML'
 backend: opencode
 models:
   - backend: opencode
