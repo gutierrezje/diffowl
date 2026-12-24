@@ -156,10 +156,13 @@ export async function reviewCommit(
   });
   if (legacy === "published") {
     const state = await openStateDatabase(join(root, ".diffowl"));
-    state.db
-      .prepare("UPDATE reviews SET report_path = 'review.md' WHERE id = ?")
-      .run(persisted.reviewId);
-    closeStateDatabase(state);
+    try {
+      state.db
+        .prepare("UPDATE reviews SET report_path = 'review.md' WHERE id = ?")
+        .run(persisted.reviewId);
+    } finally {
+      closeStateDatabase(state);
+    }
   }
   return persisted.reviewId;
 }
