@@ -29,7 +29,8 @@ it.runIf(process.platform === "win32")(
       );
       expect(child.exitCode ?? child.signalCode).toBeNull();
 
-      await expect(check(created - 15, created - 5, created + 5)).resolves.toBe(true);
+      // Node's clock can run a tick behind, which dates the exit before the command's last child.
+      await expect(check(created - 200, created - 190, created - 15)).resolves.toBe(true);
       await child;
     } finally {
       child.kill();

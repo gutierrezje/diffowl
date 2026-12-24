@@ -137,6 +137,9 @@ describe("streamed Antigravity commands", () => {
       const script = `require("node:child_process").spawn(process.execPath,
         ["-e", "setInterval(() => {}, 1000)"],
         { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
+      // Node reads a clock that can run one Windows tick, about 16ms, behind process creation times.
+      const { now } = Date;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() - 15);
       await expect(
         runCommand(
           { executable: process.execPath },
@@ -148,6 +151,7 @@ describe("streamed Antigravity commands", () => {
           async () => undefined,
         ),
       ).rejects.toThrow("left running descendants after exit");
+      clock.mockRestore();
     },
     30_000,
   );

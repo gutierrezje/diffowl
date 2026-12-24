@@ -11,6 +11,7 @@ export interface ExitedCommand {
 
 // Leaves time for the repository check within the 30 seconds the CLI allows after Ctrl+C.
 export const CLEANUP_MS = 10_000;
+const CLOCK_LAG_MS = 20;
 
 /**
  * Stops everything an exited command left running. Returns whether there was anything.
@@ -21,20 +22,23 @@ export const CLEANUP_MS = 10_000;
  */
 export async function stopWindowsDescendants(command: ExitedCommand): Promise<boolean> {
   // One PowerShell process does every pass because starting it takes most of the time.
-  // The command's own PID is not reused before exitedAt, because Node closes its handle only after
-  // the exit event. Children certainly belong to a parent between From and To. Between UnsureFrom
-  // and UnsureTo, one could belong to another process with the same PID, so it is reported and
-  // not stopped. Process creation times can lag Date.now() by one clock tick, about 16ms.
+  // Children certainly belong to a parent between From and To. Between UnsureFrom and UnsureTo, one
+  // could belong to another process with the same PID, so it is reported and not stopped.
+  // Date.now() can run one clock tick, about 16ms, behind process creation times, so the command
+  // can have started a child just after exitedAt. The second entry covers those. Node closes its
+  // handle only after the exit event, so they are certain unless the PID is seen to be reused.
   const script = `$ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $epoch = [DateTimeOffset]::FromUnixTimeMilliseconds(0)
+$exited = $epoch.AddMilliseconds(${command.exitedAt})
+$lateEnd = $exited.AddMilliseconds(${CLOCK_LAG_MS})
 $parents = [Collections.ArrayList]@(@{
   Id = ${command.pid}
   From = $epoch.AddMilliseconds(${command.startedAt})
-  To = $epoch.AddMilliseconds(${command.exitedAt})
-  UnsureFrom = $epoch.AddMilliseconds(${command.launchedAt - 20})
+  To = $exited
+  UnsureFrom = $epoch.AddMilliseconds(${command.launchedAt - CLOCK_LAG_MS})
   UnsureTo = $epoch.AddMilliseconds(${command.startedAt})
-})
+}, @{ Id = ${command.pid}; From = $exited; To = $lateEnd; UnsureFrom = $exited; UnsureTo = $lateEnd })
 $stopped = @{}
 while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $seen = [DateTimeOffset]::Now
@@ -46,6 +50,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
       continue
     }
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
+    if ($p.ProcessId -eq ${command.pid} -and $created -ge $exited) { $parents[1].From = $lateEnd }
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
     $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created })
   }
@@ -60,7 +65,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     }
   }
   if (-not $running.Count -and -not $unsure) {
-    $parents.Count -gt 1
+    $parents.Count -gt 2
     exit 0
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
@@ -85,7 +90,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     } catch {
       # It may have exited already. The next pass finds it again if it has not.
     }
-    $target.UnsureTo = [DateTimeOffset]::Now
+    $target.UnsureTo = [DateTimeOffset]::Now.AddMilliseconds(${CLOCK_LAG_MS})
     [void]$parents.Add($target)
   }
 }
