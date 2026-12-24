@@ -1,5 +1,8 @@
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { execa, execaSync } from "execa";
-import { expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { windowsSystemTool } from "../opencode/windows-tools.js";
 import { holdExitedPid, stopWindowsDescendants } from "./windows-processes.js";
 
@@ -59,3 +62,57 @@ it.runIf(process.platform === "win32")(
   },
   30_000,
 );
+
+const helper = `require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)`;
+
+describe.runIf(process.platform === "win32")("console hosts", () => {
+  it.each(["a helper named like one", "a helper started by the real one"])(
+    "stops %s",
+    async (kind) => {
+      const directory = await mkdtemp(join(tmpdir(), "agy-conhost-test-"));
+      const log = join(directory, "pid");
+      const copy = join(directory, "conhost.exe");
+      await copyFile(process.execPath, copy);
+      const system = join(process.env["SystemRoot"] ?? "", "System32", "conhost.exe");
+      const command: [string, ...string[]] =
+        kind === "a helper named like one"
+          ? [copy, "-e", helper, log]
+          : [system, "--headless", process.execPath, "-e", helper, log];
+      const [file, ...args] = command;
+      const startedAt = Date.now() - 100;
+      // The real console host exits as soon as its input ends.
+      const host = execa(file, args, { stdio: "pipe", reject: false });
+      let pid: number | undefined;
+      try {
+        pid = await vi.waitFor(async () => {
+          const text = await readFile(log, "utf8");
+          expect(text).not.toBe("");
+          return Number(text);
+        }, 15_000);
+        await expect(
+          stopWindowsDescendants({
+            pid: process.pid,
+            launchedAt: startedAt,
+            startedAt,
+            exitedAt: Date.now(),
+          }),
+        ).resolves.toBe(true);
+        expect(isRunning(pid)).toBe(false);
+      } finally {
+        if (pid !== undefined && isRunning(pid)) process.kill(pid);
+        host.kill();
+        await host;
+        await rm(directory, { recursive: true, force: true, maxRetries: 10 });
+      }
+    },
+    60_000,
+  );
+});
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}

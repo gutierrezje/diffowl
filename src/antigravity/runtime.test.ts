@@ -240,7 +240,7 @@ it("reports a version check that leaves its workspace or a process behind", asyn
       const cleanup = new Error("synthetic cleanup failure");
       const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(cleanup);
       await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({
-        cleanupMessage: cleanup.message,
+        cleanupMessage: `${cleanup.message} ${removalError.message}`,
       });
       stop.mockRestore();
     }

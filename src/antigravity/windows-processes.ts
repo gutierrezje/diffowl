@@ -36,8 +36,8 @@ export function holdExitedPid(): number {
  * Stops everything an exited command left running. Returns whether there was anything.
  *
  * Windows keeps the parent PID on a process after that parent exits, but it also reuses PIDs.
- * A process belongs to a parent only if it was created while that parent ran. The console host
- * exits on its own. A helper whose own parent exited before this check cannot be traced back.
+ * A process belongs to a parent only if it was created while that parent ran. The Windows
+ * console host exits on its own, but what it started counts. A helper whose own parent exited before this check cannot be traced back.
  */
 export async function stopWindowsDescendants(command: ExitedCommand): Promise<boolean> {
   // One PowerShell process does every pass because starting it takes most of the time.
@@ -54,18 +54,20 @@ $parents = [Collections.ArrayList]@(@{
   UnsureTo = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
 })
 $stopped = @{}
+$found = $false
+$consoleHost = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
 while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $seen = [DateTimeOffset]::Now
   $children = @{}
-  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, CreationDate FROM Win32_Process').Get()) {
-    if ($p.Name -eq 'conhost.exe') { continue }
+  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CreationDate FROM Win32_Process').Get()) {
     if (-not $p.CreationDate) {
       $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $null })
       continue
     }
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
-    $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created })
+    $isHost = $p.ExecutablePath -eq $consoleHost
+    $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created; IsHost = $isHost })
   }
   $running = [Collections.ArrayList]@()
   $unsure = $false
@@ -77,15 +79,17 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
       elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) { $unsure = $true }
     }
   }
-  if (-not $running.Count -and -not $unsure) {
-    $parents.Count -gt 1
-    exit 0
-  }
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
       if ($null -ne $child.From -and $child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }
+  $left = @($running | Where-Object { -not $_.IsHost })
+  if (-not $left.Count -and -not $unsure) {
+    $found
+    exit 0
+  }
+  if ($left.Count) { $found = $true }
   foreach ($target in $running) {
     # If it exits before its handle opens, its PID may already belong to another process.
     $target.To = $seen
@@ -93,7 +97,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     try {
       $process = [Diagnostics.Process]::GetProcessById($target.Id)
       [void]$process.Handle
-      if ([Math]::Abs(([DateTimeOffset]$process.StartTime - $target.From).TotalMilliseconds) -lt 1) {
+      if (-not $target.IsHost -and [Math]::Abs(([DateTimeOffset]$process.StartTime - $target.From).TotalMilliseconds) -lt 1) {
         # Windows cannot reuse a PID while a handle to its process is open, so keep this one.
         $target.Process = $process
         $target.To = [DateTimeOffset]::MaxValue

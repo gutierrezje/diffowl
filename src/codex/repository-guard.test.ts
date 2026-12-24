@@ -309,13 +309,15 @@ describe("repository guard", () => {
     },
   );
 
-  it("notices when a linked preference can no longer be created at its target", async () => {
+  it.each([1, 2])("notices when a preference behind %i links becomes blocked", async (links) => {
     const directory = await repository();
     const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
     repositories.push(outside);
     const path = join(outside, "preferences");
     // Windows allows a junction without extra rights. Other platforms ignore the type.
-    await symlink(join(outside, "parent", "target"), path, "junction");
+    const last = links === 1 ? path : join(outside, "second");
+    if (last !== path) await symlink(last, path, "junction");
+    await symlink(join(outside, "parent", "target"), last, "junction");
     const options = { ignoredPaths: "metadata" as const, preferencePaths: [path] };
     const before = await captureRepositoryState(directory, options);
     await writeFile(join(outside, "parent"), "");

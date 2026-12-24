@@ -242,8 +242,7 @@ async function hashPath(
           .then(fileMetadata)
           .catch(async (error: NodeJS.ErrnoException) => {
             if (!isMissingFile(error)) throw error;
-            const link = resolve(dirname(absolutePath), await readlink(absolutePath));
-            return (await hasFileParent(link)) ? "ENOTDIR" : error.code;
+            return (await hasFileParent(await followLinks(absolutePath))) ? "ENOTDIR" : error.code;
           });
         metadata += `\0${target}`;
       }
@@ -263,6 +262,17 @@ async function hashPath(
     const code =
       mode === "preferences" && (await hasFileParent(absolutePath)) ? "ENOTDIR" : error.code;
     return digest(`${code}\0${status}`);
+  }
+}
+
+/** Returns where a chain of links ends, even if nothing is there. */
+async function followLinks(path: string): Promise<string> {
+  let current = path;
+  // The caller already failed to open the path, and a loop fails with another error.
+  for (;;) {
+    const link = await readlink(current).catch(() => undefined);
+    if (link === undefined) return current;
+    current = resolve(dirname(current), link);
   }
 }
 

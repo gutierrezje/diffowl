@@ -136,7 +136,8 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
     (error: Error) => error,
   );
   // A process that is still running can also be why removal failed.
-  if (result instanceof AntigravityCleanupError) throw result;
+  if (result instanceof AntigravityCleanupError)
+    throw removalError ? new AntigravityCleanupError(result, removalError) : result;
   if (removalError) throw removalError;
   if (result instanceof Error || result.failed) return null;
   return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
