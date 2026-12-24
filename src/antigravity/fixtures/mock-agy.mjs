@@ -132,7 +132,7 @@ if (args.includes("--version")) {
         ],
       };
     }
-    if (mode === "explore" || mode === "endless") {
+    if (["explore", "explore-tests", "endless"].includes(mode)) {
       const content = prompt.message.content;
       const read = (value, line = 1) => ({ kind: "read", value, line });
       const location = content.match(/(contract-[a-z]+\.ts):1: PRICE_CONTRACT/);
@@ -144,7 +144,7 @@ if (args.includes("--version")) {
             { kind: "search", value: "PRICE_CONTRACT", line: 1 },
             read("../outside.ts"),
             read("ignored.ts"),
-            read("link.ts"),
+            read(mode === "explore-tests" ? "a.test.ts" : "link.ts"),
           ],
         };
       } else if (!content.includes("proof=")) {

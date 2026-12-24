@@ -1,6 +1,7 @@
 import { access, readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
 import { ReasoningVariantSchema, type ReasoningVariant } from "./review/reasoning.js";
@@ -30,7 +31,10 @@ export type ReviewConfidence = z.output<typeof ReviewConfidenceSchema>;
 export type ReviewContextDepth = z.output<typeof ReviewContextDepthSchema>;
 export type ReviewFocus = z.output<typeof ReviewFocusSchema>;
 
-const DEFAULT_CONTEXT_EXCLUDES = [
+/** The `exclude` list saved to `.diffowl.yml` by versions that skipped test files by default. */
+const GENERATED_TEST_EXCLUDES = [
+  "**/*.test.*",
+  "**/*.spec.*",
   "**/*.lock",
   "**/node_modules/**",
   "**/dist/**",
@@ -60,7 +64,7 @@ const DEFAULT_CONFIG = {
   timeout: 300, // 5 minutes
   min_confidence: ReviewConfidenceSchema.enum.medium,
   include: ["**/*"],
-  exclude: ["**/*.test.*", "**/*.spec.*", ...DEFAULT_CONTEXT_EXCLUDES],
+  exclude: ["**/*.lock", "**/node_modules/**", "**/dist/**", "**/build/**", "**/.git/**"],
   rules: [],
   focus: [],
   skip_doc_only: false,
@@ -159,7 +163,8 @@ const LegacyProjectConfigInputSchema = DiffOwlConfigSchema.extend({
 export type DiffOwlConfig = z.output<typeof DiffOwlConfigSchema>;
 export type ConfigDiagnostic =
   | { kind: "legacy-model"; model: string }
-  | { kind: "legacy-reasoning"; effort: ReasoningVariant };
+  | { kind: "legacy-reasoning"; effort: ReasoningVariant }
+  | { kind: "generated-test-excludes" };
 export type LoadedConfig = {
   config: DiffOwlConfig;
   diagnostics: ConfigDiagnostic[];
@@ -193,16 +198,6 @@ function findConfigPath(): string {
     dir = parent;
   }
   return join(process.cwd(), CONFIG_FILENAME);
-}
-
-// `init` writes the full default list. Keep conventional test context with
-// that policy, but honor a project's custom exclusion list in full.
-export function relatedTestExcludes(exclude: string[]) {
-  const patterns = new Set(exclude);
-  const defaults = DEFAULT_CONFIG.exclude;
-  return patterns.size === defaults.length && defaults.every((pattern) => patterns.has(pattern))
-    ? DEFAULT_CONTEXT_EXCLUDES
-    : exclude;
 }
 
 export async function loadConfig(): Promise<DiffOwlConfig> {
@@ -248,6 +243,12 @@ export function parseProjectConfig(raw: string | null, source: string): LoadedCo
     }
     if (legacyModel !== undefined) {
       diagnostics.push({ kind: "legacy-model", model: legacyModel });
+    }
+    // DiffOwl wrote this list, so it does not show that the project chose to skip tests. Match its
+    // exact order: adding the test patterns to the current defaults is a choice, and is honored.
+    if (isDeepStrictEqual(config.exclude, GENERATED_TEST_EXCLUDES)) {
+      config.exclude = [...DEFAULT_CONFIG.exclude];
+      diagnostics.push({ kind: "generated-test-excludes" });
     }
     return { config, diagnostics };
   } catch (err) {

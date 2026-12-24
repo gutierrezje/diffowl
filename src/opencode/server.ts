@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir } from "../config.js";
 import { type ChildEnvironment, childEnvironment } from "../git/environment.js";
 import { BoundaryValueSchema, type BoundaryValue } from "./wire.js";
+import { windowsProcessImage, type WindowsOwnerLookup } from "./windows-owner.js";
 import { windowsOpenCode, windowsSystemTool } from "./windows-tools.js";
 import {
   DeletedListenerImageError,
@@ -48,6 +49,7 @@ export interface ServerDependencies {
   ) => Promise<ServerResponse>;
   execa: (command: string, args?: string[], options?: ServerCommandOptions) => ServerCommandResult;
   windowsOpenCode: (signal?: AbortSignal) => Promise<string>;
+  windowsProcessImage: WindowsOwnerLookup;
   access: (path: string) => Promise<void>;
   realpath: (path: string) => Promise<string>;
   ensureDiffOwlDir: () => Promise<string>;
@@ -81,6 +83,7 @@ export const defaultServerDependencies: ServerDependencies = {
   },
   execa: (command, args, options) =>
     execa(process.platform === "win32" ? windowsSystemTool(command) : command, args, options),
+  windowsProcessImage,
   windowsOpenCode: (signal) => windowsOpenCode(undefined, access, signal),
   access,
   realpath,

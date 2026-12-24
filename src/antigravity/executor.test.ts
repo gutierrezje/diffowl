@@ -123,7 +123,8 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     await put("ignored.ts", forbidden);
     await put(".env", forbidden);
     await put("AGENTS.md", forbidden);
-    await put("excluded.test.ts", forbidden);
+    await mkdir(join(directory, "dist"));
+    await put("dist/excluded.ts", forbidden);
     await put("component.svelte", forbidden);
     await put("interface.pyi", forbidden);
     await put("view.vue", forbidden);
@@ -177,6 +178,29 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
         JSON.parse(request.args[request.args.indexOf("--settings") + 1]).permissions.deny,
       ).toContain("read_file(*)");
     }
+  }, 20_000);
+
+  it("finds source when tests could fill the search window and its matches", async () => {
+    const setup = await repository();
+    const { directory } = setup;
+    const git = (...args: string[]) => execa("git", args, { cwd: directory });
+    await writeFile(join(directory, "a.test.ts"), "PRICE_CONTRACT case\n".repeat(20) + "read=test");
+    await writeFile(join(directory, "contract-price.ts"), "PRICE_CONTRACT\nproof=source");
+    await git("add", ".");
+    // One small blob under many paths fills the window without writing 10,000 files.
+    const { stdout: blob } = await git("rev-parse", ":sample.ts");
+    const paths = Array.from({ length: 10_000 }, (_, i) => `100644 ${blob}\tb/${i}.test.ts\n`);
+    await execa("git", ["update-index", "--index-info"], { cwd: directory, input: paths.join("") });
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+    await git(...identity, "commit", "-qm", "initial");
+
+    const snapshot = await loadReviewSnapshot(directory, { kind: "commit", ref: "HEAD" });
+    const evidence = join(setup.root, "tests.json");
+    const env = { MOCK_AGY_EVIDENCE: evidence };
+    const result = await run(setup, "explore-tests", env, { depth: "default", snapshot });
+    expect(result.review.report.summary).toBe("source");
+    // Only the requested read can show this line. The search never matches it.
+    expect(await readFile(evidence, "utf8")).toContain("read=test");
   }, 20_000);
 
   it.each(["restage", "commit", "intent-to-add"])(

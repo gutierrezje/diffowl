@@ -63,13 +63,17 @@ export async function listenerProcessId(
       (clientPort && !rows.some((row) => row.remote === peer && row.pid === pid))
     )
       return null;
-    const script = `
-      $ErrorActionPreference = 'Stop'
-      $proc = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
-      $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
-      if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
-      $proc.ExecutablePath`;
-    const image = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script]);
+    let image = await dependencies.windowsProcessImage(pid, listenerTimeoutMs(expectedPid), signal);
+    if (image === null) {
+      // Without the helper, compare the same SIDs with one PowerShell launch per connection.
+      const script = `
+        $ErrorActionPreference = 'Stop'
+        $proc = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
+        $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+        if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
+        $proc.ExecutablePath`;
+      image = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script]);
+    }
     if (!image) return null;
     if (identity === "owner") return pid;
     return (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;

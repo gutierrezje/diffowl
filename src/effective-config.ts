@@ -129,6 +129,11 @@ export async function loadEffectiveReviewConfig(
       formatLegacyReasoningWarning(backend, legacyReasoningEffort, commandReasoning, savedVariant),
     );
   }
+  if (loaded.diagnostics.some((diagnostic) => diagnostic.kind === "generated-test-excludes")) {
+    warnings.push(
+      'DiffOwl now reviews test files. The exclude list in .diffowl.yml is the one older versions generated, so its test patterns are ignored. Remove exclude from .diffowl.yml to use the current defaults. To keep skipping tests, replace those patterns with "**/*.{test,spec}.*".',
+    );
+  }
   if (
     reasoning.kind === "variant" &&
     reasoning.value === "max" &&
