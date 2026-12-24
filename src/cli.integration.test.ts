@@ -2010,6 +2010,59 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     );
   });
 
+  it("acts on a config-less worktree nested in a checkout that has a config", async () => {
+    const outer = await realpath(await createRepo("diffowl-cli-nested-worktree-"));
+    await stageCodeChange(outer);
+    await commitAll(outer, "initial");
+    const inner = join(outer, "worktrees", "inner");
+    await execa("git", ["worktree", "add", "-b", "inner", inner, "HEAD"], { cwd: outer });
+    await execa("git", ["rm", ".diffowl.yml"], { cwd: inner });
+    await commitAll(inner, "drop config");
+    await execa(
+      "git",
+      [
+        "-c",
+        "user.name=DiffOwl Test",
+        "-c",
+        "user.email=diffowl@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "empty",
+      ],
+      { cwd: inner },
+    );
+    const { stdout: head } = await execa("git", ["rev-parse", "HEAD"], { cwd: inner });
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd: inner, reject: false });
+
+    const readiness = await run("readiness", "--base", "main", "--format", "json");
+    expect(JSON.parse(readiness.stdout)).toMatchObject({ target: { head_commit: head } });
+
+    // A branch review with an empty diff settles offline; `--commit` would call the backend.
+    const review = await run(
+      "review",
+      "--base",
+      "HEAD~1",
+      "--backend",
+      "codex",
+      "--model",
+      "luna",
+      "--format",
+      "json",
+    );
+    expect(JSON.parse(review.stdout)).toMatchObject({
+      review: { status: "skipped", target: { commit: head } },
+    });
+    // The worktree still records its reviews in the main checkout's shared state.
+    expect(existsSync(join(outer, ".diffowl", "state.db"))).toBe(true);
+    expect(existsSync(join(inner, ".diffowl", "state.db"))).toBe(false);
+
+    const install = await run("agent-hook", "install", "--client", "claude");
+    expect(install.stdout).toContain(join(inner, ".claude", "settings.json"));
+    expect(existsSync(join(outer, ".claude"))).toBe(false);
+  }, 15_000);
+
   it.each([
     {
       args: ["--backend", "codex", "--model", "provider/model"],
