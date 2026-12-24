@@ -89,6 +89,18 @@ describe("Windows owner lookup", () => {
     expect(launched).toHaveBeenCalledTimes(2);
   });
 
+  it("replaces a helper whose output fails as it exits before answering", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    const pending = lookup(5, 10_000);
+    const child = children[0];
+    // The helper is already exiting, so there is nothing left to stop.
+    if (child) vi.spyOn(child, "kill").mockReturnValue(false);
+    child?.stdout.destroy(new Error("read failed"));
+    await expect(pending).rejects.toThrow("helper stopped");
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels one lookup without affecting the helper", async () => {
     const { lookup, launched } = lookupWith(launchStandIn);
     const caller = new AbortController();
@@ -139,10 +151,10 @@ describe("Windows owner lookup", () => {
 
   it("keeps the replacement when a retired helper exits by itself", async () => {
     const { lookup, launched } = lookupWith(launchStandIn);
-    const dying = lookup(5, 10_000);
+    const dying = expect(lookup(5, 10_000)).rejects.toThrow("helper stopped");
     await expect(lookup(2, 20)).rejects.toMatchObject({ name: "TimeoutError" });
     await expect(lookup(10, 10_000)).resolves.toBe("image-10");
-    await expect(dying).resolves.toBeNull();
+    await dying;
     await expect(lookup(11, 10_000)).resolves.toBe("image-11");
     expect(launched).toHaveBeenCalledTimes(2);
   });

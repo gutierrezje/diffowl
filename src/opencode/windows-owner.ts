@@ -32,7 +32,6 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     let nextId = 0;
     let answered = false;
     let retired = false;
-    let killed = false;
     // The helper must not keep DiffOwl running, except while a lookup needs it.
     const hold = (needed: boolean) => {
       for (const handle of [child, child.stdin, child.stdout]) {
@@ -60,22 +59,25 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
       },
       // Take no new lookups, but let the others finish under their own deadlines.
       retire() {
-        retired = true;
-        if (helper === self) helper = undefined;
+        discard();
         settle();
       },
+    };
+    const discard = () => {
+      retired = true;
+      if (helper === self) helper = undefined;
     };
     const settle = () => {
       if (pending.size) return;
       hold(false);
-      if (retired) killed ||= child.kill();
+      if (retired) child.kill();
     };
     // A write can fail when the helper exits. Its exit settles the lookups below.
     child.stdin.on("error", () => {});
     const lines = createInterface({ input: child.stdout });
     lines.on("error", () => {
-      if (helper === self) helper = undefined;
-      killed ||= child.kill();
+      discard();
+      child.kill();
     });
     lines.on("line", (line) => {
       const [, id, image] = /^(\d+) ([\w+/=]*)$/.exec(line) ?? [];
@@ -86,9 +88,10 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
     void child.then(() => {
       if (helper === self) helper = undefined;
       // A helper that never answered cannot start here, for example because
-      // compiling is blocked. After an answer, an exit is a failed lookup.
-      const blocked = !answered && !killed;
-      if (blocked && !retired) unavailable = true;
+      // compiling is blocked. Any other exit is a failed lookup, and says nothing
+      // about whether the next helper can run.
+      const blocked = !answered && !retired;
+      if (blocked) unavailable = true;
       for (const reply of pending.values()) {
         if (blocked) reply.resolve(null);
         else reply.reject(new Error("The Windows process owner helper stopped."));
