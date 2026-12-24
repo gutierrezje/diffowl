@@ -178,7 +178,7 @@ async function execute(
         const changed = `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`;
         throw new Error(
           cause instanceof AntigravityCleanupError
-            ? `${changed} Process cleanup failed: ${cause.cleanup.message}`
+            ? `${changed} Cleanup failed: ${cause.cleanup.message}`
             : changed,
           { cause },
         );
@@ -305,11 +305,13 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
       };
     }
   } catch (error) {
-    // A process still using the workspace blocks its removal. Report what went wrong first.
+    const cause =
+      signal.aborted && !(error instanceof AntigravityCleanupError) ? signal.reason : error;
+    const failure = cause instanceof Error ? cause : new Error(String(cause));
     await removeAntigravityWorkspace(directory).catch((removalError: Error) => {
-      if (error instanceof Error) error.cause ??= removalError;
+      throw new AntigravityCleanupError(failure, removalError);
     });
-    throw error;
+    throw failure;
   }
 }
 

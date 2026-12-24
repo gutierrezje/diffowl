@@ -40,7 +40,11 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $seen = [DateTimeOffset]::Now
   $children = @{}
   foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, CreationDate FROM Win32_Process').Get()) {
-    if (-not $p.CreationDate -or $p.Name -eq 'conhost.exe') { continue }
+    if ($p.Name -eq 'conhost.exe') { continue }
+    if (-not $p.CreationDate) {
+      $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $null })
+      continue
+    }
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
     $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created })
@@ -49,7 +53,9 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   $unsure = $false
   foreach ($parent in $parents) {
     foreach ($child in $children[$parent.Id]) {
-      if ($child.From -ge $parent.From -and $child.From -le $parent.To) { [void]$running.Add($child) }
+      # Windows can withhold the creation time, which leaves nothing to tell the owners apart.
+      if ($null -eq $child.From) { $unsure = $true }
+      elseif ($child.From -ge $parent.From -and $child.From -le $parent.To) { [void]$running.Add($child) }
       elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) { $unsure = $true }
     }
   }
@@ -59,7 +65,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
-      if ($child.From -ge $running[$i].From) { [void]$running.Add($child) }
+      if ($null -ne $child.From -and $child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }
   foreach ($target in $running) {

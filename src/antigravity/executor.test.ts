@@ -560,7 +560,7 @@ describe("Antigravity review executor", () => {
     try {
       await expect(
         run(setup, "mutation", { MOCK_AGY_EVIDENCE: join(setup.directory, "sample.ts") }),
-      ).rejects.toThrow(/sample\.ts\. Process cleanup failed: synthetic cleanup failure/);
+      ).rejects.toThrow(/sample\.ts\. Cleanup failed: synthetic cleanup failure/);
     } finally {
       spy.mockRestore();
     }
@@ -588,14 +588,20 @@ describe("Antigravity review executor", () => {
     },
   );
 
-  it("reports why the review failed when its workspace cannot be removed", async () => {
+  it("reports a workspace that cannot be removed along with why the review stopped", async () => {
     const setup = await repository();
-    const removal = new Error("synthetic removal failure");
-    const spy = vi.spyOn(runtime, "removeAntigravityWorkspace").mockRejectedValue(removal);
+    const cleanup = new Error("synthetic removal failure");
+    const spy = vi.spyOn(runtime, "removeAntigravityWorkspace").mockRejectedValue(cleanup);
+    const controller = new AbortController();
     try {
       await expect(run(setup, "signed-out")).rejects.toMatchObject({
-        message: expect.stringContaining("signed out"),
-        cause: removal,
+        message: expect.stringMatching(/signed out.* Cleanup failed: synthetic removal failure/),
+        cleanup,
+      });
+      await expect(
+        run(setup, "hang", {}, { signal: controller.signal, onProgress: () => controller.abort() }),
+      ).rejects.toMatchObject({
+        message: "Review cancelled by user. Cleanup failed: synthetic removal failure",
       });
     } finally {
       spy.mockRestore();

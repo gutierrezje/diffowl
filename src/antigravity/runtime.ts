@@ -31,7 +31,7 @@ export class AntigravityCleanupError extends AggregateError {
     const alone = failure === cleanup;
     super(
       alone ? [cleanup] : [failure, cleanup],
-      alone ? cleanup.message : `${failure.message} Process cleanup failed: ${cleanup.message}`,
+      alone ? cleanup.message : `${failure.message} Cleanup failed: ${cleanup.message}`,
     );
     this.cleanup = cleanup;
   }
