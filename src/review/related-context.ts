@@ -39,7 +39,11 @@ export async function findRelatedExcerpts(
 ): Promise<{ excerpts: RelatedFileContext[]; omitted: number }> {
   if (!source.readCandidates) return { excerpts: [], omitted: 0 };
   const directories = new Map<string, Directory>();
-  for (const { file, content, astSymbols } of changed) {
+  // Paths sort price.test.vue before price.vue. Tests must not use up the identifier limit first.
+  const sourceFirst = [...changed].sort(
+    (a, b) => Number(isTestFile(a.file.path)) - Number(isTestFile(b.file.path)),
+  );
+  for (const { file, content, astSymbols } of sourceFirst) {
     if (file.status === "renamed" && include(file.oldPath))
       addSourcePath(directories, file.oldPath);
     if (file.status !== "deleted" && content.status !== "loaded") continue;

@@ -817,6 +817,21 @@ describe("buildReviewContext", () => {
     expect(context.relatedFiles.map((file) => file.path)).toEqual(["total.php"]);
   });
 
+  it("matches names from changed source before names from changed tests", async () => {
+    const root = await createGitRepository();
+    process.chdir(root);
+    await writeFile("total.vue", "applyDiscount(basePrice)\n");
+    await commitAll(root, "base");
+    // Git lists price.test.vue first, and it has enough names to fill the limit.
+    const names = Array.from({ length: 64 }, (_, index) => `checkCase${index}()`);
+    await writeFile("price.test.vue", `${names.join("\n")}\n`);
+    await writeFile("price.vue", "applyDiscount(basePrice, 2)\n");
+    await execa("git", ["add", "."]);
+
+    const context = await buildReviewContext({ kind: "staged" }, config);
+    expect(context.relatedFiles.map((file) => file.path)).toEqual(["total.vue"]);
+  });
+
   it("spends the shallow diff limit on source before tests", async () => {
     const root = await createGitRepository();
     process.chdir(root);
