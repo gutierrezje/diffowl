@@ -710,6 +710,7 @@ describe("runReviewPipeline", () => {
 
   it("returns a saved review when its final timing update fails", async () => {
     const deps = makeDeps(makeSnapshot([codeFile()]));
+    deps.filterFindingsByChangedFiles = defaultReviewPipelineDeps.filterFindingsByChangedFiles;
     const outside = makeFinding("docs/guide.md");
     const onWarning = vi.fn();
     vi.mocked(deps.executor.execute).mockResolvedValue({
