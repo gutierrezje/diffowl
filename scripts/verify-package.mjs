@@ -54,7 +54,12 @@ try {
   assert.match(help.stdout, /^Local AI code review agent$/m);
   assert.match(help.stdout, /^\s+review \[options\]\s+/m);
 
-  console.log(`Verified packed ${packageJson.name}@${packageJson.version}: --version and --help.`);
+  const notices = join(installRoot, "node_modules", "diffowl", "dist", "THIRD_PARTY_LICENSES.txt");
+  assert.match(await readFile(notices, "utf8"), /^zod@[\d.]+\n\nMIT License$/m);
+
+  console.log(
+    `Verified packed ${packageJson.name}@${packageJson.version}: --version, --help and licenses.`,
+  );
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
 }

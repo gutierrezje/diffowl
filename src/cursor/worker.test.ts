@@ -65,7 +65,7 @@ let bundleDirectory: string;
 let workerBundle: string;
 
 beforeAll(async () => {
-  // Inside node_modules so the bundled worker resolves zod/execa like the shipped one.
+  // Inside node_modules so the worker resolves external packages like the shipped one.
   const cache = join(repositoryRoot, "node_modules", ".cache");
   await mkdir(cache, { recursive: true });
   bundleDirectory = await mkdtemp(join(cache, "diffowl-cursor-worker-"));
@@ -76,6 +76,10 @@ beforeAll(async () => {
     outDir: bundleDirectory,
     dts: false,
     silent: true,
+    // Bundled CommonJS packages need require(), as in tsup.config.ts.
+    banner: {
+      js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+    },
     // Ignore tsup.config.ts: the test bundle must not depend on the shipped build settings.
     config: false,
     noExternal: ["@cursor/sdk"],

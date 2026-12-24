@@ -18,6 +18,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- Commands start with about a third less CPU work. The npm package now includes its small
+  dependencies in its own files instead of installing them separately. Their licenses are in
+  `dist/THIRD_PARTY_LICENSES.txt`.
 - DiffOwl reviews `.test` and `.spec` files by default. It used to skip them, so a
   change that only weakened tests could pass `diffowl readiness` unread. Projects
   whose `.diffowl.yml` still has the generated `exclude` list get the new default and
