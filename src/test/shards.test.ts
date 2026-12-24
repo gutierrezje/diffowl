@@ -35,6 +35,9 @@ describe("test shards", () => {
   it("balances only sharded runs", () => {
     expect(sequencerFor(["run", "--shard=1/3"])).toBe(BalancedSequencer);
     expect(sequencerFor(["run", "--shard", "1/3"])).toBe(BalancedSequencer);
+    expect(sequencerFor(["run", "--shard=1/3", "--sequence.shuffle=false"])).toBe(
+      BalancedSequencer,
+    );
     expect(sequencerFor(["run"])).toBeUndefined();
   });
 

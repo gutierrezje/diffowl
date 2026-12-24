@@ -56,7 +56,8 @@ export function assignShards(paths: string[], count: number): string[][] {
  * before a sequencer could read it. So balance only sharded runs that did not ask to shuffle.
  */
 export function sequencerFor(argv: string[]): typeof BalancedSequencer | undefined {
-  const passed = (option: string) => argv.some((argument) => argument.startsWith(option));
+  const passed = (option: string) =>
+    argv.some((argument) => argument.startsWith(option) && !argument.endsWith("=false"));
   return passed("--shard") && !passed("--sequence.shuffle") ? BalancedSequencer : undefined;
 }
 
