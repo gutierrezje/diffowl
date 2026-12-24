@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listenerProcessId } from "./inspection.js";
 import { ensureServer, getServerHealth, getRunningServer } from "./server.js";
 import {
   fakeServeChild,
@@ -46,6 +47,32 @@ describe("OpenCode executable lifecycle", () => {
 describe("Windows executable lifecycle", () => {
   beforeEach(() => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  });
+
+  it.each([
+    ["uses", "C:\\bin\\opencode.exe", 11111],
+    ["never overrides a refusal from", "", null],
+  ])("%s the owner helper", async (_kind, image, expected) => {
+    // The one-shot check would accept, so only the helper can refuse here.
+    const listener = { ...withListener(), windowsProcessImage: async () => image };
+    for (const identity of ["owner", "installed"] as const) {
+      await expect(
+        listenerProcessId(4096, identity, listener, undefined, { pid: 11111, clientPort: 55555 }),
+      ).resolves.toBe(expected);
+    }
+  });
+
+  it("does not fall back when the owner helper fails", async () => {
+    const failure = new Error("helper stopped");
+    const listener = {
+      ...withListener(),
+      windowsProcessImage: async () => {
+        throw failure;
+      },
+    };
+    await expect(
+      listenerProcessId(4096, "owner", listener, undefined, { pid: 11111, clientPort: 55555 }),
+    ).rejects.toBe(failure);
   });
 
   it("excludes implicit and relative Windows checkout paths from command lookup", async () => {

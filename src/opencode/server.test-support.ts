@@ -63,6 +63,8 @@ export function useServerFixture() {
       throw new Error("not found");
     },
     windowsOpenCode: async () => installed,
+    // These tests fake the one-shot check that runs without the helper.
+    windowsProcessImage: async () => null,
   };
 
   // Stubbed HTTP requests still exercise the socket-identity check. Real HTTP,

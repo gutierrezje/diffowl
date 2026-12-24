@@ -1,0 +1,180 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { listenerProcessId } from "./inspection.js";
+import { defaultServerDependencies } from "./server.js";
+import {
+  createWindowsOwnerLookup,
+  launchOwnerHelper,
+  launchWindowsOwnerHelper,
+  windowsOwnerScript,
+} from "./windows-owner.js";
+
+type Child = ReturnType<typeof launchOwnerHelper>;
+const children: Child[] = [];
+
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
+});
+
+/** A lookup whose helper processes the test can stop. */
+function lookupWith(launch: () => Child) {
+  const launched = vi.fn(() => {
+    const child = launch();
+    children.push(child);
+    return child;
+  });
+  return { lookup: createWindowsOwnerLookup(launched), launched };
+}
+
+// Stands in for PowerShell on every platform. It answers pid 1 slowly, never
+// answers pid 2, exits on pid 3 and refuses pid 4.
+const standIn = `
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    const [id, pid] = line.split(" ");
+    const reply = () => console.log(id + " " + (pid === "4" ? "" : "image-" + pid));
+    if (pid === "3") process.exit(1);
+    if (pid === "1") setTimeout(reply, 100);
+    else if (pid !== "2") reply();
+  });`;
+const launchStandIn = () => launchOwnerHelper(process.execPath, ["-e", standIn]);
+
+describe("Windows owner lookup", () => {
+  it("matches overlapping replies to their lookups in one helper", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    const pids = [1, 10, 4, 1, 11, 12];
+    await expect(Promise.all(pids.map((pid) => lookup(pid, 10_000)))).resolves.toEqual([
+      "image-1",
+      "image-10",
+      "",
+      "image-1",
+      "image-11",
+      "image-12",
+    ]);
+    expect(launched).toHaveBeenCalledOnce();
+  });
+
+  it("asks again for a pid it has already answered", async () => {
+    // Each answer differs, so a cached one would repeat.
+    const counting = `let n = 0;
+      require("node:readline").createInterface({ input: process.stdin })
+        .on("line", (line) => console.log(line.split(" ")[0] + " image-" + ++n));`;
+    const { lookup } = lookupWith(() => launchOwnerHelper(process.execPath, ["-e", counting]));
+    await expect(lookup(10, 10_000)).resolves.toBe("image-1");
+    await expect(lookup(10, 10_000)).resolves.toBe("image-2");
+  });
+
+  it("rejects lookups when a working helper stops, then starts another", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    await lookup(10, 10_000);
+    const results = await Promise.allSettled([lookup(2, 10_000), lookup(3, 10_000)]);
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels one lookup without affecting the helper", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    const caller = new AbortController();
+    const reason = new Error("cancelled");
+    const cancelled = lookup(2, 10_000, caller.signal);
+    const other = lookup(1, 10_000);
+    caller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(other).resolves.toBe("image-1");
+    await expect(lookup(10, 10_000, caller.signal)).rejects.toBe(reason);
+    expect(launched).toHaveBeenCalledOnce();
+  });
+
+  it("replaces a helper that stops answering", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    await lookup(10, 10_000);
+    await expect(lookup(2, 50)).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a helper that cannot start and does not retry it", async () => {
+    const { lookup, launched } = lookupWith(() =>
+      launchOwnerHelper(process.execPath, ["-e", "process.exit(1)"]),
+    );
+    await expect(lookup(10, 10_000)).resolves.toBeNull();
+    await expect(lookup(10, 10_000)).resolves.toBeNull();
+    expect(launched).toHaveBeenCalledOnce();
+  });
+});
+
+describe.runIf(process.platform === "win32")("Windows owner helper", { timeout: 60_000 }, () => {
+  it("returns only executables of running processes this account owns", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "diffowl-pāvel-"));
+    const program = join(dir, "ōwl.exe");
+    await copyFile(process.execPath, program);
+    const child = spawn(program, ["-e", "setInterval(() => {}, 1000)"]);
+    const { lookup } = lookupWith(launchWindowsOwnerHelper);
+    try {
+      await once(child, "spawn");
+      const pid = z.number().parse(child.pid);
+      const image = z.string().parse(await lookup(pid, 30_000));
+      expect(image.endsWith("\\ōwl.exe")).toBe(true);
+      // The System process belongs to another account.
+      await expect(lookup(4, 5000)).resolves.toBe("");
+      child.kill();
+      await once(child, "exit");
+      await expect(lookup(pid, 5000)).resolves.toBe("");
+    } finally {
+      child.kill();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it("refuses a process it can open when the owner differs", async () => {
+    // Windows hides other accounts' processes, so change who we claim to be instead.
+    const anonymous = windowsOwnerScript.replace("GetCurrent()", "GetAnonymous()");
+    expect(anonymous).not.toBe(windowsOwnerScript);
+    const { lookup } = lookupWith(() => launchWindowsOwnerHelper(anonymous));
+    await expect(lookup(process.pid, 30_000)).resolves.toBe("");
+  });
+
+  it("exits when DiffOwl closes its input", async () => {
+    const child = launchWindowsOwnerHelper();
+    children.push(child);
+    child.stdin.end();
+    await expect(child).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it.each(["helper", "fallback"])(
+    "accepts only the pinned listener's own connection with the %s",
+    async (kind) => {
+      const blocked = () => launchOwnerHelper(process.execPath, ["-e", "process.exit(1)"]);
+      const { lookup } = lookupWith(kind === "helper" ? launchWindowsOwnerHelper : blocked);
+      const server = createServer();
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = z.object({ port: z.number() }).parse(server.address());
+      const client = connect(port, "127.0.0.1");
+      await once(client, "connect");
+      const inspect = (pid: number | undefined, clientPort: number | undefined) =>
+        listenerProcessId(
+          port,
+          "owner",
+          { ...defaultServerDependencies, windowsProcessImage: lookup },
+          undefined,
+          { pid, ...(clientPort !== undefined && { clientPort }) },
+        );
+      try {
+        await expect(inspect(undefined, client.localPort)).resolves.toBe(process.pid);
+        await expect(inspect(process.pid, client.localPort)).resolves.toBe(process.pid);
+        await expect(inspect(process.pid + 1, client.localPort)).resolves.toBeNull();
+        await expect(inspect(undefined, 1)).resolves.toBeNull();
+      } finally {
+        client.destroy();
+        server.close();
+      }
+    },
+  );
+});
