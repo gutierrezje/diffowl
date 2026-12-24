@@ -1,7 +1,7 @@
 # Cancel an OpenCode review
 
 Cancellation lets a user press Ctrl+C, stop the active review, and regain a
-clean terminal without leaving a misleading report or mutated repository.
+clean terminal without leaving a misleading review or mutated repository.
 
 ## Sub-features
 

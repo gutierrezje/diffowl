@@ -73,8 +73,8 @@ evidence. A failed, timed-out, cancelled, malformed, or incompletely persisted
 attempt cannot establish coverage.
 
 When the file filters exclude every path in a complete, nonempty committed
-diff, DiffOwl publishes an `all-files-excluded` report without starting a
-provider. The report can serve as a branch checkpoint or cover an exact repair
+diff, DiffOwl publishes an `all-files-excluded` review without starting a
+provider. The review can serve as a branch checkpoint or cover an exact repair
 under the same policy. A truncated diff cannot prove that every path was
 excluded. Reviews skipped with `empty-diff` or `documentation-only` provide
 no coverage.
@@ -91,7 +91,7 @@ change to a text file. Git prints only `Binary files ... differ` when a file has
 the `-diff` attribute, or when text replaces a binary file. A textconv driver can
 drop or rewrite lines. The reviewer still gets the driver's output, but DiffOwl
 also collects the diff without conversion and blocks a file whose two patches
-differ. DiffOwl records these files as `changed-file-unavailable`. The report's
+differ. DiffOwl records these files as `changed-file-unavailable`. The review's
 diagnostics name each file recorded under that code, with the reason.
 A file small enough to show in full does not block, and the input budget cannot
 omit that copy. Renames without edits, mode changes, and empty files have no
@@ -105,7 +105,7 @@ after the upgrade.
 
 Review policy version 15 separates changed binary files from files DiffOwl could
 not read. A binary file has no text to review, so it does not block coverage.
-The reviewer still sees its path and status, and the report says that its raw
+The reviewer still sees its path and status, and the review says that its raw
 contents were not reviewed, even when a textconv driver gave the reviewer
 converted text. Coverage of a binary file means only that the reviewer saw that
 it changed. A file of any size is binary when its extension names a known binary
@@ -373,11 +373,13 @@ readiness contract.
 Schema 8 adds `review_coverage` beside existing operation identities. It records
 a policy hash, whether context was pinned to the reviewed commit while the
 reviewer's checkout stayed clean at that same commit before and after execution
-without blocking context degradation, and the untracked actionable-output count. Publication inserts this evidence transactionally with
-the report locator. Older successful reviews have no retroactively invented
-coverage evidence. Staged reviews establish no committed coverage. For an
-`all-files-excluded` report, DiffOwl verifies the Git source against the target
-commit and records coverage with the report path. There is no provider execution.
+without blocking context degradation, and the untracked actionable-output count. Publication saves the
+review, its findings, its final diagnostics, and this evidence in one transaction,
+so a review with a coverage row is a published review. Reviews from before schema 8
+have no coverage row and no retroactively invented evidence. DiffOwl then wrote a
+Markdown report last, so the stored report path marks those reviews as published. Staged reviews establish no committed coverage. For an
+`all-files-excluded` review, DiffOwl verifies the Git source against the target
+commit and records coverage with the review. There is no provider execution.
 A commit or branch review runs the provider in a disposable detached worktree of
 the reviewed commit, so pre-collected context and supplemental provider file
 tools read the same revision. Edits and commits in the launching checkout during

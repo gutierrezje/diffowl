@@ -26,7 +26,7 @@ Mapped feature IDs do not imply all recipe assertions run automatically.
 
 ## Proof and cleanup
 
-- Provider runs capture requested route, JSON, report, database, PID, port, Git
+- Provider runs capture requested route, JSON, database, PID, port, Git
   state, and teardown. Missing effective-model evidence limits the identity claim.
 - `network-summary` inspects only the reserved port and recorded server PID.
 - `cancel` signals only a recorded process group; cleanup uses the existing

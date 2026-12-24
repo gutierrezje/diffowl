@@ -722,6 +722,8 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     }
   }
 
+  // Read this before closing: an unclean exit can also surface as a peer failure.
+  const failedBeforeClose = reader.failed;
   try {
     events.push("sent:close");
     close = await timed("close", () => peer.close());
@@ -742,8 +744,11 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
         ? new CodexTeardownError(close)
         : undefined;
   if (closeFailure !== undefined) {
-    if (failure === undefined && cancelled === undefined) failure = closeFailure;
-    else if (cancelled !== undefined && failure === undefined) {
+    if (failure === undefined && cancelled === undefined) {
+      // The report is already validated and the child is gone, so how it exited cannot change the
+      // review. The final repository check below still rejects a child that wrote on its way out.
+      if (failedBeforeClose) failure = closeFailure;
+    } else if (cancelled !== undefined && failure === undefined) {
       failure = closeFailure;
       attachErrorCause(failure, { diagnostic: cancelled });
     } else attachErrorCause(failure ?? cancelled, { diagnostic: closeFailure });
@@ -868,6 +873,7 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     attachFailure(error);
     throw error;
   }
+  if (invalidClose(close)) addRuntimeDiagnostic(describeUncleanClose(close));
   const reviewResult: ReviewResult = { report, sessionId: threadId };
   if (runtimeDiagnostics.length > 0) {
     reviewResult.report.diagnostics = [
@@ -1517,6 +1523,11 @@ class NotificationReader {
     return Math.min(this.cancellationHardDeadline, now + this.abortReconciliation.idleMs);
   }
 
+  /** The peer ended the conversation itself, through a protocol violation or an early exit. */
+  get failed(): boolean {
+    return this.failure !== undefined;
+  }
+
   private async pump(): Promise<void> {
     try {
       while (!this.done) {
@@ -1566,4 +1577,13 @@ function isPidAlive(pid: number): boolean {
 
 function invalidClose(close: AppServerCloseResult): boolean {
   return close.kind !== "eof" || close.code !== 0 || close.signal !== null;
+}
+
+function describeUncleanClose(close: AppServerCloseResult): string {
+  // A child can handle SIGTERM and still exit with code 0, so report what DiffOwl had to do.
+  const ending =
+    close.kind === "sigterm" || close.kind === "sigkill"
+      ? `had to be stopped with ${close.kind.toUpperCase()}`
+      : `exited with ${close.signal ?? `code ${close.code}`}`;
+  return `Codex App Server ${ending} after returning this review. The review is complete.`;
 }

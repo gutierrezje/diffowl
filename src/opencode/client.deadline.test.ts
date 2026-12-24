@@ -15,7 +15,7 @@ describe("OpenCode review deadline", () => {
     const user = new AbortController();
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
-      ms === 30_000 ? deadline.signal : timeout(ms),
+      ms === 60_000 ? deadline.signal : timeout(ms),
     );
     let messageReads = 0;
     const fixture = await startServer({
@@ -37,7 +37,7 @@ describe("OpenCode review deadline", () => {
     try {
       const config = DiffOwlConfigSchema.parse({
         server: { port: fixture.port, auto_start: false },
-        timeout: 30,
+        timeout: 60,
       });
       const executor = createOpenCodeReviewExecutor(assignment);
       const execution = executor.execute({
@@ -93,7 +93,7 @@ describe("OpenCode review deadline", () => {
         },
       });
       try {
-        const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 30 });
+        const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 60 });
         const result = runReview(
           {
             target: { kind: "staged" },
@@ -152,7 +152,7 @@ describe("OpenCode prompt rejection", () => {
         },
       });
       try {
-        const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 30 });
+        const config = DiffOwlConfigSchema.parse({ server: { port: fixture.port }, timeout: 60 });
         const result = runReview(
           { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
           "provider/model-1",

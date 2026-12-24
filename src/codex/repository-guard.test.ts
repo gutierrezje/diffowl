@@ -1,9 +1,26 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "./repository-guard.js";
+
+const TraceEvent = z.object({
+  time: z.string().optional(),
+  argv: z.array(z.string()).optional(),
+  label: z.string().optional(),
+});
 
 const repositories: string[] = [];
 
@@ -71,6 +88,36 @@ describe("repository guard", () => {
     expect(first.paths).toEqual(["staged.txt", "unstaged.txt", "untracked.txt"]);
     expect(first.paths).not.toContain("tracked.txt");
     expect(first.entries.every((entry) => !Object.hasOwn(entry, "content"))).toBe(true);
+  });
+
+  // Windows denies opening the index while another Git process replaces it.
+  it("never reads the index while a sibling Git process rewrites it", async () => {
+    const directory = await repository();
+    // Same content with a new time makes Git refresh the index.
+    await utimes(join(directory, "tracked.txt"), 1, 1);
+    const trace = await mkdtemp(join(tmpdir(), "codex-repository-guard-trace-"));
+    repositories.push(trace);
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
+
+    const state = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+
+    expect(state.paths).toEqual([]);
+    const processes = await indexActivity(trace);
+    expect(processes.some((process) => process.reads)).toBe(true);
+    const overlaps = processes
+      .filter((process) => process.writes)
+      .flatMap((writer) =>
+        processes
+          .filter(
+            (reader) =>
+              reader !== writer &&
+              reader.reads &&
+              reader.start < writer.end &&
+              writer.start < reader.end,
+          )
+          .map((reader) => `${reader.command} during ${writer.command}`),
+      );
+    expect(overlaps).toEqual([]);
   });
 
   it("ignores DiffOwl's own live state database files", async () => {
@@ -331,6 +378,28 @@ async function repository(): Promise<string> {
   await git(directory, ["add", "tracked.txt"]);
   await git(directory, ["commit", "-q", "-m", "initial"]);
   return directory;
+}
+
+/** What each traced Git process did to the index, and when it ran. */
+async function indexActivity(trace: string) {
+  const files = await readdir(trace);
+  return Promise.all(
+    files.map(async (file) => {
+      const lines = (await readFile(join(trace, file), "utf-8")).trim().split("\n");
+      const events = lines.map((line) => TraceEvent.parse(JSON.parse(line)));
+      const times = events.flatMap((event) => (event.time ? [event.time] : [])).sort();
+      return {
+        command: events
+          .find((event) => event.argv)
+          ?.argv?.slice(1)
+          .join(" "),
+        start: times[0]!,
+        end: times.at(-1)!,
+        reads: events.some((event) => event.label === "do_read_index"),
+        writes: events.some((event) => event.label === "do_write_index"),
+      };
+    }),
+  );
 }
 
 async function mixedRepository(): Promise<string> {

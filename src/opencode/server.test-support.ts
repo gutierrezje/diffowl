@@ -13,6 +13,13 @@ export function netstatLine(port: number, pid: number): string {
   return `  TCP    0.0.0.0:${port}           0.0.0.0:0              LISTENING       ${pid}\r\n`;
 }
 
+/** The IPv4 table the identity check reads: one loopback listener and its accepted connection. */
+export function netstatConnection(port: number, clientPort: number | undefined, pid: number) {
+  const listener = `  TCP    127.0.0.1:${port}         0.0.0.0:0              LISTENING       ${pid}\r\n`;
+  if (!clientPort) return listener;
+  return `${listener}  TCP    127.0.0.1:${port}         127.0.0.1:${clientPort}        ESTABLISHED     ${pid}\r\n`;
+}
+
 // The detached execa child is both a Promise and a process handle.
 export function fakeServeChild(
   pid: number,
@@ -77,8 +84,10 @@ export function useServerFixture() {
       execa: (command, args, options) => {
         const reply = (stdout: string) => Promise.resolve({ stdout });
         const pid = pidFile.read() ?? "11111";
-        if (command === "powershell" && args?.some((arg) => arg.includes("MSFT_NetTCPConnection")))
-          return reply(pid + "\r\n" + windowsImage);
+        if (command === "netstat" && args?.includes("-p"))
+          return reply(netstatConnection(4096, 55555, Number(pid)));
+        if (command === "powershell" && args?.some((arg) => arg.includes("GetOwnerSid")))
+          return reply(windowsImage);
         if (command === "which" || command === "readlink") return reply("/bin/opencode");
         if (command === "lsof" && args?.includes("-d")) return reply("ftxt\nn/bin/opencode");
         if (command === "lsof" && args?.includes("-Fpun")) {

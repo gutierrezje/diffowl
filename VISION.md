@@ -173,8 +173,8 @@ DiffOwl should separate three kinds of state:
 3. **Team surfaces**: GitHub Checks, SARIF, CI artifacts, and an optional future
    synchronization service.
 
-Markdown reports remain useful human-readable exports, but they should not be
-the long-term system of record.
+The finding store is the system of record. DiffOwl does not write Markdown
+reports.
 
 Learned preferences must not silently rewrite repository policy. DiffOwl may
 propose a scoped configuration change after repeated dismissals, but a person
@@ -189,14 +189,14 @@ releases it takes, and version numbers are assigned when work actually ships.
 ### Reliable Review Runner (shipped)
 
 - Stabilize Git snapshot selection, hooks, context collection, model execution,
-  and report generation.
+  and review output.
 - Maintain a green cross-platform test, lint, typecheck, and build baseline.
 - Release correctness and portability fixes without expanding product scope.
 
 ### Structured, Durable Findings (shipped)
 
 - Add machine-readable JSON output as a supported public contract.
-- Give findings stable fingerprints independent of report numbering.
+- Give findings stable fingerprints independent of review numbering.
 - Persist finding state locally with introduced, observed, resolved, dismissed,
   deferred, and regressed states.
 - Deduplicate repeated findings across commits.

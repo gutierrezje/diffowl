@@ -29,7 +29,10 @@ not a separate extension to the review budget.
 Shutdown has a separate 30-second default budget. Codex can take several
 seconds to drain a loaded thread after stdin closes. DiffOwl allows 26 seconds
 for a clean exit, then reserves two seconds each for SIGTERM and SIGKILL.
-A forced exit invalidates the review even if the report passed validation.
+Once the report has passed validation, a forced or nonzero exit during shutdown
+keeps the review and adds a diagnostic that says how the process ended. The
+review still fails if the exit cannot be confirmed, the repository changed, or
+DiffOwl saw the server exit or break protocol before it began the shutdown.
 
 Cancellation interrupts the active turn and requires an acknowledged interrupt,
 terminal `interrupted` state, clean EOF, process exit, and a final unchanged

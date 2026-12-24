@@ -96,7 +96,7 @@ import {
 } from "./integrations/agent-path.js";
 import { installClaudeCodeHook } from "./integrations/claude-code.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
-import { printHeader, printFooter } from "./review/formatter.js";
+import { formatReview, printHeader } from "./review/formatter.js";
 import {
   getPersistedReview,
   loadFindingOccurrenceCounts,
@@ -107,6 +107,7 @@ import {
   parseReviewOutputFormat,
   reviewStatusFromPersisted,
   writeJsonError,
+  writeFully,
   writeReviewJsonSuccess,
   type BuildReviewJsonInput,
   type ReviewOutputFormat,
@@ -548,7 +549,6 @@ program
           });
         } else {
           console.warn(chalk.yellow(outcome.summary));
-          if (outcome.reportPath) console.log(chalk.dim(`Report saved: ${outcome.reportPath}`));
         }
         if (options.hook) {
           await writeHookStatus(0, hookCommit);
@@ -581,7 +581,13 @@ program
           execution: outcome.execution,
         });
       } else {
-        printFooter(report, outcome.reportPath);
+        // The review is saved, so a reader that closes the pipe early, like `head`, is no failure.
+        containStdoutErrors();
+        await writeFully(process.stdout, `${formatReview(report)}\n\n`).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== "EPIPE") throw error;
+          },
+        );
         printExecutionTelemetrySummary(outcome.execution);
         printTimingSummary(outputTimings);
       }
@@ -889,7 +895,7 @@ async function installPostCommitHookFromCli(): Promise<void> {
   console.log(chalk.dim(`Hook Node: ${await describeNodeRuntime(command.node)}`));
   console.log(chalk.dim(`Hook Entrypoint: ${command.cli}`));
   console.log(chalk.dim("Reviews will run automatically after each commit (non-blocking)"));
-  console.log(chalk.dim("Hook output: .diffowl/hook.log; reports: .diffowl/reviews/"));
+  console.log(chalk.dim("Review output: .diffowl/hook.log; findings: diffowl findings"));
 }
 
 function printAgentPathResult(result: AgentPathResult): void {
@@ -1694,9 +1700,9 @@ function writeFindingSummary(summary: FindingSummary, format: ReviewOutputFormat
  * first write. Swallowing is the whole point: at this stage the summary has already been rendered
  * for a reader who is no longer there, so there is nothing left to deliver and nothing to salvage.
  *
- * Scoped to this command rather than installed globally. Every other command is one a user ran and
- * is watching, and a silently truncated stdout there would hide a real failure; D-17's
- * never-fail rule is specific to the automatic session-start path.
+ * Used by the session-start summary (D-17's never-fail rule) and by review text output, which is
+ * printed after the review is saved. Not installed globally: in other commands a silently
+ * truncated stdout would hide a real failure.
  */
 function containStdoutErrors(): void {
   process.stdout.on("error", () => {

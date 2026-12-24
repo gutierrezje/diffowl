@@ -89,7 +89,7 @@ diffowl findings defer <fnd_id> --reason '<reason and follow-up>' --actor agent
 Verify fixes before recording them. Add `--commit <sha>` only for an existing
 commit. Deferrals still block handoff. Report untracked blockers explicitly
 because they have no lifecycle ID. A later review omitting a finding cannot
-resolve it. Never dismiss a real issue to reach ready or edit a saved report.
+resolve it. Never dismiss a real issue to reach ready or edit the stored state.
 
 ### Verify a pre-existing issue
 

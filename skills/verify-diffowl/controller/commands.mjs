@@ -376,8 +376,7 @@ async function waitSettle(adapter, runIdInput, timeoutInput, intervalInput) {
       .filter(({ alive, state }) => alive && state === "running")
       .map(({ pid, role }) => ({ pid, role }));
     const durableStateStable =
-      JSON.stringify({ database: firstState.database, reviews: firstState.reviews }) ===
-      JSON.stringify({ database: secondState.database, reviews: secondState.reviews });
+      JSON.stringify(firstState.database) === JSON.stringify(secondState.database);
     lastLifecycle = {
       childrenRunning,
       serverListening: network.network.listening,

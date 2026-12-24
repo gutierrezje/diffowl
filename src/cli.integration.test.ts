@@ -4,22 +4,29 @@ import { createServer } from "node:http";
 import {
   access,
   chmod,
+  copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
+  rename,
+  rm,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
 import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
+import { formatReview } from "./review/formatter.js";
 import { runReviewPipeline } from "./review/run.js";
 import type { ReviewFinding } from "./review/types.js";
 import * as processLease from "./state/process-lease.js";
@@ -30,7 +37,7 @@ import { reconcileReviewFindings } from "./state/reconcile.js";
 import { getBranchDiff, getCommitComparison } from "./git/diff.js";
 import { loadConfigFromRoot } from "./config.js";
 import { reviewPolicySha256 } from "./review/coverage.js";
-import { computeDiffHash, updatePersistedReview } from "./state/persist.js";
+import { computeDiffHash } from "./state/persist.js";
 import { persistTestReview, insertTestReview as insertReview } from "./state/test-helpers.js";
 import { getFindingSummary } from "./state/findings-summary.js";
 import type { FindingCandidate, ReviewSeverity } from "./state/types.js";
@@ -59,15 +66,11 @@ const CliReviewSchema = z.object({
   status: z.enum(["open", "advisory", "resolved", "skipped"]),
   skipped_reason: z.string().nullable(),
   target: ReviewTargetDocumentSchema,
-  report_path: z.string().nullable(),
 });
 const CliReviewDocumentSchema = z.object({
   schema_version: z.number(),
   review: CliReviewSchema,
   findings: z.array(z.json()),
-});
-const CliReviewWithReportDocumentSchema = CliReviewDocumentSchema.extend({
-  review: CliReviewSchema.extend({ report_path: z.string() }),
 });
 const CliErrorDocumentSchema = z.object({
   error: z.object({ message: z.string() }),
@@ -233,10 +236,7 @@ describe("readiness CLI", () => {
               },
             ]
           : [],
-      });
-      await updatePersistedReview(join(repo, ".diffowl"), review.reviewId, {
-        reportPath: "fixture-review.md",
-        coverage: { policySha256: policy, inputVerified: true, untrackedActionableCount: 0 },
+        coverage: { policySha256: policy, inputVerified: true },
       });
       return review.reviewId;
     };
@@ -1280,7 +1280,7 @@ describe("diffowl CLI", () => {
     );
     const document = CliReviewDocumentSchema.parse(JSON.parse(stdout));
 
-    expect(document.schema_version).toBe(9);
+    expect(document.schema_version).toBe(10);
     expect(document.review).toMatchObject({
       backend: "codex",
       model: "gpt-5.4",
@@ -1358,7 +1358,7 @@ describe("diffowl CLI", () => {
       const outside = z
         .object({
           findings: z.array(z.json()),
-          review: z.object({ status: z.string(), report_path: z.string() }),
+          review: z.object({ status: z.string() }),
           outside_changed_file_candidates: z.array(
             z.object({
               location: z.object({ file: z.string() }),
@@ -1376,9 +1376,44 @@ describe("diffowl CLI", () => {
           body: "Should be filtered.",
         }),
       });
-      const markdown = await readFile(outside.review.report_path, "utf8");
-      expect(markdown).toContain("### Outside Changed Files");
-      expect(markdown).toContain("**[WARNING] outside.ts:1** (high confidence)\nOutside finding");
+      expect(await readdir(join(repo, ".diffowl"))).not.toContain("reviews");
+
+      // Text output is the only place a person or a hook log sees these notes.
+      const text = await execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: executable,
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      expect(text.stdout).toContain(
+        "- warning outside.ts:1 Outside finding\n   high confidence\n   Should be filtered.",
+      );
+      expect(text.stdout).not.toContain("Report saved");
+
+      // `diffowl review | head` closes the pipe early. The review is saved, so it did not fail.
+      const closed = execa(
+        process.execPath,
+        [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          reject: false,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: executable,
+            MOCK_APP_SERVER_MODE: "spike-marker",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+      closed.stdout.destroy();
+      const closedResult = await closed;
+      expect(closedResult.stderr).not.toContain("EPIPE");
+      expect(closedResult.exitCode).toBe(0);
     },
     30_000,
   );
@@ -1975,6 +2010,59 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     );
   });
 
+  it("acts on a config-less worktree nested in a checkout that has a config", async () => {
+    const outer = await realpath(await createRepo("diffowl-cli-nested-worktree-"));
+    await stageCodeChange(outer);
+    await commitAll(outer, "initial");
+    const inner = join(outer, "worktrees", "inner");
+    await execa("git", ["worktree", "add", "-b", "inner", inner, "HEAD"], { cwd: outer });
+    await execa("git", ["rm", ".diffowl.yml"], { cwd: inner });
+    await commitAll(inner, "drop config");
+    await execa(
+      "git",
+      [
+        "-c",
+        "user.name=DiffOwl Test",
+        "-c",
+        "user.email=diffowl@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "empty",
+      ],
+      { cwd: inner },
+    );
+    const { stdout: head } = await execa("git", ["rev-parse", "HEAD"], { cwd: inner });
+    const run = (...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd: inner, reject: false });
+
+    const readiness = await run("readiness", "--base", "main", "--format", "json");
+    expect(JSON.parse(readiness.stdout)).toMatchObject({ target: { head_commit: head } });
+
+    // A branch review with an empty diff settles offline; `--commit` would call the backend.
+    const review = await run(
+      "review",
+      "--base",
+      "HEAD~1",
+      "--backend",
+      "codex",
+      "--model",
+      "luna",
+      "--format",
+      "json",
+    );
+    expect(JSON.parse(review.stdout)).toMatchObject({
+      review: { status: "skipped", target: { commit: head } },
+    });
+    // The worktree still records its reviews in the main checkout's shared state.
+    expect(existsSync(join(outer, ".diffowl", "state.db"))).toBe(true);
+    expect(existsSync(join(inner, ".diffowl", "state.db"))).toBe(false);
+
+    const install = await run("agent-hook", "install", "--client", "claude");
+    expect(install.stdout).toContain(join(inner, ".claude", "settings.json"));
+    expect(existsSync(join(outer, ".claude"))).toBe(false);
+  }, 15_000);
+
   it.each([
     {
       args: ["--backend", "codex", "--model", "provider/model"],
@@ -2017,7 +2105,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     );
 
     expect(JSON.parse(result.stderr)).toMatchObject({
-      schema_version: 9,
+      schema_version: 10,
       error: { message: expect.stringContaining("Codex model must be a bare model id") },
     });
   });
@@ -2083,8 +2171,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     const { stdout } = await execa("node", [cliPath, "review", ...args, "--format", "json"], {
       cwd: repo,
     });
-    const document = CliReviewWithReportDocumentSchema.parse(JSON.parse(stdout));
-    const report = await readFile(document.review.report_path, "utf8");
+    const document = CliReviewDocumentSchema.parse(JSON.parse(stdout));
 
     expect(document.review.status).toBe("skipped");
     expect(document.review.target).toEqual({
@@ -2095,9 +2182,6 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       commit: headCommit,
       diff_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
-    expect(report).toContain("docs/feature.md");
-    expect(report).not.toContain("staged.md");
-    expect(report).not.toContain("unstaged.md");
   });
 
   it("reports an invalid explicit base", async () => {
@@ -2169,16 +2253,13 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       ],
       options,
     );
-    const { review } = CliReviewWithReportDocumentSchema.parse(JSON.parse(result.stdout));
+    const { review } = CliReviewDocumentSchema.parse(JSON.parse(result.stdout));
     expect(review).toMatchObject({
       status: "skipped",
       skipped_reason: "all-files-excluded",
       execution: null,
       session_id: "",
     });
-    const report = await readFile(review.report_path, "utf8");
-    expect(report).toContain(".github/workflows/ci.yml");
-    expect(report).toContain("readiness.test.ts");
 
     const proof = await execa(
       process.execPath,
@@ -2228,7 +2309,6 @@ PATH="$ORIGINAL_PATH" exec git "$@"
     expect(document.review.status).toBe("skipped");
     expect(document.review.skipped_reason).toBe("empty-diff");
     expect(document.review.target.kind).toBe("staged");
-    expect(document.review.report_path).toBeNull();
     expect(document.findings).toEqual([]);
     await expect(access(join(repo, ".diffowl/state.db"))).resolves.toBeUndefined();
   });
@@ -2375,8 +2455,8 @@ describe("numbered report findings", () => {
             }),
           }),
         });
-        if (result.kind !== "completed") throw new Error("Expected a published report");
-        return readFile(result.reportPath, "utf8");
+        if (result.kind !== "completed") throw new Error("Expected a completed review");
+        return stripVTControlCharacters(formatReview(result.report));
       } finally {
         probe.mockRestore();
         lease.mockRestore();
@@ -2384,19 +2464,19 @@ describe("numbered report findings", () => {
         resetSharedDiffOwlDirForTests();
       }
     };
-    const findingIdIn = (report: string, ordinal: number) =>
-      new RegExp(`#### Finding ${ordinal} \\(\`(fnd_[\\w-]+)\`\\)`).exec(report)?.[1];
+    const findingIdIn = (output: string, ordinal: number) =>
+      new RegExp(`^${ordinal}\\. .*\\n +(fnd_[\\w-]+)`, "m").exec(output)?.[1];
 
-    const firstReport = await review(repo);
+    const firstOutput = await review(repo);
     await run(repo, "findings", "dismiss", "latest:1", "--reason", "Already validated.");
-    const dismissedId = findingIdIn(firstReport, 1);
+    const dismissedId = findingIdIn(firstOutput, 1);
 
     // The repeated review hides the dismissed finding and renumbers the rest.
-    const report = await review(repo);
-    const shownId = findingIdIn(report, 1);
+    const output = await review(repo);
+    const shownId = findingIdIn(output, 1);
     expect(shownId).toBeDefined();
     expect(shownId).not.toBe(dismissedId);
-    expect(report).toMatch(/#### Finding 2\r?\n/);
+    expect(output).toMatch(/^2\. .*\n +high confidence\n +Check this call\./m);
     const fix = await run(
       repo,
       "findings",
@@ -2420,7 +2500,7 @@ describe("numbered report findings", () => {
     const show = await run(repo, "findings", "show", "latest:1", "--format", "json");
     expect(JSON.parse(show.stdout)).toMatchObject({ finding: { id: shownId } });
 
-    // After a new commit, the earlier report no longer describes this checkout.
+    // After a new commit, the earlier review no longer describes this checkout.
     await writeFile(join(repo, "README.md"), "moved on\n");
     await commitAll(repo, "next");
     await expect(run(repo, "findings", "show", "latest:1")).rejects.toThrow(
@@ -2885,6 +2965,45 @@ describe("diffowl agent-hook install", () => {
     expect(entry.args).toEqual([cliPath, "findings", "summary", "--format", "text"]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the Claude hook working after Homebrew upgrades Node and DiffOwl",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agent-hook-upgrade-");
+      await writeFile(join(repo, "README.md"), "hello\n", "utf8");
+      await commitAll(repo, "initial");
+      const { stdout: head } = await execa("git", ["rev-parse", "HEAD"], { cwd: repo });
+      await seedOpenFinding(repo, head.trim());
+      const prefix = await createHomebrewPrefix();
+
+      const entry = await installClaudeHookFromHomebrew(prefix, repo);
+      await upgradeHomebrewFormula(prefix, "node", "1.0.0", "1.1.0");
+      await upgradeHomebrewFormula(prefix, "diffowl", "1.0.0", "1.1.0");
+
+      const { stdout } = await execa(entry.command, entry.args, {
+        cwd: repo,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      expect(stdout).toContain("DiffOwl: 1 open findings");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "pins the running Node when Homebrew links a different version",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agent-hook-other-node-");
+      const prefix = await createHomebrewPrefix();
+      await mkdir(join(prefix, "Cellar/node/2.0.0/bin"), { recursive: true });
+      await writeFile(join(prefix, "Cellar/node/2.0.0/bin/node"), "another Node", "utf8");
+      await linkHomebrewFormula(prefix, "node", "2.0.0");
+
+      const entry = await installClaudeHookFromHomebrew(prefix, repo);
+
+      expect(entry.command).toBe(join(prefix, "Cellar/node/1.0.0/bin/node"));
+    },
+    30_000,
+  );
+
   it("anchors settings to the project root when run from a subdirectory", async () => {
     const repo = await createRepo("diffowl-cli-agent-hook-subdir-");
     const subdir = join(repo, "src", "nested");
@@ -2929,6 +3048,75 @@ describe("diffowl agent-hook install", () => {
     expect(existsSync(join(repo, ".claude"))).toBe(false);
   });
 });
+
+/**
+ * Lays out Node and this build the way Homebrew does: files live in `Cellar/<formula>/<version>`,
+ * and `opt/<formula>` links to the current version. Node is copied because it reports its own
+ * resolved path, so a link to the real binary would escape the fake Cellar.
+ */
+async function createHomebrewPrefix(): Promise<string> {
+  const prefix = await realpath(await mkdtemp(join(tmpdir(), "diffowl homebrew-")));
+  tempDirs.push(prefix);
+
+  const node = join(prefix, "Cellar/node/1.0.0");
+  await mkdir(join(node, "bin"), { recursive: true });
+  await copyFile(process.execPath, join(node, "bin/node"));
+  // Homebrew's own Node loads libnode from a sibling directory; official builds have no such file.
+  const nodeLib = join(dirname(process.execPath), "../lib");
+  for (const file of existsSync(nodeLib) ? await readdir(nodeLib) : []) {
+    if (!file.startsWith("libnode.")) continue;
+    await mkdir(join(node, "lib"), { recursive: true });
+    await copyFile(join(nodeLib, file), join(node, "lib", file));
+  }
+  await linkHomebrewFormula(prefix, "node", "1.0.0");
+
+  const diffowl = join(prefix, "Cellar/diffowl/1.0.0/libexec/lib/node_modules/diffowl");
+  await cp(join(projectRoot, "dist"), join(diffowl, "dist"), { recursive: true });
+  await copyFile(join(projectRoot, "package.json"), join(diffowl, "package.json"));
+  await symlink(join(projectRoot, "node_modules"), join(diffowl, "node_modules"));
+  await linkHomebrewFormula(prefix, "diffowl", "1.0.0");
+  return prefix;
+}
+
+async function linkHomebrewFormula(
+  prefix: string,
+  formula: string,
+  version: string,
+): Promise<void> {
+  const link = join(prefix, "opt", formula);
+  await mkdir(dirname(link), { recursive: true });
+  await rm(link, { force: true });
+  await symlink(join("../Cellar", formula, version), link);
+}
+
+async function upgradeHomebrewFormula(
+  prefix: string,
+  formula: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  const cellar = join(prefix, "Cellar", formula);
+  await rename(join(cellar, from), join(cellar, to));
+  await linkHomebrewFormula(prefix, formula, to);
+}
+
+async function installClaudeHookFromHomebrew(prefix: string, repo: string) {
+  await execa(
+    join(prefix, "Cellar/node/1.0.0/bin/node"),
+    [
+      join(prefix, "Cellar/diffowl/1.0.0/libexec/lib/node_modules/diffowl/dist/cli.js"),
+      "agent-hook",
+      "install",
+      "--client",
+      "claude",
+    ],
+    { cwd: repo },
+  );
+  const settings = ClaudeSettingsSchema.parse(
+    JSON.parse(await readFile(join(repo, ".claude", "settings.json"), "utf8")),
+  );
+  return settings.hooks.SessionStart[0]!.hooks[0]!;
+}
 
 /**
  * Seeds one review targeting `targetCommit` and one open finding observed on it, by calling

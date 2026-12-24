@@ -9,6 +9,7 @@ import {
 import {
   fakeServeChild,
   installed,
+  netstatConnection,
   netstatLine,
   useServerFixture,
   v1Health,
@@ -145,7 +146,8 @@ describe("getServerHealth", () => {
           json: async () => ({ version: "2.5.1", pid: 12345 }),
         });
       mocks.execa.mockImplementation(async (command, args) => {
-        if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+        if (command === "netstat") return { stdout: netstatConnection(4096, undefined, 12345) };
+        if (command === "powershell") return { stdout: "C:\\bin\\opencode.exe" };
         if (command === "which" || command === "readlink") return { stdout: "/bin/opencode" };
         if (args?.includes("-d")) return { stdout: "ftxt\nn/bin/opencode" };
         return { stdout: `p12345\nu${process.geteuid?.()}\nf6\nn127.0.0.1:4096` };
@@ -247,7 +249,8 @@ describe("getServerHealth", () => {
       return { ok: true, json: async () => ({ version: "2.5.1", pid: 12345 }) };
     });
     mocks.execa.mockImplementation(async (command, args) => {
-      if (command === "powershell") return { stdout: "12345\r\nC:\\bin\\opencode.exe" };
+      if (command === "netstat") return { stdout: netstatConnection(4096, undefined, 12345) };
+      if (command === "powershell") return { stdout: "C:\\bin\\opencode.exe" };
       if (command === "readlink" || command === "which")
         return { stdout: "/usr/local/bin/opencode" };
       if (command === "lsof" && args?.includes("-d"))

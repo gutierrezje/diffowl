@@ -66,6 +66,36 @@ describe("config", () => {
     expect(await realpath(getProjectRoot())).toBe(await realpath(root));
   });
 
+  it.each([
+    { layout: "a linked worktree", gitEntry: "file" },
+    { layout: "a separate repository", gitEntry: "directory" },
+  ])("does not use the enclosing checkout's config from $layout", async ({ gitEntry }) => {
+    const outer = await realpath(await mkdtemp(join(tmpdir(), "diffowl-config-")));
+    tempDirs.push(outer);
+    await writeFile(join(outer, ".diffowl.yml"), "timeout: 42\n", "utf-8");
+    const inner = join(outer, "worktrees", "inner");
+    const packageDir = join(inner, "packages", "api");
+    await mkdir(join(packageDir, "src"), { recursive: true });
+    if (gitEntry === "file") {
+      await writeFile(join(inner, ".git"), "gitdir: elsewhere\n", "utf-8");
+    } else {
+      await mkdir(join(inner, ".git"));
+    }
+
+    // Without a config of its own, the repository root is the project root, from any subfolder.
+    for (const directory of [inner, join(packageDir, "src")]) {
+      process.chdir(directory);
+      expect(getProjectRoot()).toBe(inner);
+      expect((await loadConfig()).timeout).toBe(300);
+    }
+
+    // Inside the repository, the nearest config still wins, up to and including its root.
+    await writeFile(join(inner, ".diffowl.yml"), "", "utf-8");
+    expect(getProjectRoot()).toBe(inner);
+    await writeFile(join(packageDir, ".diffowl.yml"), "", "utf-8");
+    expect(getProjectRoot()).toBe(packageDir);
+  });
+
   it("saves back to the discovered parent config", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-config-"));
     tempDirs.push(root);

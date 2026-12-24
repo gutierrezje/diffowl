@@ -13,29 +13,19 @@ import { createFailedReviewExecutionProvenance, createReviewInputIdentity } from
 import {
   computeDiffHash,
   enrichReviewFindingsWithDurableMetadata,
-  formatLifecycleSuppressedSummary,
   loadFindingOccurrenceCounts,
   mapReviewTarget,
   persistCanonicalReview,
   persistSkippedReview,
-  updatePersistedReview,
-  toFindingCandidate,
   type PersistCanonicalReviewInput,
   type PersistReviewRunResult,
-  type UpdatePersistedReviewInput,
 } from "../state/persist.js";
 import {
   startReviewExecutionJournal,
   type ReviewExecutionJournal,
 } from "../state/review-execution-journal.js";
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "./filters.js";
-import {
-  formatExcludedCandidateSummary,
-  formatMarkdownCodeSpan,
-  renderMarkdown,
-  REPORT_SCHEMA_VERSION,
-  writeMarkdownReport,
-} from "./formatter.js";
+import { formatExcludedCandidateSummary, formatMarkdownCodeSpan } from "./formatter.js";
 import {
   buildReviewContextFromDiff,
   loadReviewSnapshot,
@@ -48,7 +38,6 @@ import {
   captureReviewOperation,
   createUnavailableContextReviewOperation,
   type UnavailableContextReviewOperation,
-  type ReviewOperation,
 } from "./operation.js";
 import {
   ReviewCancelledError,
@@ -66,9 +55,9 @@ import {
   blockingContextDegradations,
   readReviewCheckout,
   reviewPolicySha256,
+  type ReviewInputCoverage,
 } from "./coverage.js";
 import { openReviewCheckout, type ReviewCheckout } from "./checkout.js";
-import { computeFindingFingerprint } from "../state/fingerprint.js";
 
 const failureExecutionStore = new WeakMap<object, ReviewExecutionRecord>();
 
@@ -82,7 +71,6 @@ export type ReviewPipelineOutcome =
       kind: "completed";
       report: ReviewReport;
       persisted: PersistReviewRunResult;
-      reportPath: string;
       sessionId: string;
       suppressed: { outsideChangedFiles: ReviewFinding[]; belowConfidence: number };
       timings: ReviewTiming[];
@@ -95,7 +83,6 @@ export type ReviewPipelineOutcome =
       reason: "empty-diff" | "documentation-only" | typeof ALL_FILES_EXCLUDED;
       summary: string;
       persisted: PersistReviewRunResult;
-      reportPath: string | null;
       timings: ReviewTiming[];
     }
   | { kind: "empty-diff"; timings: ReviewTiming[] };
@@ -141,16 +128,12 @@ export interface ReviewPipelineDeps {
   mapReviewTarget: typeof mapReviewTarget;
   persistCanonicalReview: typeof persistCanonicalReview;
   persistSkippedReview: typeof persistSkippedReview;
-  updatePersistedReview: typeof updatePersistedReview;
   startReviewExecutionJournal: typeof startReviewExecutionJournal;
   captureReviewOperation: typeof captureReviewOperation;
   createUnavailableContextReviewOperation: typeof createUnavailableContextReviewOperation;
   resolveTargetCommit: typeof resolveTargetCommit;
   enrichReviewFindingsWithDurableMetadata: typeof enrichReviewFindingsWithDurableMetadata;
-  formatLifecycleSuppressedSummary: typeof formatLifecycleSuppressedSummary;
   loadFindingOccurrenceCounts: typeof loadFindingOccurrenceCounts;
-  renderMarkdown: typeof renderMarkdown;
-  writeMarkdownReport: typeof writeMarkdownReport;
 }
 
 export const defaultReviewPipelineDeps: ReviewPipelineDeps = {
@@ -165,18 +148,14 @@ export const defaultReviewPipelineDeps: ReviewPipelineDeps = {
   filterFindingsByChangedFiles,
   filterFindingsByConfidence,
   formatExcludedCandidateSummary,
-  formatLifecycleSuppressedSummary,
   loadFindingOccurrenceCounts,
   loadReviewSnapshot,
   mapReviewTarget,
   startReviewExecutionJournal,
   persistCanonicalReview,
   persistSkippedReview,
-  renderMarkdown,
   renderReviewContextDocument,
   resolveTargetCommit,
-  updatePersistedReview,
-  writeMarkdownReport,
 };
 
 export async function runReviewPipeline(
@@ -372,8 +351,30 @@ async function runReviewInCheckout(
   if (binaryPaths.length > 0) {
     diagnostics.push(`Raw binary contents were not reviewed: ${binaryPaths.join(", ")}`);
   }
-  if (diagnostics.length > 0) {
-    report.diagnostics = diagnostics;
+
+  let coverage: ReviewInputCoverage | null = null;
+  if (checkoutBefore !== null) {
+    // The review is already paid for, so an unreadable checkout voids its coverage, not its findings.
+    const checkoutAfter = await deps
+      .readReviewCheckout(directory, { disposable })
+      .catch(() => null);
+    if (checkoutAfter === null) {
+      const diagnostic =
+        "DiffOwl could not read the review checkout after the review, so its input is unverified.";
+      diagnostics.push(diagnostic);
+      input.onWarning?.(diagnostic);
+    }
+    coverage = {
+      policySha256: reviewPolicySha256(input.config, input.depth),
+      inputVerified:
+        checkoutBefore.status === "" &&
+        checkoutAfter?.status === "" &&
+        checkoutBefore.head === snapshot.targetCommit &&
+        checkoutAfter.head === snapshot.targetCommit &&
+        snapshot.source.kind === "git-commit" &&
+        snapshot.source.sha === snapshot.targetCommit &&
+        blockingContextDegradations(operation.contextManifest.degradationCounts).length === 0,
+    };
   }
 
   executionJournal.record({ type: "phase", phase: "persistence" });
@@ -392,6 +393,7 @@ async function runReviewInCheckout(
     timings: [...timings, ...(report.timings ?? [])],
     findings: report.findings,
     symbolKeys: report.findings.map((finding) => findEnclosingSymbolKey(reviewContext, finding)),
+    coverage,
   } satisfies PersistCanonicalReviewInput;
   let persisted: PersistReviewRunResult;
   try {
@@ -407,25 +409,24 @@ async function runReviewInCheckout(
     throw error;
   }
   recordReviewTiming(timings, "persist-state", "Persist review state", persistStart);
-  let completedExecution: PersistReviewRunResult["execution"];
   try {
-    completedExecution = executionJournal.finish(execution.runtimeProvenance);
-  } finally {
-    executionJournal.close();
+    try {
+      persisted = {
+        ...persisted,
+        execution: executionJournal.finish(execution.runtimeProvenance),
+      };
+    } finally {
+      executionJournal.close();
+    }
+  } catch (error) {
+    // The review is already saved, and only its output has the notes that DiffOwl does not store.
+    const message = error instanceof Error ? error.message : String(error);
+    input.onWarning?.(`DiffOwl saved the review but could not update its timing data: ${message}`);
   }
-  persisted = { ...persisted, execution: completedExecution };
 
   report.findings = persisted.actionableFindings;
-  const lifecycleSummary = deps.formatLifecycleSuppressedSummary(
-    persisted.reconcile.suppressedCounts,
-  );
-  if (lifecycleSummary) {
-    diagnostics.push(lifecycleSummary);
-    report.diagnostics = diagnostics;
-  }
-  diagnostics.push(...persisted.identityDiagnostics);
-  if (persisted.identityDiagnostics.length > 0) {
-    report.diagnostics = diagnostics;
+  if (persisted.diagnostics.length > 0) {
+    report.diagnostics = persisted.diagnostics;
   }
   if (input.verbose && persisted.lifecycleSuppressedFindings.length > 0) {
     report.suppressedFindings = [
@@ -445,61 +446,10 @@ async function runReviewInCheckout(
     );
   }
 
-  const renderStart = performance.now();
-  const markdown = deps.renderMarkdown(report);
-  recordReviewTiming(timings, "render-report", "Markdown render", renderStart);
-
-  const writeStart = performance.now();
-  let reportPath: string;
-  try {
-    reportPath = await deps.writeMarkdownReport(
-      input.diffOwlDir,
-      markdown,
-      buildReportMetadata({
-        operation,
-        reviewId: persisted.reviewId,
-        sessionId: reviewResult.sessionId,
-        projectRoot: input.projectRoot,
-      }),
-    );
-    const publication: UpdatePersistedReviewInput = { reportPath, diagnostics };
-    if (checkoutBefore !== null) {
-      const checkoutAfter = await deps.readReviewCheckout(directory, { disposable });
-      publication.coverage = {
-        policySha256: reviewPolicySha256(input.config, input.depth),
-        inputVerified:
-          checkoutBefore.status === "" &&
-          checkoutAfter.status === "" &&
-          checkoutBefore.head === snapshot.targetCommit &&
-          checkoutAfter.head === snapshot.targetCommit &&
-          snapshot.source.kind === "git-commit" &&
-          snapshot.source.sha === snapshot.targetCommit &&
-          blockingContextDegradations(operation.contextManifest.degradationCounts).length === 0,
-        untrackedActionableCount: persisted.actionableFindings.filter(
-          (finding) =>
-            finding.severity !== "info" &&
-            computeFindingFingerprint(toFindingCandidate(finding)) === null,
-        ).length,
-      };
-    }
-    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, publication);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    diagnostics.push(`Report write failed: ${message}`);
-    report.diagnostics = diagnostics;
-    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, {
-      reportPath: null,
-      diagnostics,
-    });
-    throw err;
-  }
-  recordReviewTiming(timings, "write-report", "Report write", writeStart);
-
   return {
     kind: "completed",
     report,
     persisted,
-    reportPath,
     sessionId: reviewResult.sessionId,
     suppressed: {
       outsideChangedFiles: changedFileFilter.suppressed,
@@ -598,6 +548,7 @@ export async function runReviewSkipChecks(
     diagnostics: [...(input.initialDiagnostics ?? [])],
     timings,
     findings: [],
+    coverage: null,
   };
 
   // A truncated prefix cannot establish that every changed file is out of scope.
@@ -625,7 +576,6 @@ export async function runReviewSkipChecks(
         summary,
         skippedReason: "empty-diff",
       }),
-      reportPath: null,
       timings,
     };
   }
@@ -640,77 +590,21 @@ export async function runReviewSkipChecks(
   const summary = allExcluded
     ? "All changed files were excluded by the review policy. No code review performed."
     : "Documentation-only changes detected. No code review performed.";
+  // Filtering uses only the complete, commit-pinned diff. No reviewer checkout is involved.
+  const coverage =
+    allExcluded && snapshot.source.kind === "git-commit"
+      ? {
+          policySha256: reviewPolicySha256(input.config, input.depth),
+          inputVerified: snapshot.source.sha === snapshot.targetCommit,
+        }
+      : null;
   const persisted = await deps.persistSkippedReview(input.diffOwlDir, {
     ...skippedReview,
     summary,
     skippedReason: reason,
+    coverage,
   });
-  try {
-    const reportPath = await deps.writeMarkdownReport(
-      input.diffOwlDir,
-      buildSkippedReviewMarkdown(diff, summary),
-      buildReportMetadata({
-        operation,
-        reviewId: persisted.reviewId,
-        sessionId: "",
-        projectRoot: input.projectRoot,
-      }),
-    );
-    const publication: UpdatePersistedReviewInput = { reportPath };
-    // Filtering uses only the complete, commit-pinned diff. No reviewer checkout is involved.
-    if (allExcluded && snapshot.source.kind === "git-commit") {
-      publication.coverage = {
-        policySha256: reviewPolicySha256(input.config, input.depth),
-        inputVerified: snapshot.source.sha === snapshot.targetCommit,
-        untrackedActionableCount: 0,
-      };
-    }
-    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, publication);
-    return { kind: "skipped", reason, summary, persisted, reportPath, timings };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await deps.updatePersistedReview(input.diffOwlDir, persisted.reviewId, {
-      reportPath: null,
-      diagnostics: [`Report write failed: ${message}`],
-    });
-    throw err;
-  }
-}
-
-function buildReportMetadata(input: {
-  operation: ReviewOperation;
-  reviewId: string;
-  sessionId: string;
-  projectRoot: string;
-}): NonNullable<Parameters<typeof writeMarkdownReport>[2]> {
-  return {
-    schema_version: REPORT_SCHEMA_VERSION,
-    review_id: input.reviewId,
-    session_id: input.sessionId,
-    project_root: input.projectRoot,
-    target: {
-      kind: input.operation.input.targetKind,
-      ref: input.operation.targetRef,
-      base_commit: input.operation.input.baseCommit,
-      merge_base_commit: input.operation.input.mergeBaseCommit,
-      commit: input.operation.input.headCommit,
-    },
-  };
-}
-
-function buildSkippedReviewMarkdown(
-  diff: {
-    files: { path: string; additions: number; deletions: number }[];
-  },
-  summary: string,
-): string {
-  return [
-    "### Summary",
-    summary,
-    "",
-    "### Changed Files",
-    ...diff.files.map((file) => `- ${file.path} (+${file.additions}/-${file.deletions})`),
-  ].join("\n");
+  return { kind: "skipped", reason, summary, persisted, timings };
 }
 
 export async function resolveTargetCommit(

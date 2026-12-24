@@ -46,8 +46,8 @@ describe("release schema migration", () => {
       depth: "default",
       sessionId: "legacy",
       summary: "Legacy review",
-      reportPath: "legacy.md",
     });
+    old.prepare("UPDATE reviews SET report_path = 'legacy.md' WHERE id = ?").run(review.id);
     const finding = reconcileReviewFindings(old, review.id, [
       {
         file: "price.ts",

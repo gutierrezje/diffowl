@@ -14,7 +14,7 @@ import { getHookCommand } from "../git/hooks.js";
 
 /**
  * Stable managed identity for the installed entry (D-14). Absolute executable paths are not:
- * D-15 pins them, so they differ per machine and change when Node is upgraded. Matching the
+ * D-15 pins them, so they differ per machine and can change when Node is upgraded. Matching the
  * argument suffix also lets an equivalent hand-written DiffOwl entry be adopted and updated.
  */
 export const CLAUDE_HOOK_ARGS_SIGNATURE = ["findings", "summary", "--format", "text"] as const;
@@ -60,7 +60,8 @@ export interface ClaudeCodeHookInstallResult {
 /**
  * Build the SessionStart hook in Claude's direct exec form: the pinned Node executable is the
  * command and the pinned CLI path is the first argument (D-15). No shell parses these values, so
- * spaces and quotes stay literal argv data on every platform.
+ * spaces and quotes stay literal argv data on every platform. This form has no fallback, so
+ * `getHookCommand` replaces versioned Homebrew paths, which an upgrade deletes.
  */
 export function buildClaudeSessionStartEntry(command: HookCommand): ClaudeSessionStartEntry {
   return {

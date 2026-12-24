@@ -6,9 +6,13 @@ import type { ReviewContextDegradation } from "./context-types.js";
 
 export const ALL_FILES_EXCLUDED = "all-files-excluded";
 
-export interface ReviewCoverageEvidence {
+/** What a review can claim about its input before its findings are reconciled. */
+export interface ReviewInputCoverage {
   policySha256: string;
   inputVerified: boolean;
+}
+
+export interface ReviewCoverageEvidence extends ReviewInputCoverage {
   untrackedActionableCount: number;
 }
 
