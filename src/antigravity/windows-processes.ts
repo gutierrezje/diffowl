@@ -46,7 +46,8 @@ $stopped = @{}
 $found = $false
 $consoleHost = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
 while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
-  $seen = [DateTimeOffset]::Now
+  # Creation times below are cut to the microsecond, so step back by one.
+  $seen = [DateTimeOffset]::Now.AddTicks(-10)
   $children = @{}
   foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process').Get()) {
     if ($p.ProcessId -eq $PID) { continue }
@@ -73,7 +74,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
       # The parent may have exited while the list was read. Leave newer children for the next pass.
-      if ($null -eq $child.From -or $child.From -gt $seen) { $unsure = $true }
+      if ($null -eq $child.From -or $child.From -ge $seen) { $unsure = $true }
       elseif ($child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }
@@ -85,7 +86,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   if ($left.Count) { $found = $true }
   foreach ($target in $running) {
     # If it exits before its handle opens, its PID may already belong to another process.
-    $target.To = $seen
+    $target.To = $seen.AddTicks(-1)
     $target.UnsureFrom = $seen
     try {
       $process = [Diagnostics.Process]::GetProcessById($target.Id)
