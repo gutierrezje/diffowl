@@ -39,6 +39,7 @@ it.each(["missing tool", "same process", "replacement", "unrelated image", "web"
         ensureDiffOwlDir: async () => dir,
         ensureOpenCodeDirectory: async () => dir,
         getDiffOwlDir: () => dir,
+        windowsProcessImage: async () => null,
         windowsOpenCode: async () => "C:\\bin\\opencode.exe",
         realpath: async (path) => path,
         kill,

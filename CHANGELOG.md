@@ -39,6 +39,9 @@ increments that may include backward-compatible features and fixes.
   check of the server's process took more than 10 seconds. DiffOwl now finds the
   process with `netstat` and allows a slow first check 30 seconds. If it still
   times out, the error says so instead of asking whether PowerShell is installed.
+- On Windows, connections to the OpenCode server after the first are verified in about
+  50 ms instead of about two seconds. DiffOwl keeps one PowerShell process running to
+  check who owns the server, and still checks every new connection.
 - On Windows, `diffowl server stop` now finds the server when `netstat` prints
   connection states in another language.
 - Hooks installed with Homebrew's Node or DiffOwl now keep working after `brew upgrade`.
