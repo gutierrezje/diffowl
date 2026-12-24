@@ -33,12 +33,13 @@ function lookupWith(launch: () => Child) {
 }
 
 // Stands in for PowerShell on every platform. It answers pid 1 slowly, never
-// answers pid 2, exits on pid 3 and refuses pid 4.
+// answers pid 2, exits on pid 3, refuses pid 4 and exits late on pid 5.
 const standIn = `
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
     const [id, pid] = line.split(" ");
     const reply = () => console.log(id + " " + (pid === "4" ? "" : btoa("image-" + pid)));
     if (pid === "3") process.exit(1);
+    if (pid === "5") return setTimeout(() => process.exit(1), 300);
     if (pid === "1") setTimeout(reply, 100);
     else if (pid !== "2") reply();
   });`;
@@ -123,6 +124,16 @@ describe("Windows owner lookup", () => {
     expect(hung.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
     await children[0];
     await expect(lookup(10, 10_000)).resolves.toBe("image-10");
+    expect(launched).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the replacement when a retired helper exits by itself", async () => {
+    const { lookup, launched } = lookupWith(launchStandIn);
+    const dying = lookup(5, 10_000);
+    await expect(lookup(2, 20)).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(lookup(10, 10_000)).resolves.toBe("image-10");
+    await expect(dying).resolves.toBeNull();
+    await expect(lookup(11, 10_000)).resolves.toBe("image-11");
     expect(launched).toHaveBeenCalledTimes(2);
   });
 

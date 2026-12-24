@@ -83,7 +83,7 @@ export function createWindowsOwnerLookup(launch = launchWindowsOwnerHelper): Win
       // A helper that never answered cannot start here, for example because
       // compiling is blocked. After an answer, an exit is a failed lookup.
       const blocked = !answered && !killed;
-      if (blocked) unavailable = true;
+      if (blocked && !retired) unavailable = true;
       for (const reply of pending.values()) {
         if (blocked) reply.resolve(null);
         else reply.reject(new Error("The Windows process owner helper stopped."));
