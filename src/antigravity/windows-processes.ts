@@ -10,7 +10,8 @@ export interface ExitedCommand {
 
 // Leaves time for the repository check within the 30 seconds the CLI allows after Ctrl+C.
 export const CLEANUP_MS = 10_000;
-// Date.now() can run one clock tick, about 16ms, behind process creation times.
+// A little more than one Windows clock tick, which is about 16ms. Date.now() can run that far
+// behind process creation times.
 const CLOCK_LAG_MS = 20;
 
 /**
@@ -36,7 +37,7 @@ $epoch = [DateTimeOffset]::FromUnixTimeMilliseconds(0)
 $parents = [Collections.ArrayList]@(@{
   Id = ${command.pid}
   From = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
-  # A child can have this exact time, because Windows may record creation times in coarse steps.
+  # A child can have this exact time, because Windows may record creation times in clock ticks.
   To = [DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime
   UnsureFrom = $epoch.AddMilliseconds(${command.launchedAt - CLOCK_LAG_MS})
   UnsureTo = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
@@ -102,11 +103,15 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   }
 }
 exit 1`;
-  const result = await execa(
+  const cleanup = execa(
     windowsSystemTool("powershell"),
     ["-NoProfile", "-NonInteractive", "-Command", script],
     { reject: false, timeout: CLEANUP_MS + 1_000 },
   );
+  // Hold the PID until the tick is over, so that another process using it cannot have a child with
+  // the cleanup's creation time.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CLOCK_LAG_MS);
+  const result = await cleanup;
   if (result.failed) throw new Error("Could not confirm Antigravity process shutdown.");
   return result.stdout.trim() === "True";
 }
