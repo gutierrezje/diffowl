@@ -198,6 +198,61 @@ describe("Claude review executor", () => {
     }
   });
 
+  // macOS answers EPERM for a process group whose remaining members are already exiting.
+  it.each(["probe", "kill"] as const)(
+    "reports descendants when the group %s briefly returns EPERM",
+    async (step) => {
+      if (process.platform === "win32") return;
+      const directory = await repository();
+      const evidence = join(dirname(directory), `${basename(directory)}-eperm.txt`);
+      const kill = process.kill.bind(process);
+      let killed = false;
+      let denied = false;
+      const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (pid >= 0) return kill(pid, signal);
+        const deny = !denied && (step === "kill" ? signal === "SIGKILL" : killed);
+        if (signal === "SIGKILL") {
+          kill(pid, signal);
+          killed = true;
+        }
+        if (!deny) return signal === "SIGKILL" ? true : kill(pid, signal);
+        denied = true;
+        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      });
+      try {
+        await expect(
+          execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
+        ).rejects.toThrow("descendants");
+        expect(denied).toBe(true);
+        const pid = Number(await readFile(evidence, "utf8"));
+        expect(() => kill(pid, 0)).toThrow();
+      } finally {
+        spy.mockRestore();
+        await rm(evidence, { force: true });
+      }
+    },
+  );
+
+  it("reports EPERM when a live descendant cannot be signalled", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    const evidence = join(dirname(directory), `${basename(directory)}-denied.txt`);
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid >= 0) return kill(pid, signal);
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    try {
+      await expect(
+        execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
+      ).rejects.toMatchObject({ code: "EPERM" });
+    } finally {
+      spy.mockRestore();
+      kill(Number(await readFile(evidence, "utf8")), "SIGKILL");
+      await rm(evidence, { force: true });
+    }
+  });
+
   it.each(["timeout", "cancel"] as const)(
     "bounds %s when a descendant keeps the output pipe open",
     async (termination) => {

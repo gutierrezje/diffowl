@@ -363,7 +363,6 @@ async function runAttempt(
   }
   if (child.pid !== undefined && process.platform !== "win32" && isAlive(-child.pid)) {
     await killTree(child.pid);
-    for (let attempt = 0; attempt < 10 && isAlive(-child.pid); attempt++) await delay(25);
     throw new Error("Claude CLI left running descendants after exit.");
   }
   if (failure) throw failure;
@@ -414,6 +413,8 @@ function isAlive(pid: number): boolean {
     return true;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    // EPERM still proves the target exists. macOS also returns it for a group whose members are exiting.
+    if (error instanceof Error && "code" in error && error.code === "EPERM") return true;
     throw error;
   }
 }
@@ -428,11 +429,15 @@ async function killTree(pid: number): Promise<void> {
     });
     return;
   }
+  let killError: unknown;
   try {
     process.kill(-pid, "SIGKILL");
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+    killError = error;
   }
+  for (let attempt = 0; attempt < 10 && isAlive(-pid); attempt++) await delay(25);
+  // A refused signal matters only if the group outlives the time an exiting one needs to vanish.
+  if (killError && isAlive(-pid)) throw killError;
 }
 
 function claudeEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
