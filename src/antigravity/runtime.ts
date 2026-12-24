@@ -17,7 +17,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
-import { CLEANUP_MS, stopWindowsDescendants } from "./windows-processes.js";
+import { CLEANUP_MS, holdExitedPid, stopWindowsDescendants } from "./windows-processes.js";
 
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 export const MISSING_EXECUTABLE =
@@ -225,7 +225,7 @@ export async function runCommand(
     const { pid } = child;
     // Starts on exit, not when output ends: a leftover process can hold the output open.
     windowsCleanup = new Promise<number>((resolve) => {
-      child.once("exit", () => resolve(Date.now()));
+      child.once("exit", () => resolve(holdExitedPid()));
     }).then((exitedAt) => stopWindowsDescendants({ pid, launchedAt, startedAt, exitedAt }));
     // A process that could not be stopped may never close the output, so stop reading it.
     void windowsCleanup.catch((error: Error) => {
