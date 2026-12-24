@@ -5,7 +5,6 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import type { ReviewFinding, ReviewReport } from "./types.js";
-import { getSharedDiffOwlDir } from "../git/state-root.js";
 import type { ReviewInputIdentity } from "./provenance.js";
 
 export const REPORT_SCHEMA_VERSION = 2 as const;
@@ -137,10 +136,11 @@ function resolveMarkdownReviewStatus(
  * Format and write the review output as a markdown file
  */
 export async function writeMarkdownReport(
+  diffOwlDir: string,
   review: string,
   metadata?: ReviewMetadata,
 ): Promise<string> {
-  const dir = join(await getSharedDiffOwlDir(), "reviews");
+  const dir = join(diffOwlDir, "reviews");
   if (!existsSync(dir)) {
     await mkdir(dir, { recursive: true });
   }

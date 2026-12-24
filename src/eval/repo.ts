@@ -92,7 +92,8 @@ export async function finalizeEvalCaseTarget(
   workDir: string,
   evalCase: EvalCase,
 ): Promise<ReviewTarget> {
-  await execa("git", ["add", "-A"], { cwd: workDir });
+  // An earlier step's review leaves its state in the repository; the next step must not grade it.
+  await execa("git", ["add", "-A", "--", ".", ":(exclude).diffowl"], { cwd: workDir });
   if (evalCase.target === "staged") {
     return { kind: "staged" };
   }
