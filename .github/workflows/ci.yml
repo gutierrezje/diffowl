@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Find the marker for this tree
         id: find
+        # Re-running a skipped run forces the full matrix.
+        if: github.run_attempt == 1
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,6 +140,8 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
+    # Without a marker, main runs the full matrix, so a failure here should not fail the pull request.
+    continue-on-error: true
     steps:
       - name: Name the marker after the merged tree
         id: tree
