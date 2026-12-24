@@ -10,7 +10,7 @@ import {
   writeMarkdownReport,
 } from "./formatter.js";
 import type { ReviewReport } from "./types.js";
-import { resetSharedDiffOwlDirForTests } from "../git/state-root.js";
+import { getSharedDiffOwlDir, resetSharedDiffOwlDirForTests } from "../git/state-root.js";
 
 const originalCwd = process.cwd();
 let tempDirs: string[] = [];
@@ -397,21 +397,24 @@ describe("formatExcludedCandidateSummary", () => {
 describe("writeMarkdownReport", () => {
   it("keeps review and session identifiers in report frontmatter", async () => {
     const repo = await createGitProject();
-    process.chdir(repo);
 
-    const reportPath = await writeMarkdownReport("### Summary\nAuditable report", {
-      schema_version: 2,
-      review_id: "rev_test",
-      session_id: "ses_test",
-      project_root: repo,
-      target: {
-        kind: "commit",
-        ref: "merge-head",
-        base_commit: "first-parent",
-        merge_base_commit: null,
-        commit: "merge-head",
+    const reportPath = await writeMarkdownReport(
+      join(repo, ".diffowl"),
+      "### Summary\nAuditable report",
+      {
+        schema_version: 2,
+        review_id: "rev_test",
+        session_id: "ses_test",
+        project_root: repo,
+        target: {
+          kind: "commit",
+          ref: "merge-head",
+          base_commit: "first-parent",
+          merge_base_commit: null,
+          commit: "merge-head",
+        },
       },
-    });
+    );
 
     await expect(readFile(reportPath, "utf-8")).resolves.toContain(`diffowl:
   schema_version: 2
@@ -431,31 +434,34 @@ describe("writeMarkdownReport", () => {
     const worktree = await createWorktree(repo);
     process.chdir(worktree);
 
-    const reportPath = await writeMarkdownReport("### Summary\nShared report", {
-      schema_version: 2,
-      review_id: "rev_test",
-      session_id: "ses_test",
-      project_root: worktree,
-      target: {
-        kind: "staged",
-        ref: null,
-        base_commit: null,
-        merge_base_commit: null,
-        commit: null,
+    const reportPath = await writeMarkdownReport(
+      await getSharedDiffOwlDir(),
+      "### Summary\nShared report",
+      {
+        schema_version: 2,
+        review_id: "rev_test",
+        session_id: "ses_test",
+        project_root: worktree,
+        target: {
+          kind: "staged",
+          ref: null,
+          base_commit: null,
+          merge_base_commit: null,
+          commit: null,
+        },
       },
-    });
+    );
 
     expect(reportPath).toMatch(join(repo, ".diffowl", "reviews", "review-"));
   });
 
   it("writes concurrent reports completely without leftover temporary files", async () => {
     const repo = await createGitProject();
-    process.chdir(repo);
     const reports = ["A".repeat(100_000), "B".repeat(100_000), "C".repeat(100_000)];
 
     await Promise.all(
       reports.map((body, index) =>
-        writeMarkdownReport(`### Summary\n${body}`, {
+        writeMarkdownReport(join(repo, ".diffowl"), `### Summary\n${body}`, {
           schema_version: 2,
           review_id: `rev_${index}`,
           session_id: `ses_${index}`,

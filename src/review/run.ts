@@ -31,6 +31,7 @@ import {
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "./filters.js";
 import {
   formatExcludedCandidateSummary,
+  formatMarkdownCodeSpan,
   renderMarkdown,
   REPORT_SCHEMA_VERSION,
   writeMarkdownReport,
@@ -353,6 +354,24 @@ async function runReviewInCheckout(
       ),
     );
   }
+  // A Git path can contain newlines and Markdown syntax.
+  const quotePath = (path: string) => formatMarkdownCodeSpan(JSON.stringify(path));
+  const unavailableFiles = reviewContext.changedFiles.flatMap(({ file, content }) =>
+    content.status === "skipped" && content.uncovered
+      ? [`${quotePath(file.path)} (${content.reason})`]
+      : [],
+  );
+  if (unavailableFiles.length > 0) {
+    const diagnostic = `Changed files this review could not cover: ${unavailableFiles.join(", ")}`;
+    diagnostics.push(diagnostic);
+    input.onWarning?.(diagnostic);
+  }
+  const binaryPaths = reviewContext.changedFiles
+    .filter((file) => file.content.status === "binary")
+    .map((file) => quotePath(file.file.path));
+  if (binaryPaths.length > 0) {
+    diagnostics.push(`Raw binary contents were not reviewed: ${binaryPaths.join(", ")}`);
+  }
   if (diagnostics.length > 0) {
     report.diagnostics = diagnostics;
   }
@@ -434,6 +453,7 @@ async function runReviewInCheckout(
   let reportPath: string;
   try {
     reportPath = await deps.writeMarkdownReport(
+      input.diffOwlDir,
       markdown,
       buildReportMetadata({
         operation,
@@ -627,6 +647,7 @@ export async function runReviewSkipChecks(
   });
   try {
     const reportPath = await deps.writeMarkdownReport(
+      input.diffOwlDir,
       buildSkippedReviewMarkdown(diff, summary),
       buildReportMetadata({
         operation,
@@ -661,7 +682,7 @@ function buildReportMetadata(input: {
   reviewId: string;
   sessionId: string;
   projectRoot: string;
-}): NonNullable<Parameters<typeof writeMarkdownReport>[1]> {
+}): NonNullable<Parameters<typeof writeMarkdownReport>[2]> {
   return {
     schema_version: REPORT_SCHEMA_VERSION,
     review_id: input.reviewId,
