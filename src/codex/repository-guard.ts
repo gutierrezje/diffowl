@@ -242,7 +242,9 @@ async function hashPath(
           .then(fileMetadata)
           .catch(async (error: NodeJS.ErrnoException) => {
             if (!isMissingFile(error)) throw error;
-            return (await hasFileParent(await followLinks(absolutePath))) ? "ENOTDIR" : error.code;
+            return (await hasFileParent(await followLinks(absolutePath, signal)))
+              ? "ENOTDIR"
+              : error.code;
           });
         metadata += `\0${target}`;
       }
@@ -266,14 +268,23 @@ async function hashPath(
 }
 
 /** Returns where a chain of links ends, even if nothing is there. */
-async function followLinks(path: string): Promise<string> {
+async function followLinks(path: string, signal?: AbortSignal): Promise<string> {
+  const seen = new Set<string>();
   let current = path;
-  // The caller already failed to open the path, and a loop fails with another error.
-  for (;;) {
-    const link = await readlink(current).catch(() => undefined);
-    if (link === undefined) return current;
-    current = resolve(dirname(current), link);
+  // Resolving "missing/../name" as text can lead back to a link that the system never reaches.
+  while (!seen.has(current)) {
+    signal?.throwIfAborted();
+    seen.add(current);
+    try {
+      current = resolve(dirname(current), await readlink(current));
+    } catch (error) {
+      // EINVAL means that the path is not a link.
+      if (isMissingFile(error)) break;
+      if (error instanceof Error && "code" in error && error.code === "EINVAL") break;
+      throw error;
+    }
   }
+  return current;
 }
 
 // Windows reports ENOENT for a path below a regular file, where POSIX reports ENOTDIR.

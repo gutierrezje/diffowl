@@ -81,7 +81,8 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
-      if ($null -ne $child.From -and $child.From -ge $running[$i].From) { [void]$running.Add($child) }
+      if ($null -eq $child.From) { $unsure = $true }
+      elseif ($child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }
   $left = @($running | Where-Object { -not $_.IsHost })

@@ -325,6 +325,26 @@ describe("repository guard", () => {
     expect(compareRepositoryStates(before, after).kind).toBe("changed");
   });
 
+  // Windows needs extra rights for a relative link, and a junction cannot hold this target.
+  it.skipIf(process.platform === "win32")(
+    "handles a preference link that leads back to itself through a missing folder",
+    async () => {
+      const directory = await repository();
+      const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+      repositories.push(outside);
+      const path = join(outside, "preferences");
+      await symlink("missing/../preferences", path);
+      const options = {
+        ignoredPaths: "metadata" as const,
+        preferencePaths: [path],
+        signal: AbortSignal.timeout(3_000),
+      };
+      const before = await captureRepositoryState(directory, options);
+      const after = await captureRepositoryState(directory, options);
+      expect(compareRepositoryStates(before, after).kind).toBe("unchanged");
+    },
+  );
+
   it("hashes symlink text without following an outside target", async () => {
     const directory = await repository();
     const outside = join(tmpdir(), `codex-guard-target-${Date.now()}`);
