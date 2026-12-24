@@ -35,12 +35,17 @@ if (mode === "windows-missing-runtime") {
   );
   process.exit(1);
 }
-if (mode === "descendant" || mode === "descendant-pipe" || mode === "descendant-pipe-hang") {
+if (mode?.startsWith("descendant")) {
   const child = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
     detached: false,
     cleanup: false,
     reject: false,
-    stdio: mode === "descendant" ? "ignore" : "inherit",
+    stdio:
+      mode === "descendant"
+        ? "ignore"
+        : mode === "descendant-stderr"
+          ? ["ignore", "ignore", "inherit"]
+          : "inherit",
   });
   void child.catch(() => undefined);
   child.unref();

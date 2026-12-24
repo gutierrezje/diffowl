@@ -198,6 +198,21 @@ describe("Claude review executor", () => {
     }
   });
 
+  it("rejects a successful CLI process whose descendant only holds stderr open", async () => {
+    if (process.platform === "win32") return;
+    const directory = await repository();
+    const evidence = join(dirname(directory), `${basename(directory)}-stderr.txt`);
+    try {
+      await expect(
+        execute(directory, "descendant-stderr", { MOCK_CLAUDE_EVIDENCE: evidence }),
+      ).rejects.toThrow("descendants");
+      const pid = Number(await readFile(evidence, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      await rm(evidence, { force: true });
+    }
+  });
+
   // macOS answers EPERM for a process group whose remaining members are already exiting.
   it.each(["probe", "kill"] as const)(
     "reports descendants when the group %s briefly returns EPERM",

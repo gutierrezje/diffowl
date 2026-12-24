@@ -355,9 +355,11 @@ async function runAttempt(
   }
   const closeTimeoutMs = options.closeTimeoutMs ?? 5_000;
   let exit: Awaited<typeof exitPromise>;
+  let forced = false;
   try {
     exit = await within(exitPromise, closeTimeoutMs);
   } catch {
+    forced = true;
     if (child.pid !== undefined) await killTree(child.pid);
     exit = await within(exitPromise, closeTimeoutMs);
   }
@@ -367,6 +369,8 @@ async function runAttempt(
   }
   if (failure) throw failure;
   signal.throwIfAborted();
+  // A CLI that succeeded but needed forced cleanup had a descendant holding its pipes open.
+  if (forced && !exit.failed) throw new Error("Claude CLI left running descendants after exit.");
   // Windows command lookup can fail through cmd.exe without an ENOENT code.
   if (
     exit.failed &&
