@@ -483,6 +483,8 @@ function execute(
       prefixArgs: [fixture],
       env: { ...env, MOCK_CLAUDE_MODE: mode },
     },
-    closeTimeoutMs: 250,
+    // This also limits the final repository check, which runs Git several times. Keep it short only
+    // where a descendant holds the CLI's output open and the review waits out the whole limit.
+    closeTimeoutMs: mode.startsWith("descendant") ? 250 : 5_000,
   }).execute({ review });
 }

@@ -141,7 +141,7 @@ export const cliAdapter = {
               })
             : null;
         const preference = await readFile(
-          join(run.manifest.scratch, ".diffowl", "preferences.yml"),
+          join(run.manifest.scratch, ".git", "diffowl", "preferences.yml"),
           "utf8",
         );
         const configUnchanged = (await readFile(configPath, "utf8")) === configBefore;
@@ -158,7 +158,7 @@ export const cliAdapter = {
       case "preference-reset": {
         const configPath = join(run.manifest.scratch, ".diffowl.yml");
         const configBefore = await readFile(configPath, "utf8");
-        const preferencePath = join(run.manifest.scratch, ".diffowl", "preferences.yml");
+        const preferencePath = join(run.manifest.scratch, ".git", "diffowl", "preferences.yml");
         const selectOpenCodeModel = await capture({
           label: "preference-reset-opencode-model",
           displayCommand: "diffowl model provider/model",
@@ -251,7 +251,7 @@ export const cliAdapter = {
             resetBackend.actionDirectory,
           ],
           mutationRecords: [
-            { kind: "preferences", path: ".diffowl/preferences.yml", action: "reset" },
+            { kind: "preferences", path: ".git/diffowl/preferences.yml", action: "reset" },
           ],
         });
       }
@@ -458,6 +458,8 @@ function preferenceResult({
       reasoning.actionDirectory,
       ...(selectOpenCode ? [selectOpenCode.actionDirectory] : []),
     ],
-    mutationRecords: [{ kind: "preferences", path: ".diffowl/preferences.yml", action: featureId }],
+    mutationRecords: [
+      { kind: "preferences", path: ".git/diffowl/preferences.yml", action: featureId },
+    ],
   });
 }
