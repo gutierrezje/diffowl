@@ -184,7 +184,7 @@ The JSON output includes the resolved base and `HEAD`, the review IDs that provi
 
 ## Project configuration
 
-DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit this file. DiffOwl deep-merges it with the defaults, so the file needs only the settings that your repository changes.
+DiffOwl reads review policy from `.diffowl.yml` at the repository root. Commit this file. From a subfolder, DiffOwl uses the nearest `.diffowl.yml` and does not look above the root of the repository or worktree. DiffOwl deep-merges it with the defaults, so the file needs only the settings that your repository changes.
 
 | Key                                | Default    | Meaning                                                         |
 | ---------------------------------- | ---------- | --------------------------------------------------------------- |
