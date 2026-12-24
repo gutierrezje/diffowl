@@ -88,12 +88,14 @@ describe("streamed Antigravity commands", () => {
     const log = join(directory, "pids");
     const child = `const { appendFileSync } = require("node:fs");
       const { spawn } = require("node:child_process");
+      let ready = false;
       setInterval(() => {
         const { pid } = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
           { stdio: "ignore", detached: ${detached} });
         appendFileSync(${JSON.stringify(log)}, pid + "\\n");
-      }, 150);
-      console.log("ready");`;
+        if (!ready) console.log("ready");
+        ready = true;
+      }, 150);`;
     const controller = new AbortController();
     const reason = new Error("cancelled");
     try {
