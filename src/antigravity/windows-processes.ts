@@ -6,8 +6,6 @@ export interface ExitedCommand {
   /** Just before and just after the call that created the process. */
   launchedAt: number;
   startedAt: number;
-  /** From holdExitedPid. */
-  exitedAt: number;
 }
 
 // Leaves time for the repository check within the 30 seconds the CLI allows after Ctrl+C.
@@ -16,28 +14,17 @@ export const CLEANUP_MS = 10_000;
 const CLOCK_LAG_MS = 20;
 
 /**
- * Call this in the command's exit event. Returns a time that is after everything it started, and
- * before Windows can reuse its PID.
- *
- * Node keeps the process handle, and so the PID, until the exit event returns. Blocking here for
- * the length of the clock lag keeps the PID taken for the whole time that is added.
- */
-export function holdExitedPid(): number {
-  const exitedAt = Date.now() + CLOCK_LAG_MS;
-  const end = performance.now() + CLOCK_LAG_MS;
-  const never = new Int32Array(new SharedArrayBuffer(4));
-  for (let left = CLOCK_LAG_MS; left > 0; left = end - performance.now()) {
-    Atomics.wait(never, 0, 0, left);
-  }
-  return exitedAt;
-}
-
-/**
  * Stops everything an exited command left running. Returns whether there was anything.
+ *
+ * Call this directly in the command's exit event. Node holds the PID until that event returns, so
+ * the PowerShell process started here is newer than all of the command's children and older than
+ * any other use of the PID. Its creation time marks the exit on the clock that Windows uses for
+ * them, which Date.now() does not follow exactly.
  *
  * Windows keeps the parent PID on a process after that parent exits, but it also reuses PIDs.
  * A process belongs to a parent only if it was created while that parent ran. The Windows
- * console host exits on its own, but what it started counts. A helper whose own parent exited before this check cannot be traced back.
+ * console host exits on its own, but what it started counts. A helper whose own parent exited
+ * before this check cannot be traced back.
  */
 export async function stopWindowsDescendants(command: ExitedCommand): Promise<boolean> {
   // One PowerShell process does every pass because starting it takes most of the time.
@@ -49,7 +36,8 @@ $epoch = [DateTimeOffset]::FromUnixTimeMilliseconds(0)
 $parents = [Collections.ArrayList]@(@{
   Id = ${command.pid}
   From = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
-  To = $epoch.AddMilliseconds(${command.exitedAt})
+  # One microsecond earlier, the precision of the times below, so that it never includes itself.
+  To = [DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime.AddTicks(-10)
   UnsureFrom = $epoch.AddMilliseconds(${command.launchedAt - CLOCK_LAG_MS})
   UnsureTo = $epoch.AddMilliseconds(${command.startedAt + CLOCK_LAG_MS})
 })

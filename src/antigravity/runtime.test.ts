@@ -139,11 +139,12 @@ describe("streamed Antigravity commands", () => {
       const script = `require("node:child_process").spawn(process.execPath,
         ["-e", "setInterval(() => {}, 1000)"],
         { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
-      // Node reads a clock that can run one Windows tick, about 16ms, behind process creation times.
+      // Node's clock can run behind the one that Windows uses for process creation times.
       const { now } = Date;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() - 15);
-      await expect(
-        runCommand(
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() - 1_000);
+      const cleanup = vi.spyOn(windowsProcesses, "stopWindowsDescendants");
+      try {
+        const command = runCommand(
           { executable: process.execPath },
           ["-e", script],
           process.cwd(),
@@ -151,9 +152,14 @@ describe("streamed Antigravity commands", () => {
           AbortSignal.timeout(12_000),
           undefined,
           async () => undefined,
-        ),
-      ).rejects.toThrow("left running descendants after exit");
-      clock.mockRestore();
+        );
+        await expect(command).rejects.toThrow("left running descendants after exit");
+      } finally {
+        clock.mockRestore();
+        // Says whether cleanup missed the process if this fails.
+        expect(await cleanup.mock.results[0]?.value).toBe(true);
+        cleanup.mockRestore();
+      }
     },
     30_000,
   );

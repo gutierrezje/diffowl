@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { execa, execaSync } from "execa";
 import { describe, expect, it, vi } from "vitest";
 import { windowsSystemTool } from "../opencode/windows-tools.js";
-import { holdExitedPid, stopWindowsDescendants } from "./windows-processes.js";
+import { stopWindowsDescendants } from "./windows-processes.js";
 
 it.runIf(process.platform === "win32")(
   "stops only processes that certainly belong to the command",
@@ -21,18 +21,27 @@ it.runIf(process.platform === "win32")(
         `([DateTimeOffset](Get-Process -Id ${child.pid}).StartTime).ToUnixTimeMilliseconds()`,
       ]);
       const created = Number(stdout);
-      const check = (launchedAt: number, startedAt: number, exitedAt: number) =>
-        stopWindowsDescendants({ pid: process.pid, launchedAt, startedAt, exitedAt });
+      const check = (launchedAt: number, startedAt: number) =>
+        stopWindowsDescendants({ pid: process.pid, launchedAt, startedAt });
 
-      await expect(check(created + 100, created + 110, created + 200)).resolves.toBe(false);
-      await expect(check(created - 200, created - 190, created - 100)).resolves.toBe(false);
+      // Neither an older process nor one created after the check began belongs to the command.
+      const checked = check(created + 100, created + 110);
+      const newer = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+        reject: false,
+      });
+      try {
+        await expect(checked).resolves.toBe(false);
+        expect(newer.exitCode ?? newer.signalCode).toBeNull();
+      } finally {
+        newer.kill();
+        await newer;
+      }
       // An earlier process with the same PID could have started it before the command replaced it.
-      await expect(check(created - 5, created + 5, created + 200)).rejects.toThrow(
-        "Could not confirm",
-      );
+      await expect(check(created - 5, created + 5)).rejects.toThrow("Could not confirm");
       expect(child.exitCode ?? child.signalCode).toBeNull();
 
-      await expect(check(created - 60, created - 50, created + 5)).resolves.toBe(true);
+      await expect(check(created - 60, created - 50)).resolves.toBe(true);
       await child;
     } finally {
       child.kill();
@@ -42,12 +51,11 @@ it.runIf(process.platform === "win32")(
 );
 
 it.runIf(process.platform === "win32")(
-  "keeps an exited command's PID from being reused",
+  "can rely on Node to hold the PID during the exit event",
   async () => {
     const child = execa(process.execPath, ["-e", "0"], { stdio: "ignore" });
     const held = await new Promise((resolve) => {
       child.once("exit", () => {
-        holdExitedPid();
         // Windows opens an exited process only while someone still holds a handle to it.
         const { stdout } = execaSync(windowsSystemTool("powershell"), [
           "-NoProfile",
@@ -94,7 +102,6 @@ describe.runIf(process.platform === "win32")("console hosts", () => {
             pid: process.pid,
             launchedAt: startedAt,
             startedAt,
-            exitedAt: Date.now(),
           }),
         ).resolves.toBe(true);
         expect(isRunning(pid)).toBe(false);
