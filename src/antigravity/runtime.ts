@@ -10,6 +10,7 @@ import {
   relative,
   resolve,
   sep,
+  parse,
 } from "node:path";
 import { createInterface } from "node:readline";
 import { Transform } from "node:stream";
@@ -66,7 +67,8 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
       ? (env["PATH"] ?? "")
           .split(delimiter)
           .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
-          .filter(isAbsolute)
+          // An entry like \tools has no drive, so it would depend on the current one.
+          .filter((entry) => isAbsolute(entry) && parse(entry).root.length >= 3)
           .map((directory) => join(directory, file))
       : [resolve(file)];
   for (const candidate of candidates) {

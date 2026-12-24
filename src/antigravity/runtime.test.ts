@@ -258,6 +258,10 @@ it.runIf(process.platform === "win32")("starts only the native executable on Win
       "executable was not found",
     );
     await copyFile(process.execPath, join(directory, "agy.exe"));
+    const rooted = antigravityEnvironment({ PATH: directory.slice(2) });
+    await expect(runCommand(undefined, ["login"], directory, rooted, signal)).rejects.toThrow(
+      "executable was not found",
+    );
     const version = await runCommand(undefined, ["--version"], directory, env, signal);
     expect(version.stdout).toBe(process.version);
     vi.stubEnv(

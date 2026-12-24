@@ -632,12 +632,7 @@ program
           process.exit(130);
         }
         process.exitCode = interruptExitCode ?? 130;
-        // A file lookup on an unreachable network drive cannot be cancelled and would hold this open.
-        // The empty write waits for the error output, which exiting could cut short, but a reader
-        // that stopped reading must not hold it open either.
-        const exitWithin = (ms: number) => setTimeout(() => process.exit(), ms).unref();
-        exitWithin(REVIEW_INTERRUPT_FORCE_EXIT_MS);
-        process.stderr.write("", () => exitWithin(1_000));
+        exitOnceWritten();
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -667,6 +662,17 @@ program
       process.exit(1);
     }
   });
+
+/**
+ * Exits soon after the output is written. A file lookup on an unreachable network drive cannot be
+ * cancelled, and would otherwise hold the process open for many seconds.
+ */
+function exitOnceWritten(): void {
+  const exitWithin = (ms: number) => setTimeout(() => process.exit(), ms).unref();
+  // A reader that stopped reading must not hold it open either.
+  exitWithin(REVIEW_INTERRUPT_FORCE_EXIT_MS);
+  process.stdout.write("", () => process.stderr.write("", () => exitWithin(1_000)));
+}
 
 function formatReviewProgress(event: ReviewProgressEvent): string {
   switch (event.type) {
@@ -1041,6 +1047,7 @@ program
       if (error) console.error(chalk.red(`  ${error.message}`));
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
+    exitOnceWritten();
   });
 
 const cursorCmd = program
