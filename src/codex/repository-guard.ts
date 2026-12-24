@@ -242,6 +242,7 @@ async function hashPath(
           .then(fileMetadata)
           .catch(async (error: NodeJS.ErrnoException) => {
             if (!isMissingFile(error)) throw error;
+            if (process.platform !== "win32") return error.code;
             return (await hasFileParent(await followLinks(absolutePath, signal)))
               ? "ENOTDIR"
               : error.code;
@@ -267,11 +268,13 @@ async function hashPath(
   }
 }
 
-/** Returns where a chain of links ends, even if nothing is there. */
+/**
+ * Returns where a chain of links ends on Windows, even if nothing is there. Elsewhere, resolving
+ * "missing/../name" as text can name a file that the system never reaches.
+ */
 async function followLinks(path: string, signal?: AbortSignal): Promise<string> {
   const seen = new Set<string>();
   let current = path;
-  // Resolving "missing/../name" as text can lead back to a link that the system never reaches.
   while (!seen.has(current)) {
     signal?.throwIfAborted();
     seen.add(current);
