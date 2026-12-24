@@ -1593,16 +1593,16 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       }
       if (review.pid === undefined) throw new Error("Review process did not start.");
       process.kill(review.pid, "SIGINT");
+      // Signals sent together can arrive in either order. The first one handled wins.
       if (backend === "antigravity") process.kill(review.pid, "SIGTSTP");
       const result = await review;
 
       expect(result.failed).toBe(true);
-      expect(result).toMatchObject({
-        exitCode: 130,
-        isCanceled: false,
-        isTerminated: false,
-      });
+      expect(result).toMatchObject({ isCanceled: false, isTerminated: false });
       const document = CliErrorDocumentSchema.parse(JSON.parse(result.stderr));
+      const suspendWon = backend === "antigravity" && result.exitCode === 146;
+      expect(result.exitCode).toBe(suspendWon ? 146 : 130);
+      expect(document.error.message).toContain(`Ctrl+${suspendWon ? "Z" : "C"}`);
       expect(document.execution).toMatchObject({
         schema_version: 5,
         terminal_outcome: "cancelled",

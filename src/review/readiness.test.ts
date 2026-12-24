@@ -1179,7 +1179,7 @@ describe("review readiness", () => {
           cancel?.abort();
           return pending;
         },
-        async writeMarkdownReport(markdown) {
+        async writeMarkdownReport(_diffOwlDir, markdown) {
           const path = join(root, ".diffowl", "review.md");
           await writeFile(path, markdown);
           return path;
