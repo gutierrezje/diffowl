@@ -56,7 +56,12 @@ function formatFinding(finding: ReviewFinding, marker: string): string {
   }
   if (finding.evidence) {
     // Keep the first line's indentation, so quoted code lines up with the lines below it.
-    details.push("Evidence:", printable(finding.evidence).replace(/^(?:[ \t]*\n)+|\s+$/g, ""));
+    details.push(
+      "Evidence:",
+      printable(finding.evidence)
+        .replace(/^(?:[ \t]*\n)+/, "")
+        .trimEnd(),
+    );
   }
   details.push(printable(finding.body).trim());
   const heading = `${marker} ${colorSeverity(finding.severity)} ${printable(finding.file)}:${finding.line} ${printable(finding.title).trim()}`;

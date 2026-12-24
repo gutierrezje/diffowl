@@ -43,7 +43,7 @@ For **durable** findings, use `diffowl findings` as the unresolved backlog. A fi
 2. Run `diffowl findings`. If unresolved durable findings exist, follow the **Durable Findings Workflow** below and do not edit markdown reports.
 3. Otherwise, if legacy reports exist, follow the **Legacy Report Workflow** below.
 4. Select legacy reports only by their timestamped `review-*.md` filenames. Never select, edit, or archive a `latest.md` copy.
-5. Check the selected review's output for numbered findings without an `fnd_*` ID, even when others have one. These quoted no code, so neither `diffowl findings` nor `latest:N` returns them. Investigate them too, but they accept no lifecycle command, and a later review does not clear them from readiness. Report any `untracked` blockers that readiness still counts.
+5. When the scope is a whole review or a finding number, check that review's output for numbered findings without an `fnd_*` ID, even when others have one. These quoted no code, so neither `diffowl findings` nor `latest:N` returns them. Investigate the ones in the requested scope, using the printed number to identify them. They accept no lifecycle command, and a later review does not clear them from readiness. Report any `untracked` blockers that readiness still counts.
 6. Process only findings. Outside-file notes, diagnostics, and suppressed candidates are not findings unless the user explicitly asks to investigate them.
 7. Investigate each finding against the current worktree, surrounding code, tests, and relevant history.
 8. Classify each finding:
