@@ -65,20 +65,21 @@ function formatFinding(finding: ReviewFinding, marker: string): string {
     );
   }
   details.push(printable(finding.body).trim());
-  const heading = `${marker} ${colorSeverity(finding.severity)} ${oneLine(finding.file)}:${finding.line} ${oneLine(finding.title)}`;
+  const heading = `${marker} ${colorSeverity(finding.severity)} ${escapeControls(finding.file)}:${finding.line} ${escapeControls(finding.title.trim())}`;
   return `${heading}\n${details.join("\n").replace(/^(?=.)/gm, "   ")}`;
-}
-
-/** A line break in a path or title could otherwise pass for another numbered finding. */
-function oneLine(text: string): string {
-  return printable(text).replace(/\s+/g, " ").trim();
 }
 
 /** Show control characters from the model or the repository instead of sending them to the terminal. */
 function printable(text: string): string {
-  return text
-    .replaceAll("\r\n", "\n")
-    .replace(/[^\P{Cc}\n\t]/gu, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  return text.replaceAll("\r\n", "\n").replace(/[^\n\t]+/g, escapeControls);
+}
+
+/** Also escapes line breaks, which in a path or title could pass for another numbered finding. */
+function escapeControls(text: string): string {
+  return text.replace(
+    /\p{Cc}/gu,
+    (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
 }
 
 function colorSeverity(severity: ReviewFinding["severity"]): string {

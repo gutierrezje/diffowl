@@ -29,9 +29,9 @@ Resolve only the scope the user requested:
 - **finding ID**: only that finding.
 - **all**: every finding that `diffowl findings` lists.
 
-For **legacy** reports, **latest N** means the `N` newest unresolved canonical reports, and **all** means every unresolved canonical report under `.diffowl/reviews/`. A filename or path means only that report.
+For **legacy** reports, **latest** or no qualifier means the newest `review-*.md` report by the timestamp in its filename, **latest N** means the `N` newest unresolved canonical reports, and **all** means every unresolved canonical report under `.diffowl/reviews/`. A filename or path means only that report.
 
-Take the `fnd_*` IDs from the review output itself: this conversation, or the checkout's `.diffowl/hook.log`. Without that output, use `latest:1`, `latest:2`, and so on only when the requested review is the newest review of the current `HEAD` commit, because that is the only review `latest:N` reads. Otherwise, or if you can't tell, ask for the output or the IDs.
+For **durable** findings, take the `fnd_*` IDs from the review output itself: this conversation, or the checkout's `.diffowl/hook.log`. Without that output, use `latest:1`, `latest:2`, and so on only when the requested review is the newest review of the current `HEAD` commit, because that is the only review `latest:N` reads. Otherwise, or if you can't tell, ask for the output or the IDs.
 
 Never infer a wider scope.
 

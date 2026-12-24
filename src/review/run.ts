@@ -410,16 +410,18 @@ async function runReviewInCheckout(
   }
   recordReviewTiming(timings, "persist-state", "Persist review state", persistStart);
   try {
-    persisted = {
-      ...persisted,
-      execution: executionJournal.finish(execution.runtimeProvenance),
-    };
+    try {
+      persisted = {
+        ...persisted,
+        execution: executionJournal.finish(execution.runtimeProvenance),
+      };
+    } finally {
+      executionJournal.close();
+    }
   } catch (error) {
     // The review is already saved, and only its output has the notes that DiffOwl does not store.
     const message = error instanceof Error ? error.message : String(error);
     input.onWarning?.(`DiffOwl saved the review but could not update its timing data: ${message}`);
-  } finally {
-    executionJournal.close();
   }
 
   report.findings = persisted.actionableFindings;

@@ -82,11 +82,12 @@ describe("control-diffowl", () => {
       effective_model: "m",
       target: { kind: "staged" },
       session_id: "s",
-      status: "clean",
+      status: "resolved",
     };
     const parse = (document) => parseReviewDocument(JSON.stringify(document));
     expect(parse({ schema_version: 10, review, findings: [] })).not.toBeNull();
     expect(parse({ schema_version: 10, review })).toBeNull();
+    expect(parse({ schema_version: 10, review, findings: [{}] })).toBeNull();
     const { status: _, ...unfinished } = review;
     expect(parse({ schema_version: 10, review: unfinished, findings: [] })).toBeNull();
   });

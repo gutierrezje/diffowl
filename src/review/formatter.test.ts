@@ -86,11 +86,11 @@ Found 1 error, 1 warning`);
   it("keeps a path or title with line breaks from passing for another finding", () => {
     const output = format({
       findings: [
-        { ...untracked, file: "a.ts\n2. error b.ts", title: "Real\r\n3. error c.ts:1 Fake" },
+        { ...untracked, file: "a  b.ts\n2. error b.ts", title: "Real\n3. error c.ts:1 Fake" },
       ],
     });
     expect(output.match(/^\d+\. .*$/gm)).toEqual([
-      "1. warning a.ts 2. error b.ts:2 Real 3. error c.ts:1 Fake",
+      "1. warning a  b.ts\\x0a2. error b.ts:2 Real\\x0a3. error c.ts:1 Fake",
     ]);
   });
 

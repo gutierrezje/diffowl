@@ -708,29 +708,32 @@ describe("runReviewPipeline", () => {
     );
   });
 
-  it("returns a saved review when its final timing update fails", async () => {
-    const deps = makeDeps(makeSnapshot([codeFile()]));
-    deps.filterFindingsByChangedFiles = defaultReviewPipelineDeps.filterFindingsByChangedFiles;
-    const outside = makeFinding("docs/guide.md");
-    const onWarning = vi.fn();
-    vi.mocked(deps.executor.execute).mockResolvedValue({
-      review: { report: { summary: "summary", findings: [outside] }, sessionId: "session" },
-      timings: [],
-      runtimeProvenance: completedRuntimeProvenance("session"),
-    });
-    deps.journal.finish = vi.fn(() => {
-      throw new Error("database is locked");
-    });
+  it.each(["finish", "close"] as const)(
+    "returns a saved review when journal %s fails",
+    async (step) => {
+      const deps = makeDeps(makeSnapshot([codeFile()]));
+      deps.filterFindingsByChangedFiles = defaultReviewPipelineDeps.filterFindingsByChangedFiles;
+      const outside = makeFinding("docs/guide.md");
+      const onWarning = vi.fn();
+      vi.mocked(deps.executor.execute).mockResolvedValue({
+        review: { report: { summary: "summary", findings: [outside] }, sessionId: "session" },
+        timings: [],
+        runtimeProvenance: completedRuntimeProvenance("session"),
+      });
+      deps.journal[step] = vi.fn(() => {
+        throw new Error("database is locked");
+      });
 
-    const outcome = await runReviewPipeline(skipInput(deps.executor, { onWarning }), deps);
+      const outcome = await runReviewPipeline(skipInput(deps.executor, { onWarning }), deps);
 
-    expect(outcome).toMatchObject({
-      kind: "completed",
-      report: { outsideChangedFiles: [outside] },
-    });
-    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining("database is locked"));
-    expect(deps.journal.close).toHaveBeenCalled();
-  });
+      expect(outcome).toMatchObject({
+        kind: "completed",
+        report: { outsideChangedFiles: [outside] },
+      });
+      expect(onWarning).toHaveBeenCalledWith(expect.stringContaining("database is locked"));
+      expect(deps.journal.close).toHaveBeenCalled();
+    },
+  );
 
   it("qualifies same-named methods by their enclosing class in persistence context", async () => {
     const snapshot = makeSnapshot([codeFile()]);
