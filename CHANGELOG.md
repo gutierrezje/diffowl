@@ -52,6 +52,9 @@ increments that may include backward-compatible features and fixes.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The report notes how Codex ended. DiffOwl previously discarded the
   finished review and recorded it as failed.
+- Reviews on Windows no longer fail at random with `index file open failed: Permission denied`.
+  To detect files changed during a review, DiffOwl ran several Git commands at once, and one
+  could replace the Git index while another was opening it.
 
 ## [0.6.0] - 2026-12-14
 
