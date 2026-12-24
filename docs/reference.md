@@ -87,7 +87,7 @@ Two reviews ran under the same conditions when all of these match and none is `n
 | `evidence.prompt_sha256`           | The instructions and prompt sent on the first attempt                                        |
 | `evidence.policy_sha256`           | The [review policy](readiness-contract.md), including rules, focus, file patterns, and depth |
 
-Also compare `reasoning_effort`, where `null` means the backend's default. It is the effort you requested. If the Codex model does not support it, Codex uses the model's default and the review says so in `diagnostics`.
+Also compare `reasoning_effort`, where `null` means the backend's default. It is the effort you requested. If Codex's model list shows that the model does not support it, DiffOwl uses the model's default. If DiffOwl cannot check the model list, it sends the effort anyway. The review notes both cases in `diagnostics`.
 
 A failed, cancelled, or timed-out review always reports `effective_model` as `null`, even if the backend named a model before the review ended.
 

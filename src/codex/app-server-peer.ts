@@ -94,7 +94,11 @@ export type AppServerPeer = {
   request(
     method: string,
     params?: CodexJsonValue,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Called once the request is written. Never called for a request that was not sent. */
+      onSent?: (() => void) | undefined;
+    },
   ): Promise<CodexJsonPayload>;
   notify(method: string, params?: CodexJsonValue): void;
   nextNotification(): Promise<AppServerNotification | undefined>;
@@ -418,7 +422,9 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
               ? error
               : new AppServerPeerError("process", "App Server request could not be sent."),
           );
+          return;
         }
+        requestOptions?.onSent?.();
       });
     },
     notify(method, params) {

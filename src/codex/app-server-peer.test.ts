@@ -122,6 +122,24 @@ describe("startAppServerPeer", () => {
     await expect(peer.close()).resolves.toMatchObject({ kind: "eof", code: 0 });
   });
 
+  it("reports a request as sent only when it was written", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: [fixture],
+      env: { MOCK_APP_SERVER_MODE: "immediate" },
+      closeTimeoutMs: 500,
+    });
+    const onSent = vi.fn();
+    await peer.request("first", undefined, { onSent });
+    expect(onSent).toHaveBeenCalledTimes(1);
+
+    await peer.close();
+    await expect(peer.request("second", undefined, { onSent })).rejects.toMatchObject({
+      kind: "closed",
+    });
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects RPC errors without affecting another pending request", async () => {
     const peer = startManagedPeer({
       executable: process.execPath,
