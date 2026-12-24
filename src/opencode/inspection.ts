@@ -6,10 +6,18 @@ import { windowsOpenCodeExecutable } from "./windows-tools.js";
 
 export const versionPattern = /\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?/;
 
-// Starting the Windows TCP CIM provider can take more than five seconds.
-// Only the first inspection needs this allowance. Caller cancellation still wins.
+// The first PowerShell and WMI launch on Windows can take several seconds, longer on a busy machine.
+// This only stops a hung tool: it is not an estimate, and caller cancellation still wins.
 export function listenerTimeoutMs(pid: number | undefined) {
-  return process.platform === "win32" && pid === undefined ? 10_000 : 5000;
+  return process.platform === "win32" && pid === undefined ? 30_000 : 5000;
+}
+
+export function isTimeout(error: Error): boolean {
+  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+    if (cause.name === "TimeoutError" || ("timedOut" in cause && cause.timedOut === true))
+      return true;
+  }
+  return false;
 }
 
 export class DeletedListenerImageError extends Error {
@@ -34,37 +42,35 @@ export async function listenerProcessId(
       await inspectCommand(command, args, dependencies, signal, listenerTimeoutMs(expectedPid))
     ).trim();
   if (process.platform === "win32") {
-    // Two PowerShell launches can exhaust the connection deadline. Check both
-    // endpoints in a single snapshot of the CIM table behind Get-NetTCPConnection.
-    const script = `
-      $ErrorActionPreference = 'Stop'
-      $sockets = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter "LocalPort = ${port} AND LocalAddress = '127.0.0.1'")
-      $listeners = @($sockets | Where-Object { $_.State -eq [System.Net.NetworkInformation.TcpState]::Listen })
-      if ($listeners.Count -ne 1) { exit 1 }
-      $clientPort = ${clientPort ?? 0}
-      if ($clientPort) {
-        $peers = @($sockets | Where-Object {
-          $_.State -eq [System.Net.NetworkInformation.TcpState]::Established -and
-          $_.RemoteAddress -eq '127.0.0.1' -and $_.RemotePort -eq $clientPort
-        })
-        if ($peers.Count -ne 1 -or $peers[0].OwningProcess -ne $listeners[0].OwningProcess) { exit 1 }
-      }
-      $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $listeners[0].OwningProcess)
-      $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
-      if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
-      $proc.ProcessId
-      $proc.ExecutablePath`;
-    const [id, image] = (
-      await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])
-    ).split(/\r?\n/);
-    const pid = Number(id);
+    // Avoid the CIM class behind Get-NetTCPConnection. A cold check that used it
+    // exceeded ten seconds on Windows CI, and netstat reports the same owners.
+    const local = `127.0.0.1:${port}`;
+    const peer = `127.0.0.1:${clientPort}`;
+    const rows = await snapshotWithPeer(
+      async () =>
+        parseNetstat(await run("netstat", ["-ano", "-p", "TCP"])).filter(
+          (row) => row.local === local,
+        ),
+      (table) => !clientPort || table.some((row) => row.remote === peer),
+      signal,
+    );
+    const listeners = rows.filter((row) => row.listening);
+    const pid = listeners[0]?.pid;
     if (
-      !Number.isSafeInteger(pid) ||
-      pid <= 0 ||
-      !image ||
-      (expectedPid !== undefined && pid !== expectedPid)
+      !pid ||
+      listeners.length !== 1 ||
+      (expectedPid !== undefined && pid !== expectedPid) ||
+      (clientPort && !rows.some((row) => row.remote === peer && row.pid === pid))
     )
       return null;
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      $proc = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
+      $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+      if ($owner.Sid -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
+      $proc.ExecutablePath`;
+    const image = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script]);
+    if (!image) return null;
     if (identity === "owner") return pid;
     return (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;
   }
@@ -91,16 +97,11 @@ export async function listenerProcessId(
       throw error;
     }
   };
-  let fields = await snapshot();
-  // TCP connect can finish before a busy server calls accept(). Until then
-  // lsof cannot see the socket. Keep the exact PID and port pair fixed.
-  if (clientPort) {
-    for (const delay of [25, 75, 150, 300]) {
-      if (fields.includes("n" + expected)) break;
-      await sleep(delay, undefined, { signal });
-      fields = await snapshot();
-    }
-  }
+  const fields = await snapshotWithPeer(
+    snapshot,
+    (current) => !clientPort || current.includes("n" + expected),
+    signal,
+  );
   const pids = fields.filter((field) => field.startsWith("p"));
   const pid = Number(pids[0]?.slice(1));
   if (
@@ -128,6 +129,34 @@ export async function listenerProcessId(
     throw new DeletedListenerImageError(`The listener on port ${port}`);
   }
   return image && (await matchesOpenCodeImage(image, dependencies, signal, identity)) ? pid : null;
+}
+
+// TCP connect can finish before a busy server calls accept(). Until then the
+// tools may not list the socket. Callers keep the exact PID and port pair fixed.
+async function snapshotWithPeer<T>(
+  snapshot: () => Promise<T>,
+  hasPeer: (current: T) => boolean,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  let current = await snapshot();
+  for (const delay of [25, 75, 150, 300]) {
+    if (hasPeer(current)) break;
+    await sleep(delay, undefined, { signal });
+    current = await snapshot();
+  }
+  return current;
+}
+
+// Columns: Proto, Local Address, Foreign Address, State, PID. Windows translates the state,
+// so recognize a listener by its foreign port, which is always 0.
+export function parseNetstat(stdout: string) {
+  return stdout.split(/\r?\n/).flatMap((line) => {
+    const [protocol = "", local = "", remote = "", ...rest] = line.trim().split(/\s+/);
+    const pid = Number(rest.at(-1));
+    // `netstat -p tcpv6` labels IPv6 rows TCPv6; plain `-ano` rows are TCP with `[::]` endpoints.
+    if (rest.length < 2 || !/^TCP(v6)?$/i.test(protocol) || !Number.isSafeInteger(pid)) return [];
+    return [{ local, remote, listening: remote.endsWith(":0"), pid }];
+  });
 }
 
 // npm installs a symlink on Unix and a command shim beside node_modules on Windows.

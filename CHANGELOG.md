@@ -35,6 +35,12 @@ increments that may include backward-compatible features and fixes.
   when verified branch coverage already includes a commit whose own review finished
   later with unverified input or under another policy, as a hook review can after a
   rebase. That review's findings still block.
+- On Windows, OpenCode reviews no longer fail before they start because the first
+  check of the server's process took more than 10 seconds. DiffOwl now finds the
+  process with `netstat` and allows a slow first check 30 seconds. If it still
+  times out, the error says so instead of asking whether PowerShell is installed.
+- On Windows, `diffowl server stop` now finds the server when `netstat` prints
+  connection states in another language.
 - Hooks installed with Homebrew's Node or DiffOwl now keep working after `brew upgrade`.
   The Claude Code session hook stored a versioned path that the upgrade removed, and then
   failed at every session start. Run `diffowl agent-hook install --client claude` once in
