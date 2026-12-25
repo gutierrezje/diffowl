@@ -102,6 +102,19 @@ export function listFindingEvents(db: SqliteDatabase, findingId: string): Findin
   return rows.map(mapEventRow);
 }
 
+/** Whether someone recorded a decision about any finding while `commit` was checked out. */
+export function hasDecisionAt(db: SqliteDatabase, commit: string): boolean {
+  const row = db
+    .prepare(`
+      SELECT 1
+      FROM finding_events
+      WHERE commit_ref = ? AND event_type IN ('dismissed', 'deferred', 'fixed', 'reopened')
+      LIMIT 1
+    `)
+    .get(commit);
+  return row !== undefined;
+}
+
 export function getFindingEventById(
   db: SqliteDatabase,
   eventId: number,

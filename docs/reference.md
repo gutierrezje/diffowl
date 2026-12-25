@@ -79,7 +79,7 @@ A large text file also prevents readiness when Git's diff hides part of its chan
 
 DiffOwl identifies a finding by its file and the code that the review quotes as evidence. A later review that quotes the same code in the same file matches the existing finding, so the finding keeps its ID and history. A finding without quoted evidence has no durable identity. DiffOwl shows it as untracked, and it cannot receive a disposition.
 
-Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
+Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`. `fix` needs an ID: once you commit a fix, `HEAD` is no longer the commit that `latest:N` reads.
 
 `latest:N` names finding number N in the output of the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews in linked worktrees, do not change it. If two checkouts review the same commit, the newer review wins. It fails with a message when:
 
@@ -121,14 +121,19 @@ DiffOwl does not store these notes, so check each one when the review finishes. 
 A deferred finding blocks readiness unless it has a matching pre-existing
 verification. To fix or dismiss it, reopen it first.
 
-`--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
+`--verified-by` can repeat. Every disposition command prints JSON by default, and records two facts about the decision:
+
+- **Commit.** DiffOwl stores the full ID of the commit at `HEAD` as `commitRef`. If an earlier commit contains the fix, name it with `fix --commit <ref>`.
+- **Actor.** `--actor user` means that a person decided, and needs an interactive terminal. `--actor agent` works anywhere. Without `--actor`, DiffOwl records `user` in an interactive terminal and `agent` everywhere else, including when you pipe the output.
+
+`fix` fails if `HEAD`, or the commit you name, has exactly the same files as a commit where a review reported the finding. Commit the fix first, then use the finding ID that the message gives you. If the finding is wrong, dismiss it. DiffOwl cannot check a finding that only a staged review reported, or whose reviewed commit Git has deleted.
 
 ### Verify a pre-existing finding
 
 `diffowl findings verify-pre-existing <id> --base <ref> --evidence <path>` records
 an operator's attestation for an open or deferred actionable finding. Use the
 full finding ID. The checkout must be clean. The command accepts
-`--depth default|shallow`, `--actor user|agent`, and `--format json|text`.
+`--depth default|shallow`, `--actor user|agent` as above, and `--format json|text`.
 
 The operator reproduces the same failure on the merge base and `HEAD`, checks
 the expected result, and tracks the issue separately. DiffOwl reads the evidence
@@ -184,20 +189,43 @@ The JSON output includes the resolved base and `HEAD`, the review IDs that provi
 
 ## Publishing
 
-`diffowl publish` posts what DiffOwl reviewed on the current branch, and how its findings were handled, to its GitHub pull request through your authenticated `gh` CLI. It does not start a review, and no other command posts to GitHub.
+`diffowl publish` posts what DiffOwl reviewed on the current branch, and how its findings were handled, to its GitHub pull request through your authenticated `gh` CLI. It does not start a review. Nothing else posts to GitHub unless you turn on [automatic updates](#automatic-updates).
 
-| Option               | Meaning                                                                           |
-| -------------------- | --------------------------------------------------------------------------------- |
-| `--pr [number]`      | Pull request number. Defaults to the one open pull request for the current branch |
-| `--include-findings` | Describe each finding that is not fixed, with dismissal reasons                   |
-| `--dry-run`          | Print the comment to stdout and post nothing                                      |
-| `--depth <depth>`    | Expected review context depth, as in `diffowl readiness`                          |
+| Option                  | Meaning                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `--pr [number]`         | Pull request number. Defaults to the one open pull request for the current branch |
+| `--include-findings`    | Describe each finding that is not fixed, with dismissal reasons                   |
+| `--no-include-findings` | Only count findings, even when the saved choice includes them                     |
+| `--dry-run`             | Print the comment to stdout and post nothing                                      |
+| `--depth <depth>`       | Expected review context depth, as in `diffowl readiness`                          |
 
 - **Snapshot.** Local `HEAD` must equal the head of the pull request. Readiness uses the current tip of the pull request's base branch on GitHub, so your checkout must have fetched it.
 - **Result.** The comment says how much of the branch has a finished review at the named commit, and why that review is not current when `diffowl readiness` does not return `ready`, for example because the base branch moved. It does not judge the pull request. Publishing a branch that is not ready succeeds with exit code 0. The command exits with code 1 when it posts nothing, except on a dry run.
 - **Counts.** The counts cover the warnings and errors that reviews of the branch's current commits reported, with each finding's current status. "Open" includes regressed findings. A finding that was reported only on a commit you later rebased away is counted while it is unresolved and the branch still has the code it flagged.
 - **Updates.** The command edits a comment only when you wrote it and it starts with DiffOwl's marker.
 - **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. With it, the comment gives the status, severity, title, and location of every finding that is not fixed, and the reason you recorded when you dismissed or deferred one. Read those reasons with `--dry-run` first. This text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later commit on your branch does not lift the requirement. A fixed finding is only counted, so it needs no confirmation. DiffOwl does not detect other findings that also affect the base branch.
+
+Two choices are saved in your [local preferences](#local-preferences). Both are off by default.
+
+| Command                                      | Effect                                                                |
+| -------------------------------------------- | --------------------------------------------------------------------- |
+| `diffowl publish auto [on\|off]`             | Update the comment in the background, or print the current choice     |
+| `diffowl publish include-findings [on\|off]` | Always act as if you passed `--include-findings`, or print the choice |
+
+### Automatic updates
+
+`diffowl publish auto on` saves the choice and adds a section to your pre-push hook. An update starts after a review finishes, after a finding changes status, after `diffowl policy accept`, and after a push. A base branch that moves on GitHub starts nothing, so the next of these events picks it up.
+
+- **Which pull request.** An update needs one open pull request whose head is your local `HEAD`. After a push, DiffOwl looks for it for five minutes. If you open it later, the next event finds it. An update covers the branch that is checked out when it runs. If the repository has projects in subfolders, a push updates from the project whose review or finding last changed in that worktree.
+- **First comment.** DiffOwl posts one only on a pull request you opened, after a finished review of the branch, and it only counts findings. If you delete the comment, the next update posts another.
+- **Findings.** With `include-findings` on, later updates refresh the findings list. Otherwise they leave a list you posted as it was, under the commit it describes, and update only the summary. A finding verified as pre-existing needs a person's confirmation on a public repository, so an update there never lists findings while there is one.
+- **Uncommitted changes.** When a finding changes status and the checkout has uncommitted changes, updates wait until you push a new commit or the checkout is clean. The comment could otherwise call a finding fixed before the fix is on the pull request.
+- **Base branch.** If your checkout does not have the tip of the base branch, the update fetches that commit and moves no branch.
+- **Failures.** They go to `.diffowl/hook.log`. They never start a review, or block a commit, a push, or another command.
+
+The pre-push section runs before your own checks and does not affect their result. DiffOwl refuses to add it to a pre-push hook that is not a shell script, or to one that Git ignores because it is not executable. `diffowl publish auto off` removes the section, and `diffowl hook install` refreshes it. If `core.hooksPath` names a directory outside the repository, `diffowl publish auto off` leaves the section there, because other repositories can share it. With Husky, commit the change to `.husky/pre-push`. It does nothing for teammates who have not turned updates on, so `diffowl publish auto off` leaves it there and removes only the launcher in your Git directory.
+
+DiffOwl 0.6.0 and older do not read these choices, so they never update the comment. Update every install and hook that uses the repository before you turn one on.
 
 ## Project configuration
 
@@ -267,7 +295,7 @@ Focus and rules are part of the review policy. Changing either one requires a ne
 
 ## Local preferences
 
-The backend, model, reasoning, and [automatic reviewer](#automatic-reviewer-selection) choices live in `diffowl/preferences.yml` under Git’s common directory, usually `.git/diffowl/preferences.yml`. They are never read from `.diffowl.yml`. Each repository has one preference file, which its linked worktrees and subfolder projects share. Checking out a branch cannot change it. `diffowl init` prints its path. Outside a Git repository, DiffOwl uses `.diffowl/preferences.yml` until you run `git init`.
+The backend, model, reasoning, [automatic reviewer](#automatic-reviewer-selection), and [publishing](#publishing) choices live in `diffowl/preferences.yml` under Git’s common directory, usually `.git/diffowl/preferences.yml`. They are never read from `.diffowl.yml`. Each repository has one preference file, which its linked worktrees and subfolder projects share. Checking out a branch cannot change it. `diffowl init` prints its path. Outside a Git repository, DiffOwl uses `.diffowl/preferences.yml` until you run `git init`.
 
 DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks or that sits behind a symlinked folder, because a branch could have supplied it. Older versions do not read the new file.
 
@@ -366,9 +394,9 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 
 ```text
 .diffowl.yml                                  # Committed project policy
-.git/diffowl/preferences.yml                  # Local backend, model, reasoning, and reviewer choices
+.git/diffowl/preferences.yml                  # Local backend, model, reasoning, reviewer, and publishing choices
 .diffowl/state.db                             # Authoritative findings backlog
-.diffowl/hook.log                             # Post-commit hook output
+.diffowl/hook.log                             # Output of hook reviews and comment updates
 ```
 
 DiffOwl 0.6 and earlier also wrote each review to a Markdown file in `.diffowl/reviews/`. DiffOwl no longer writes or reads those files and does not delete them.

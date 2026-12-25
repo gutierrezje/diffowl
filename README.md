@@ -49,7 +49,7 @@ DiffOwl sets no limit on how many reviews you run. Your provider's usage limits 
 
 ### What DiffOwl does not do
 
-- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish`.
+- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish` or turn on `diffowl publish auto`.
 - It does not change your code. The optional `diffowl-resolve` skill lets a coding agent fix findings, and that agent records each outcome.
 - It does not claim to find more bugs than the same model would find with the diff alone. DiffOwl's value is the workflow around the review.
 
@@ -107,7 +107,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
    The finding leaves the open list. If a later review flags the same code, the finding stays dismissed.
 
-When you fix a finding instead, record the fix with the command that proves it:
+When you fix a finding instead, commit the fix, then record it with the command that proves it:
 
 ```bash
 diffowl findings fix fnd_abc --note "Added a null guard." --verified-by "pnpm run test"

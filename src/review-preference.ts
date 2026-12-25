@@ -24,11 +24,17 @@ const PREFERENCES_FILENAME = "preferences.yml";
 const EARLIER_REVIEWERS_FILENAME = "reviewers.yml";
 const ModelOnlyFileSchema = z.object({ model: OpenCodeModelSchema }).strict();
 const ReviewersSchema = z.array(BackendModelSelectionSchema);
+const PublishSectionSchema = z.object({
+  auto: z.boolean().default(false),
+  include_findings: z.boolean().default(false),
+});
 const PreferenceFileSchema = z
   .object({
     backend: ReviewBackendSchema.optional(),
     models: z.array(BackendModelSelectionSchema).default([]),
     reviewers: ReviewersSchema.optional(),
+    // Reviews load this file too. A bad section turns publishing choices off and stops no review.
+    publish: PublishSectionSchema.optional().catch(undefined),
   })
   .strict()
   .superRefine((preference, context) => {
@@ -51,7 +57,16 @@ export type ReviewPreferences = {
   models: BackendModelSelection[];
   /** Automatic selection candidates in preference order. Empty turns automatic selection off. */
   reviewers: BackendModelSelection[];
+  /** Absent until a choice is turned on. */
+  publish?: PublishPreferences;
 };
+
+export interface PublishPreferences {
+  /** Keep the pull request comment current without running `diffowl publish`. */
+  auto: boolean;
+  /** Describe findings that are not fixed, as `--include-findings` does for one run. */
+  includeFindings: boolean;
+}
 
 type Checkout = { directory: string; disposableDirectory?: boolean };
 
@@ -129,6 +144,16 @@ export async function resetReviewBackendReasoning(backend: ReviewBackend): Promi
 export async function saveReviewers(reviewers: BackendModelSelection[]): Promise<void> {
   const current = await loadReviewPreferences();
   await saveReviewPreferences({ ...current, reviewers });
+}
+
+export async function loadPublishPreferences(): Promise<PublishPreferences> {
+  return (await loadReviewPreferences()).publish ?? { auto: false, includeFindings: false };
+}
+
+export async function savePublishPreferences(change: Partial<PublishPreferences>): Promise<void> {
+  const current = await loadReviewPreferences();
+  const publish = { auto: false, includeFindings: false, ...current.publish, ...change };
+  await saveReviewPreferences({ ...current, publish });
 }
 
 /**
@@ -236,9 +261,12 @@ async function readPreferences(path: string): Promise<ReviewPreferences | undefi
         reviewers: [],
       };
     }
-    const { backend, models, reviewers = [] } = PreferenceFileSchema.parse(value);
+    const { backend, models, reviewers = [], publish } = PreferenceFileSchema.parse(value);
     const preferences: ReviewPreferences = { models: canonicalizeModels(models), reviewers };
     if (backend !== undefined) preferences.selectedBackend = backend;
+    if (publish) {
+      preferences.publish = { auto: publish.auto, includeFindings: publish.include_findings };
+    }
     return preferences;
   });
 }
@@ -269,6 +297,11 @@ async function writePreferences(path: string, preferences: ReviewPreferences): P
   };
   if (preferences.selectedBackend !== undefined) file.backend = preferences.selectedBackend;
   if (preferences.reviewers.length > 0) file.reviewers = preferences.reviewers;
+  // Versions that lack this section reject the whole file, so write it only while it says something.
+  if (preferences.publish?.auto || preferences.publish?.includeFindings) {
+    const { auto, includeFindings } = preferences.publish;
+    file.publish = { auto, include_findings: includeFindings };
+  }
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
   await mkdir(dirname(path), { recursive: true });
   try {

@@ -89,6 +89,8 @@ export interface FindingSummaryOptions {
 export interface FindingSummaryDependencies {
   getStagedDiff: typeof getStagedDiff;
   filterReachableCommits: typeof filterReachableCommits;
+  /** Defaults to STAGED_DIFF_TIMEOUT_MS. */
+  stagedDiffTimeoutMs?: number | undefined;
 }
 
 interface SummaryRow {
@@ -148,7 +150,7 @@ async function computeFindingSummary(
   diffOwlDir: string,
   options: FindingSummaryOptions,
 ): Promise<FindingSummary> {
-  const dependencies = options.dependencies ?? {
+  const dependencies: FindingSummaryDependencies = options.dependencies ?? {
     getStagedDiff,
     filterReachableCommits,
   };
@@ -189,7 +191,7 @@ async function computeFindingSummary(
 
   if (stagedRows.length > 0) {
     admittedRows.push(
-      ...(await admitStagedRows(diffOwlDir, stagedRows, options.cwd, dependencies.getStagedDiff)),
+      ...(await admitStagedRows(diffOwlDir, stagedRows, options.cwd, dependencies)),
     );
   }
 
@@ -262,12 +264,13 @@ async function admitStagedRows(
   diffOwlDir: string,
   stagedRows: readonly SummaryRow[],
   cwd: string | undefined,
-  readStagedDiff: typeof getStagedDiff,
+  dependencies: FindingSummaryDependencies,
 ): Promise<SummaryRow[]> {
-  const deadline = performance.now() + STAGED_DIFF_TIMEOUT_MS;
+  const timeoutMs = dependencies.stagedDiffTimeoutMs ?? STAGED_DIFF_TIMEOUT_MS;
+  const deadline = performance.now() + timeoutMs;
   const hashes = new Set<string>();
   try {
-    const staged = await readStagedDiff(cwd, { timeoutMs: STAGED_DIFF_TIMEOUT_MS });
+    const staged = await dependencies.getStagedDiff(cwd, { timeoutMs });
     if (staged.diagnostics?.length) {
       await logSummaryDegradation(
         diffOwlDir,

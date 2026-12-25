@@ -62,6 +62,7 @@ avoid the synonyms it rules out.
 | `--format json` review document                   | `src/output/json.ts`                                    |
 | Findings list/detail CLI rendering                | `src/output/findings.ts`                                |
 | Pull request comment content / publishing         | `src/github/comment.ts`, `src/github/publish.ts`        |
+| Automatic pull request comment updates            | `src/github/auto-update.ts`, `auto-update-worker.ts`    |
 | Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/` (linked for Claude)  |
 | Landing page web fonts (run by hand)              | `scripts/subset-fonts.py`, `docs/fonts/`                |
 

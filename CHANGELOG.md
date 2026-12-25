@@ -9,7 +9,7 @@ increments that may include backward-compatible features and fixes.
 
 ## [0.7.0] - 2026-12-25
 
-DiffOwl can now show its review on your GitHub pull request. It also supports
+DiffOwl can now show its review on your GitHub pull request and keep it current. It also supports
 OpenCode 2 and Antigravity, reviews test files by default, and gives the reviewer
 more context in every language.
 
@@ -25,6 +25,8 @@ more context in every language.
   installed script changed, and `diffowl hook status` reports the old one as stale.
 - Scripts can no longer read `report_path` or new files in `.diffowl/reviews/`. See
   Changed below.
+- Agents and scripts that pass `--actor user` to `diffowl findings` commands need
+  `--actor agent`. See Changed below.
 - OpenCode reviews now need OpenCode 1.3.0 or later, and `lsof` on macOS and Linux.
 
 ### Added
@@ -35,6 +37,12 @@ more context in every language.
   findings that are not fixed, with the reasons for dismissing them. On a public
   repository, a person must confirm before it posts a finding verified as pre-existing.
   Preview with `--dry-run`. Set `publish.attribution: false` to drop the DiffOwl link.
+- `diffowl publish auto on` keeps that comment current without running `diffowl publish`
+  again. DiffOwl updates it in the background after a review, a finding change, or a push,
+  and posts the first comment on pull requests you opened. The choice is personal and off by
+  default. An update never starts a review or blocks a commit or push.
+- `diffowl publish include-findings on` describes unfixed findings every time, as
+  `--include-findings` does for one run.
 - The `opencode` backend works with OpenCode 2 as well as OpenCode 1, with no config
   change. For both versions, DiffOwl now checks that each new connection reaches a
   server running under your account before it sends review data. Launchers that hand the
@@ -83,6 +91,17 @@ more context in every language.
   `review.id` to identify a review.
 - When your file filters exclude every changed file, DiffOwl records a skipped review and
   does not start a reviewer. Readiness accepts it for that exact committed change.
+- `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
+  exactly the same files as a commit where a review reported it. Commit the fix first, or
+  dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`
+  stops working once you commit the fix.
+- Only an interactive terminal can record a decision about a finding as yours. Without
+  `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
+  left it out looked like you. They now record `agent` outside a terminal, and `--actor user`
+  fails there.
+- Every decision about a finding records the full ID of the commit it was made on.
+  `diffowl findings fix --commit` now stores the full commit ID instead of the text you
+  typed, and fails if the commit does not exist.
 - `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed
@@ -97,7 +116,8 @@ more context in every language.
   had one finding, it used to act on that finding.
 - The reviewer in an OpenCode 1 review can no longer use your MCP servers and plugins, or read
   the resources those servers publish. `shallow` reviews get no tools. This needs
-  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews.
+  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews, and
+  `diffowl backend` and `diffowl server status` warn about them.
 - Claude and Cursor reviews are no longer discarded when the final check for repository
   changes takes longer than five seconds, which could happen in a large repository. The check
   can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that
@@ -152,6 +172,11 @@ more context in every language.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The review output notes how Codex ended. DiffOwl previously discarded
   the finished review and recorded it as failed.
+- On Windows, a completed Codex review is no longer sometimes discarded with "Codex App
+  Server did not close cleanly". This happened when Windows gave the process ID of the
+  exited Codex to another program.
+- On macOS, stopping a Cursor review no longer sometimes reports that its worker could not be
+  stopped when it had already exited.
 - On macOS, a Claude review that failed because the CLI left processes running could
   report `kill EPERM` instead. It now says that descendants were left running.
 - A Claude review is now rejected when the CLI exits but leaves a process holding its

@@ -1,18 +1,15 @@
-import { setTimeout as delay } from "node:timers/promises";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "./repository-guard.js";
 
-/** Slows the second snapshot, which is the check for changes after the review finishes. */
-export function slowFinalCheck(ms: number, onStart?: () => void) {
+/** Runs `action` when the check for changes after the review starts, and holds the check until then. */
+export function duringFinalCheck(action: () => void | Promise<void>): void {
   const capture = repositoryGuard.captureRepositoryState;
   let snapshots = 0;
-  return vi
+  const spy = vi
     .spyOn(repositoryGuard, "captureRepositoryState")
     .mockImplementation(async (directory, options) => {
-      if (++snapshots === 2) {
-        onStart?.();
-        await delay(ms, undefined, { signal: options?.signal });
-      }
+      if (++snapshots === 2) await action();
       return capture(directory, options);
     });
+  onTestFinished(() => spy.mockRestore());
 }

@@ -16,6 +16,8 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+import { processGroupExists, stopProcessTree } from "../process-tree.js";
+import { RuntimeUnavailableError } from "../review/errors.js";
 import {
   LAUNCH_FAILED_EXIT_CODE,
   LEFT_RUNNING_EXIT_CODE,
@@ -26,6 +28,8 @@ import {
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 export const MISSING_EXECUTABLE =
   "Antigravity executable was not found. Install `agy` and ensure it is on PATH.";
+const MISSING_OVERRIDE =
+  "Could not find the executable configured by DIFFOWL_ANTIGRAVITY_EXECUTABLE.";
 
 /** A command failed and DiffOwl could not confirm that its processes stopped. */
 export class AntigravityCleanupError extends AggregateError {
@@ -60,10 +64,18 @@ export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): 
   return executable;
 }
 
-// Execa would run a missing command, or one with a shim, through cmd.exe.
-async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+async function resolveExecutable(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+): Promise<string | null> {
   const executable = getAntigravityExecutable();
-  if (process.platform !== "win32") return executable;
+  const configured = process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim();
+  if (process.platform !== "win32") {
+    if (configured) return executable;
+    // Leave permissions and the choice between several matches to the OS.
+    return (await hasUnixExecutable(executable, env, signal)) ? executable : null;
+  }
+  // Execa would run a missing Windows command, or one with a shim, through cmd.exe.
   const file = extname(executable) ? executable : `${executable}.exe`;
   // An entry like \tools has no drive, so it would depend on the current one.
   const isFullPath = (path: string) => isAbsolute(path) && parse(path).root.length >= 3;
@@ -82,7 +94,26 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
     signal.throwIfAborted();
     if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
   }
-  throw new Error(MISSING_EXECUTABLE);
+  if (configured) throw new Error(MISSING_OVERRIDE);
+  return null;
+}
+
+async function hasUnixExecutable(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  cwd?: string,
+): Promise<boolean> {
+  const candidates = executable.includes("/")
+    ? [executable]
+    : (env["PATH"] ?? "/usr/bin:/bin").split(delimiter).map((dir) => join(dir, executable));
+  for (const candidate of candidates) {
+    signal.throwIfAborted();
+    // Relative paths refer to the private workspace, which may not exist yet.
+    const file = isAbsolute(candidate) ? candidate : cwd && join(cwd, candidate);
+    if (file && (await stat(file).catch(() => undefined))?.isFile()) return true;
+  }
+  return false;
 }
 
 // Checking a PATH entry on an unreachable network drive can take a long time.
@@ -125,26 +156,48 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
   return environment;
 }
 
-/** Returns null when the CLI is missing or broken. Throws when the check left something behind. */
+/** A missing CLI is quiet. A failed start is informational, but a failed cleanup is fatal. */
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  const cwd = await createAntigravityWorkspace().catch(() => undefined);
-  if (cwd === undefined) return null;
-  // Runtime discovery needs neither the user's profile nor their sign-in.
-  const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
   // On Windows this includes the first PowerShell start, which can be slow on a busy machine.
   const signal = AbortSignal.timeout(process.platform === "win32" ? 30_000 : 5_000);
-  const result = await runCommand(undefined, ["--version"], cwd, env, signal).catch(
-    (error: Error) => error,
-  );
-  const removalError = await removeAntigravityWorkspace(cwd).then(
-    () => undefined,
-    (error: Error) => error,
-  );
+  const env = antigravityEnvironment();
+  let cwd: string | undefined;
+  let result: Awaited<ReturnType<typeof runCommand>> | Error;
+  try {
+    // Check for agy before requiring a usable temporary directory.
+    const executable = await withAbort(resolveExecutable(env, signal), signal);
+    if (!executable) return null;
+    cwd = await createAntigravityWorkspace();
+    // Runtime discovery needs neither the user's profile nor their sign-in.
+    env["HOME"] = cwd;
+    env["USERPROFILE"] = cwd;
+    result = await runCommand({ executable }, ["--version"], cwd, env, signal);
+  } catch (error) {
+    result = error instanceof Error ? error : new Error(String(error));
+  }
+  const removalError =
+    cwd && (await removeAntigravityWorkspace(cwd).catch((error: Error) => error));
   // A process that is still running can also be why removal failed.
   if (result instanceof AntigravityCleanupError)
     throw removalError ? new AntigravityCleanupError(result, removalError) : result;
   if (removalError) throw removalError;
-  if (result instanceof Error || result.failed) return null;
+  if (result instanceof Error) {
+    const message = result === signal.reason ? "agy --version timed out." : result.message;
+    throw new RuntimeUnavailableError(message, { cause: result });
+  }
+  if (process.platform !== "win32" && result.code === "ENOENT") {
+    if (process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim())
+      throw new RuntimeUnavailableError(MISSING_OVERRIDE);
+    return null;
+  }
+  if (result.failed) {
+    // The executable's output can include private data.
+    const reason =
+      result.exitCode !== undefined
+        ? `exited with code ${result.exitCode}`
+        : `failed${result.code ? ` (${result.code})` : ""}`;
+    throw new RuntimeUnavailableError(`agy --version ${reason}.`);
+  }
   return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
 }
 
@@ -219,8 +272,14 @@ export async function runCommand(
 ) {
   signal.throwIfAborted();
   const windows = process.platform === "win32";
+  const executable =
+    command?.executable ??
+    (windows
+      ? await withAbort(resolveExecutable(env, signal), signal)
+      : getAntigravityExecutable());
+  if (!executable) throw new Error(MISSING_EXECUTABLE);
   const direct = {
-    executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
+    executable,
     args: [...(command?.prefixArgs ?? []), ...args],
     cwd,
     env,
@@ -252,7 +311,10 @@ export async function runCommand(
   const stopGroup = () => {
     if (child.pid === undefined) return Promise.resolve();
     if (windows) child.kill("SIGKILL");
-    stopping ??= windows ? confirmJobStopped(completion) : stopProcessGroup(child.pid, completion);
+    stopping ??= Promise.all([
+      windows ? undefined : stopProcessTree(child.pid),
+      confirmCompleted(completion),
+    ]);
     return stopping;
   };
   let rejectAbort: () => void = () => undefined;
@@ -299,9 +361,18 @@ export async function runCommand(
       throw new Error(`Could not run Antigravity in a Windows job. ${launcherError(errorTail)}`);
     const left = windows
       ? exit.exitCode === LEFT_RUNNING_EXIT_CODE
-      : child.pid !== undefined && processGroupAlive(child.pid);
+      : child.pid !== undefined && processGroupExists(child.pid);
     if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();
+    // execve also returns ENOENT when the file exists but its interpreter is missing.
+    if (
+      !windows &&
+      exit.code === "ENOENT" &&
+      (await withAbort(hasUnixExecutable(executable, env, signal, cwd), signal))
+    )
+      throw new Error(
+        "Found agy but could not start it. Its interpreter or dynamic loader may be missing.",
+      );
     return {
       failed: exit.failed,
       code: exit.code,
@@ -323,47 +394,11 @@ export async function runCommand(
   }
 }
 
-// Windows stops the whole job when the launcher ends. The output closes only once no process has it.
-async function confirmJobStopped(completion: Promise<unknown>): Promise<void> {
+// The output closes only once no process has it. On Windows, the whole job stops with the launcher.
+async function confirmCompleted(completion: Promise<unknown>): Promise<void> {
   const timeout = new AbortController();
   const settled = () => timeout.abort();
   void completion.then(settled, settled);
   const expired = await delay(5_000, true, { signal: timeout.signal }).catch(() => false);
   if (expired) throw new Error("Could not confirm Antigravity process shutdown.");
-}
-
-function processGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-async function stopProcessGroup(pid: number, completion: Promise<unknown>): Promise<void> {
-  let killError: unknown;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) killError = error;
-  }
-
-  // Reaping the direct child and terminating the rest of the group can finish in either order.
-  let exited = false;
-  const markExited = () => {
-    exited = true;
-  };
-  void completion.then(markExited, markExited);
-  const deadline = performance.now() + 5_000;
-  while (!exited || processGroupAlive(pid)) {
-    if (performance.now() >= deadline) {
-      throw new Error("Could not confirm Antigravity process group shutdown.", {
-        cause: killError,
-      });
-    }
-    await delay(20);
-  }
-  if (killError) throw killError;
 }

@@ -5,7 +5,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
+import {
+  CLEANUP_LIMIT_MS,
+  holdTimeLimits,
+  REVIEW_LIMIT_MS,
+  waitDuring,
+} from "../test/time-limits.js";
 import { createCodexReviewExecutor } from "./executor.js";
+import { readHungGenerator } from "./test-support.js";
 
 const cliFixture = fileURLToPath(new URL("./fixtures/mock-codex-cli.mjs", import.meta.url));
 
@@ -15,7 +22,7 @@ const config: DiffOwlConfig = {
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   publish: { attribution: true },
-  timeout: 30,
+  timeout: REVIEW_LIMIT_MS / 1_000,
   min_confidence: "medium",
   include: ["**/*"],
   exclude: [],
@@ -43,8 +50,8 @@ describe("createCodexReviewExecutor", () => {
       },
       model: "gpt-5-codex",
       reasoningVariant: "thinking",
-      protocolTimeoutMs: 10_000,
-      interruptTimeoutMs: 300,
+      protocolTimeoutMs: CLEANUP_LIMIT_MS,
+      interruptTimeoutMs: CLEANUP_LIMIT_MS,
     });
 
     const execution = await executor.execute({
@@ -89,9 +96,9 @@ describe("createCodexReviewExecutor", () => {
           },
         },
         model: "gpt-5-codex",
-        protocolTimeoutMs: 10_000,
-        interruptTimeoutMs: 300,
-        closeTimeoutMs: 500,
+        protocolTimeoutMs: CLEANUP_LIMIT_MS,
+        interruptTimeoutMs: CLEANUP_LIMIT_MS,
+        closeTimeoutMs: CLEANUP_LIMIT_MS,
       });
 
       await expect(
@@ -124,9 +131,9 @@ describe("createCodexReviewExecutor", () => {
           env: { MOCK_CLI_COMMAND_LOG: commandLog },
         },
         model: "gpt-5-codex",
-        protocolTimeoutMs: 10_000,
-        interruptTimeoutMs: 300,
-        closeTimeoutMs: 500,
+        protocolTimeoutMs: CLEANUP_LIMIT_MS,
+        interruptTimeoutMs: CLEANUP_LIMIT_MS,
+        closeTimeoutMs: CLEANUP_LIMIT_MS,
       });
 
       await expect(
@@ -147,78 +154,81 @@ describe("createCodexReviewExecutor", () => {
   });
 
   it("bounds compatibility checking by the configured review timeout", async () => {
-    const executor = createCodexReviewExecutor({
-      command: {
-        executable: process.execPath,
-        prefixArgs: [cliFixture],
-        env: { MOCK_CLI_MODE: "hang-generate" },
-      },
-      model: "gpt-5-codex",
-      protocolTimeoutMs: 10_000,
-      interruptTimeoutMs: 300,
-      closeTimeoutMs: 500,
-    });
-    const started = performance.now();
-
-    await expect(
-      executor.execute({
-        review: {
-          target: { kind: "staged" },
-          directory: process.cwd(),
-          config: { ...config, timeout: 1 },
-          depth: "default",
-        },
-      }),
-    ).rejects.toMatchObject({ kind: "timeout", phase: "generate-ts" });
-    expect(performance.now() - started).toBeLessThan(3_000);
-  }, 5_000);
-
-  it("does not start App Server when the shared budget expires before review startup", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-executor-deadline-"));
+    const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-executor-bound-"));
     const commandLog = join(directory, "commands.log");
-    let currentTime = 1_000;
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => currentTime);
+    const limits = holdTimeLimits();
     try {
       const executor = createCodexReviewExecutor({
         command: {
           executable: process.execPath,
           prefixArgs: [cliFixture],
-          env: {
-            MOCK_APP_SERVER_MODE: "output-schema-default",
-            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
-            MOCK_CLI_COMMAND_LOG: commandLog,
-          },
+          env: { MOCK_CLI_MODE: "hang-generate", MOCK_CLI_COMMAND_LOG: commandLog },
         },
         model: "gpt-5-codex",
-        protocolTimeoutMs: 10_000,
-        interruptTimeoutMs: 300,
-        closeTimeoutMs: 500,
+        // Longer than the review limit, so only the review limit can end the check.
+        protocolTimeoutMs: CLEANUP_LIMIT_MS,
       });
-
-      await expect(
-        executor.execute({
-          review: {
-            target: { kind: "staged" },
-            directory: process.cwd(),
-            config: { ...config, timeout: 30 },
-            depth: "default",
-          },
-          onStatus: (status) => {
-            if (status === "Reviewing changes with Codex...") {
-              currentTime = 31_001;
-            }
-          },
-        }),
-      ).rejects.toMatchObject({ kind: "timeout", phase: "review-startup" });
-
-      expect((await readFile(commandLog, "utf8")).trim().split("\n")).toEqual([
-        "--version",
-        expect.stringMatching(/^app-server generate-ts --out /),
-        expect.stringMatching(/^app-server generate-json-schema --out /),
-      ]);
+      const execution = executor.execute({
+        review: { target: { kind: "staged" }, directory: process.cwd(), config, depth: "default" },
+      });
+      await waitDuring(execution, () => readHungGenerator(commandLog));
+      await limits.expire(REVIEW_LIMIT_MS);
+      await expect(execution).rejects.toMatchObject({ kind: "timeout", phase: "generate-ts" });
     } finally {
-      clock.mockRestore();
       await rm(directory, { recursive: true, force: true });
     }
-  }, 10_000);
+  });
+
+  it(
+    "does not start App Server when the shared budget expires before review startup",
+    { timeout: 10_000 },
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "diffowl-codex-executor-deadline-"));
+      const commandLog = join(directory, "commands.log");
+      let currentTime = 1_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => currentTime);
+      try {
+        const executor = createCodexReviewExecutor({
+          command: {
+            executable: process.execPath,
+            prefixArgs: [cliFixture],
+            env: {
+              MOCK_APP_SERVER_MODE: "output-schema-default",
+              MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+              MOCK_CLI_COMMAND_LOG: commandLog,
+            },
+          },
+          model: "gpt-5-codex",
+          protocolTimeoutMs: CLEANUP_LIMIT_MS,
+          interruptTimeoutMs: CLEANUP_LIMIT_MS,
+          closeTimeoutMs: CLEANUP_LIMIT_MS,
+        });
+
+        await expect(
+          executor.execute({
+            review: {
+              target: { kind: "staged" },
+              directory: process.cwd(),
+              config,
+              depth: "default",
+            },
+            onStatus: (status) => {
+              if (status === "Reviewing changes with Codex...") {
+                currentTime = 1_001 + REVIEW_LIMIT_MS;
+              }
+            },
+          }),
+        ).rejects.toMatchObject({ kind: "timeout", phase: "review-startup" });
+
+        expect((await readFile(commandLog, "utf8")).trim().split("\n")).toEqual([
+          "--version",
+          expect.stringMatching(/^app-server generate-ts --out /),
+          expect.stringMatching(/^app-server generate-json-schema --out /),
+        ]);
+      } finally {
+        clock.mockRestore();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });

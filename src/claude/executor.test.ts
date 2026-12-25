@@ -1,14 +1,23 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { slowFinalCheck } from "../codex/repository-guard.test-support.js";
+import { duringFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewOptions } from "../review/types.js";
+import {
+  CLEANUP_LIMIT_MS,
+  holdTimeLimits,
+  isRunning,
+  REVIEW_LIMIT_MS,
+  waitDuring,
+} from "../test/time-limits.js";
+import { reportUnreapedGroup } from "../test/helpers.js";
 import { createClaudeReviewExecutor } from "./executor.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-claude.mjs", import.meta.url));
@@ -42,7 +51,7 @@ describe("Claude review executor", () => {
     const directory = await repository();
     const evidence = join(dirname(directory), `${basename(directory)}-effort.json`);
     try {
-      await execute(directory, "success", { MOCK_CLAUDE_EVIDENCE: evidence }, undefined, 5, "high");
+      await execute(directory, "success", { MOCK_CLAUDE_EVIDENCE: evidence }, undefined, "high");
       const request = JSON.parse(await readFile(evidence, "utf8"));
       const index = request.args.indexOf("--effort");
       expect(index).toBeGreaterThan(-1);
@@ -108,20 +117,17 @@ describe("Claude review executor", () => {
     "reports repository mutations when the review ends through %s",
     async (mode) => {
       const directory = await repository();
+      const limits = holdTimeLimits();
       const controller = new AbortController();
-      const promise = execute(
-        directory,
-        `mutation-${mode}`,
-        {},
-        controller.signal,
-        mode === "timeout" ? 1 : 5,
-      );
+      const promise = execute(directory, `mutation-${mode}`, {}, controller.signal);
       try {
-        if (mode === "cancel") {
-          await vi.waitFor(async () => {
-            expect(await readFile(join(directory, "sample.ts"), "utf8")).toBe("mutation\n");
+        if (mode === "cancel" || mode === "timeout") {
+          await waitDuring(promise, async () => {
+            const content = await readFile(join(directory, "sample.ts"), "utf8");
+            return content === "mutation\n" || undefined;
           });
-          controller.abort();
+          if (mode === "cancel") controller.abort();
+          else await limits.expire(REVIEW_LIMIT_MS);
         }
         await expect(promise).rejects.toThrow(
           "Repository changed during Claude review: sample.ts.",
@@ -140,61 +146,60 @@ describe("Claude review executor", () => {
     await expect(promise).rejects.toThrow("Repository check failed");
   });
 
-  it.each([
-    { name: "outlasts the cleanup allowance", timeout: 30, closeMs: 500, checkMs: 1_000 },
-    { name: "is running at the review deadline", timeout: 3, closeMs: 5_000, checkMs: 3_100 },
-  ])(
-    "keeps a finished review when the final repository check $name",
-    { timeout: 20_000 },
-    async ({ timeout, closeMs, checkMs }) => {
-      const directory = await repository();
-      const spy = slowFinalCheck(checkMs);
-      try {
-        const review = execute(directory, "success", {}, undefined, timeout, undefined, closeMs);
-        await expect(review).resolves.toMatchObject({
-          review: { sessionId: "claude-fixture-session" },
-        });
-      } finally {
-        spy.mockRestore();
-      }
-    },
-  );
+  it("keeps a finished review when the final repository check outlasts the cleanup allowance", async () => {
+    const directory = await repository();
+    const limits = holdTimeLimits();
+    // The cleanup allowance must not run yet. If it does, this ends it and stops the check.
+    duringFinalCheck(() => void limits.expire(CLEANUP_LIMIT_MS));
+    await expect(execute(directory, "success")).resolves.toMatchObject({
+      review: { sessionId: "claude-fixture-session" },
+    });
+  });
+
+  it("keeps a finished review when the final repository check is running at the review deadline", async () => {
+    const directory = await repository();
+    const limits = holdTimeLimits();
+    duringFinalCheck(() => limits.expire(REVIEW_LIMIT_MS));
+    await expect(execute(directory, "success")).resolves.toMatchObject({
+      review: { sessionId: "claude-fixture-session" },
+    });
+  });
 
   it("reports cancellation during the final repository check", async () => {
     const directory = await repository();
     const controller = new AbortController();
-    const spy = slowFinalCheck(100, () => controller.abort());
-    try {
-      await expect(execute(directory, "success", {}, controller.signal, 30)).rejects.toBeInstanceOf(
-        ReviewCancelledError,
-      );
-    } finally {
-      spy.mockRestore();
-    }
+    duringFinalCheck(() => controller.abort());
+    await expect(execute(directory, "success", {}, controller.signal)).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
   });
 
-  it(
-    "reports cancellation during the final repository check after the review deadline",
-    { timeout: 20_000 },
-    async () => {
-      const directory = await repository();
-      const controller = new AbortController();
-      const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
-      try {
-        await expect(
-          execute(directory, "success", {}, controller.signal, 3),
-        ).rejects.toBeInstanceOf(ReviewCancelledError);
-      } finally {
-        spy.mockRestore();
-      }
-    },
-  );
-
-  it("uses one total deadline for a hung review", async () => {
+  it("reports cancellation during the final repository check after the review deadline", async () => {
     const directory = await repository();
-    await expect(execute(directory, "hang", {}, undefined, 0.1)).rejects.toBeInstanceOf(
-      ReviewTimeoutError,
+    const controller = new AbortController();
+    const limits = holdTimeLimits();
+    duringFinalCheck(async () => {
+      await limits.expire(REVIEW_LIMIT_MS);
+      controller.abort();
+    });
+    await expect(execute(directory, "success", {}, controller.signal)).rejects.toBeInstanceOf(
+      ReviewCancelledError,
     );
+  });
+
+  it("stops a hung CLI at the review deadline", async () => {
+    const directory = await repository();
+    const evidence = join(dirname(directory), `${basename(directory)}-hang.json`);
+    const limits = holdTimeLimits();
+    const promise = execute(directory, "hang", { MOCK_CLAUDE_EVIDENCE: evidence });
+    try {
+      const { pid } = await waitDuring(promise, () => readEvidence(evidence));
+      await limits.expire(REVIEW_LIMIT_MS);
+      await expect(promise).rejects.toBeInstanceOf(ReviewTimeoutError);
+      expect(isRunning(pid)).toBe(false);
+    } finally {
+      await rm(evidence, { force: true });
+    }
   });
 
   it("honors cancellation before touching the repository or starting Claude", async () => {
@@ -220,13 +225,10 @@ describe("Claude review executor", () => {
       controller.signal,
     );
     try {
-      const request = await vi.waitFor(async () => JSON.parse(await readFile(evidence, "utf8")), {
-        timeout: 2_000,
-        interval: 10,
-      });
+      const { pid } = await waitDuring(promise, () => readEvidence(evidence));
       controller.abort();
       await expect(promise).rejects.toBeInstanceOf(ReviewCancelledError);
-      expect(() => process.kill(request.pid, 0)).toThrow();
+      expect(isRunning(pid)).toBe(false);
     } finally {
       controller.abort();
       await promise.catch(() => undefined);
@@ -242,8 +244,8 @@ describe("Claude review executor", () => {
       await expect(
         execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
       ).rejects.toThrow("descendants");
-      const pid = Number(await readFile(evidence, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrow();
+      const { descendant } = await readEvidence(evidence);
+      expect(isRunning(descendant)).toBe(false);
     } finally {
       await rm(evidence, { force: true });
     }
@@ -253,12 +255,15 @@ describe("Claude review executor", () => {
     if (process.platform === "win32") return;
     const directory = await repository();
     const evidence = join(dirname(directory), `${basename(directory)}-stderr.txt`);
+    const limits = holdTimeLimits();
+    const promise = execute(directory, "descendant-stderr", { MOCK_CLAUDE_EVIDENCE: evidence });
     try {
-      await expect(
-        execute(directory, "descendant-stderr", { MOCK_CLAUDE_EVIDENCE: evidence }),
-      ).rejects.toThrow("descendants");
-      const pid = Number(await readFile(evidence, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrow();
+      const { pid, descendant } = await waitDuring(promise, () => readDescendant(evidence));
+      // Cleanup must not count as the reason the CLI stopped, so let it exit by itself first.
+      await waitDuring(promise, () => !isRunning(pid) || undefined);
+      await limits.expire(CLEANUP_LIMIT_MS);
+      await expect(promise).rejects.toThrow("descendants");
+      expect(isRunning(descendant)).toBe(false);
     } finally {
       await rm(evidence, { force: true });
     }
@@ -267,87 +272,40 @@ describe("Claude review executor", () => {
   it("accepts a clean exit that a stalled event loop delivers after the close deadline", async () => {
     if (process.platform === "win32") return;
     const directory = await repository();
-    let stalled = false;
-    const executor = createClaudeReviewExecutor({
-      model: "sonnet",
-      command: {
-        executable: process.execPath,
-        prefixArgs: [fixture],
-        env: { MOCK_CLAUDE_MODE: "slow-exit" },
-      },
-      closeTimeoutMs: 250,
-    });
-    const result = await executor.execute({
-      review: {
-        target: { kind: "staged" },
-        directory,
-        config: DiffOwlConfigSchema.parse({}),
-        depth: "default",
-        onProgress: () => {
-          if (stalled) return;
-          stalled = true;
-          // Stall after stdout closes but before the CLI exits, until both events are overdue.
-          // Outside the timer phase, so Node runs the overdue deadline before it sees the exit.
-          const stall = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000);
-          setTimeout(() => setImmediate(stall), 50);
-        },
-      },
-    });
-    expect(stalled).toBe(true);
-    expect(result.review.sessionId).toBe("claude-fixture-session");
+    const evidence = join(dirname(directory), `${basename(directory)}-stall.json`);
+    const limits = holdTimeLimits();
+    const promise = execute(directory, "slow-exit", { MOCK_CLAUDE_EVIDENCE: evidence });
+    try {
+      // Block the event loop until the CLI has exited, so its exit is still undelivered when the
+      // deadline passes.
+      await limits.expire(CLEANUP_LIMIT_MS, () => {
+        const { pid } = JSON.parse(readFileSync(evidence, "utf8"));
+        process.kill(pid, "SIGUSR2");
+        // Vitest cannot stop a loop that blocks its own timers.
+        const giveUp = performance.now() + 30_000;
+        while (!hasExited(pid)) {
+          if (performance.now() > giveUp) throw new Error("The CLI did not exit.");
+        }
+      });
+      const result = await promise;
+      expect(result.review.sessionId).toBe("claude-fixture-session");
+    } finally {
+      await rm(evidence, { force: true });
+    }
   });
 
-  // macOS answers EPERM for a process group whose remaining members are already exiting.
-  it.each(["probe", "kill"] as const)(
-    "reports descendants when the group %s briefly returns EPERM",
-    async (step) => {
-      if (process.platform === "win32") return;
-      const directory = await repository();
-      const evidence = join(dirname(directory), `${basename(directory)}-eperm.txt`);
-      const kill = process.kill.bind(process);
-      let killed = false;
-      let denied = false;
-      const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-        if (pid >= 0) return kill(pid, signal);
-        const deny = !denied && (step === "kill" ? signal === "SIGKILL" : killed);
-        if (signal === "SIGKILL") {
-          kill(pid, signal);
-          killed = true;
-        }
-        if (!deny) return signal === "SIGKILL" ? true : kill(pid, signal);
-        denied = true;
-        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
-      });
-      try {
-        await expect(
-          execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
-        ).rejects.toThrow("descendants");
-        expect(denied).toBe(true);
-        const pid = Number(await readFile(evidence, "utf8"));
-        expect(() => kill(pid, 0)).toThrow();
-      } finally {
-        spy.mockRestore();
-        await rm(evidence, { force: true });
-      }
-    },
-  );
-
-  it("reports EPERM when a live descendant cannot be signalled", async () => {
+  it("reports descendants when the stopped processes are not reaped yet", async () => {
     if (process.platform === "win32") return;
+    reportUnreapedGroup();
     const directory = await repository();
-    const evidence = join(dirname(directory), `${basename(directory)}-denied.txt`);
-    const kill = process.kill.bind(process);
-    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      if (pid >= 0) return kill(pid, signal);
-      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
-    });
+    const evidence = join(dirname(directory), `${basename(directory)}-unreaped.txt`);
     try {
       await expect(
         execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
-      ).rejects.toMatchObject({ code: "EPERM" });
+      ).rejects.toThrow("descendants");
+      const { descendant } = await readEvidence(evidence);
+      expect(isRunning(descendant)).toBe(false);
     } finally {
-      spy.mockRestore();
-      kill(Number(await readFile(evidence, "utf8")), "SIGKILL");
       await rm(evidence, { force: true });
     }
   });
@@ -359,47 +317,26 @@ describe("Claude review executor", () => {
       const directory = await repository();
       const evidence = join(dirname(directory), `${basename(directory)}-pipe.txt`);
       const controller = new AbortController();
-      const started = performance.now();
+      const limits = holdTimeLimits();
       const promise = execute(
         directory,
         termination === "timeout" ? "descendant-pipe" : "descendant-pipe-hang",
         { MOCK_CLAUDE_EVIDENCE: evidence },
         controller.signal,
-        termination === "timeout" ? 1 : 5,
       );
-      // Observe fixture readiness before cancellation rather than racing process startup.
-      let pid = 0;
+      let descendant = 0;
       try {
-        for (let attempt = 0; attempt < 100 && !pid; attempt++) {
-          try {
-            pid = Number(await readFile(evidence, "utf8"));
-          } catch (error) {
-            if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-              throw error;
-          }
-          if (!pid) await delay(10);
-        }
-        expect(pid).toBeGreaterThan(0);
+        ({ descendant } = await waitDuring(promise, () => readDescendant(evidence)));
         if (termination === "cancel") controller.abort();
-        const bounded = Promise.race([
-          promise,
-          delay(2_500).then(() => {
-            throw new Error("Review did not settle within the cleanup budget.");
-          }),
-        ]);
-        await expect(bounded).rejects.toBeInstanceOf(
+        else await limits.expire(REVIEW_LIMIT_MS);
+        await limits.expire(CLEANUP_LIMIT_MS);
+        await expect(promise).rejects.toBeInstanceOf(
           termination === "cancel" ? ReviewCancelledError : ReviewTimeoutError,
         );
-        expect(performance.now() - started).toBeLessThan(3_000);
-        expect(() => process.kill(pid, 0)).toThrow();
+        expect(isRunning(descendant)).toBe(false);
       } finally {
         controller.abort();
-        if (pid)
-          await execa("kill", ["-KILL", String(pid)], {
-            reject: false,
-            stdout: "ignore",
-            stderr: "ignore",
-          });
+        if (descendant && isRunning(descendant)) process.kill(descendant, "SIGKILL");
         await rm(evidence, { force: true });
       }
     },
@@ -512,18 +449,14 @@ function execute(
   mode: string,
   env: NodeJS.ProcessEnv = {},
   signal?: AbortSignal,
-  timeout = 5,
   effort?: string,
-  // This also limits the final repository check, which runs Git several times. Keep it short only
-  // where a descendant holds the CLI's output open and the review waits out the whole limit.
-  closeTimeoutMs = mode.startsWith("descendant") ? 250 : 5_000,
 ) {
   const review: ReviewOptions = {
     target: { kind: "staged" },
     directory,
     config: {
       ...DiffOwlConfigSchema.parse({}),
-      timeout,
+      timeout: REVIEW_LIMIT_MS / 1_000,
     },
     localContext: "Synthetic local context",
     depth: "default",
@@ -537,6 +470,31 @@ function execute(
       prefixArgs: [fixture],
       env: { ...env, MOCK_CLAUDE_MODE: mode },
     },
-    closeTimeoutMs,
+    closeTimeoutMs: CLEANUP_LIMIT_MS,
   }).execute({ review });
+}
+
+async function readEvidence(path: string) {
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+/** The fixture first records its request, then replaces it once the descendant is running. */
+async function readDescendant(
+  path: string,
+): Promise<{ pid: number; descendant: number } | undefined> {
+  const evidence = await readEvidence(path);
+  return evidence.descendant ? evidence : undefined;
+}
+
+/** Works while the event loop is blocked, when Node has not yet collected the exited process. */
+function hasExited(pid: number): boolean {
+  try {
+    return execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" })
+      .trim()
+      .startsWith("Z");
+  } catch (error) {
+    // `ps` fails for a process that is gone, but also when it cannot run at all.
+    if (isRunning(pid)) throw error;
+    return true;
+  }
 }

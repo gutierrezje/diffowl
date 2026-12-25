@@ -24,10 +24,12 @@ import {
 } from "./effective-config.js";
 import {
   getReviewPreferencesPath,
+  loadPublishPreferences,
   loadReviewPreferences,
   resetReviewBackendModel,
   resetReviewBackendPreference,
   resetReviewBackendReasoning,
+  savePublishPreferences,
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
@@ -44,7 +46,7 @@ import {
 } from "./review/backend-selection.js";
 import { parseReasoningVariant } from "./review/reasoning.js";
 import { parseLatestOrdinalLocator } from "./output/locator.js";
-import { ReviewCancelledError } from "./review/errors.js";
+import { ReviewCancelledError, RuntimeUnavailableError } from "./review/errors.js";
 import type {
   ReviewFinding,
   ReviewProgressEvent,
@@ -53,6 +55,7 @@ import type {
 } from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
 import { runEvalCommand } from "./eval/command.js";
+import { enforcesSessionPermissions, OPENCODE_TOO_OLD } from "./opencode/inspection.js";
 import { canSelectModelInteractively, selectModel } from "./opencode/model-selection.js";
 import {
   ensureServer,
@@ -63,8 +66,10 @@ import {
 } from "./opencode/server.js";
 import {
   installHook,
+  installPushHook,
   getHookCommand,
   uninstallHook,
+  uninstallPushHook,
   isHookInstalled,
   checkHookStale,
   checkRecentHookFailure,
@@ -75,7 +80,7 @@ import {
   releaseHookReviewLock,
   writeHookStatus,
 } from "./git/hooks.js";
-import { isGitRepo, hasCommits, resolveCommitRef } from "./git/diff.js";
+import { isGitRepo, hasCommits, readHeadCommit, resolveCommitRef } from "./git/diff.js";
 import {
   agentInstructionExists,
   defaultInstallHook,
@@ -116,7 +121,6 @@ import { formatPendingReview, renderHookStatusJson } from "./output/hook-status.
 import {
   deferFindingByLocator,
   dismissFindingByLocator,
-  fixFindingByLocator,
   listUnresolvedFindings,
   LocatorAmbiguousError,
   LocatorNotFoundError,
@@ -134,7 +138,7 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
-import type { SqliteDatabase } from "./state/sqlite.js";
+import { recordFix } from "./state/record-fix.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
 import { getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
@@ -149,6 +153,7 @@ import {
   verifyPreExistingFinding,
   type ReadinessOptions,
 } from "./review/readiness.js";
+import { requestCommentUpdate, runCommentUpdateWorker } from "./github/auto-update-worker.js";
 import { publishBranchReview, type PublishOptions } from "./github/publish.js";
 import { PreExistingComparisonSchema } from "./state/pre-existing.js";
 import { renderReadiness } from "./output/readiness.js";
@@ -271,6 +276,7 @@ policyCmd
         process.exitCode = 1;
         return;
       case "accepted":
+        await requestCommentUpdate("review");
         console.log(
           chalk.green(
             "✓ Policy change accepted for this base and branch policy pair. Any further policy edit requires a new acknowledgement.",
@@ -280,7 +286,7 @@ policyCmd
     }
   });
 
-program
+const publishCmd = program
   .command("publish")
   .description(
     "Post this branch's review status to its GitHub pull request as one updating comment",
@@ -290,17 +296,14 @@ program
     "Pull request number; defaults to the current branch's open pull request",
     parsePullRequestNumber,
   )
-  .option(
-    "--include-findings",
-    "Describe findings that are not fixed, with dismissal reasons",
-    false,
-  )
+  .option("--include-findings", "Describe findings that are not fixed, with dismissal reasons")
+  .option("--no-include-findings", "Only count findings, whatever the saved choice is")
   .option("--dry-run", "Print the comment without posting it", false)
   .option("--depth <depth>", "Expected review context depth: shallow or default")
   .action(
     async (options: {
       pr?: number | true;
-      includeFindings: boolean;
+      includeFindings?: boolean;
       dryRun: boolean;
       depth?: string;
     }) => {
@@ -308,7 +311,8 @@ program
         const request: PublishOptions = {
           projectRoot: getProjectRoot(),
           cwd: process.cwd(),
-          includeFindings: options.includeFindings,
+          includeFindings:
+            options.includeFindings ?? (await loadPublishPreferences()).includeFindings,
           dryRun: options.dryRun,
         };
         if (options.pr !== undefined && options.pr !== true) request.pullRequest = options.pr;
@@ -353,6 +357,82 @@ program
       }
     },
   );
+
+publishCmd
+  .command("auto")
+  .description("Keep the pull request comment current without running this command again")
+  .argument("[state]", "on or off; prints the saved choice when omitted", parseOnOff)
+  .action(async (state?: boolean) => {
+    try {
+      if (state === undefined) {
+        const { auto } = await loadPublishPreferences();
+        console.log(`Automatic pull request comments: ${auto ? "on" : "off"}`);
+        return;
+      }
+      if (!state) {
+        await savePublishPreferences({ auto: false });
+        await uninstallPushHook();
+        console.log(chalk.green("✓ Automatic pull request comments are off"));
+        return;
+      }
+      if (!(await isGitRepo())) throw new Error("Not a git repository");
+      // Without the hook, a review that finishes before the push would never reach the comment.
+      const hook = await installPushHook();
+      await savePublishPreferences({ auto: true });
+      console.log(chalk.green("✓ Automatic pull request comments are on"));
+      console.log(chalk.dim(`Pre-push hook: ${hook.hookPath}`));
+      if (hook.kind === "husky" && hook.bridgeChanged) {
+        console.log(chalk.yellow(`Commit this portable hook change: ${hook.hookPath}`));
+      }
+      console.log(
+        chalk.dim(
+          "DiffOwl posts through your gh login on pull requests you opened, after a review, a finding change, or a push. Results: .diffowl/hook.log",
+        ),
+      );
+      await warnAboutStaleReviewHook();
+    } catch (error) {
+      console.error(chalk.red(CliErrorSchema.parse(error).message));
+      process.exit(1);
+    }
+  });
+
+publishCmd
+  .command("include-findings")
+  .description("Always describe findings that are not fixed, with dismissal reasons")
+  .argument("[state]", "on or off; prints the saved choice when omitted", parseOnOff)
+  .action(async (state?: boolean) => {
+    try {
+      if (state === undefined) {
+        const { includeFindings } = await loadPublishPreferences();
+        console.log(`Findings in pull request comments: ${includeFindings ? "on" : "off"}`);
+        return;
+      }
+      await savePublishPreferences({ includeFindings: state });
+      console.log(chalk.green(`✓ Findings in pull request comments are ${state ? "on" : "off"}`));
+      if (!state) return;
+      console.log(
+        chalk.yellow(
+          "Comments will show finding titles, locations, and your dismissal reasons. On a public repository anyone can read them, and automatic updates post them without a preview.",
+        ),
+      );
+      await warnAboutStaleReviewHook();
+    } catch (error) {
+      console.error(chalk.red(CliErrorSchema.parse(error).message));
+      process.exit(1);
+    }
+  });
+
+/** Builds from before 0.7.0's release can reject publishing choices, so their hook would not review. */
+async function warnAboutStaleReviewHook(): Promise<void> {
+  const { installed, stale } = await checkHookStale();
+  if (installed && stale) {
+    console.log(
+      chalk.yellow(
+        "Your post-commit hook runs another DiffOwl build. If that build is older than these settings, its reviews fail. Run `diffowl hook install` to update it.",
+      ),
+    );
+  }
+}
 
 // Default command: review last commit
 program
@@ -608,6 +688,8 @@ program
         }
         if (options.hook) {
           await writeHookStatus(0, hookCommit);
+        } else {
+          await requestCommentUpdate("review");
         }
         process.exit(0);
       }
@@ -657,6 +739,9 @@ program
       });
       if (options.hook) {
         await writeHookStatus(0, hookCommit);
+      } else {
+        // The hook worker asks once, after its whole queue.
+        await requestCommentUpdate("review");
       }
       if (announceFailure) {
         console.error(chalk.red("Review gate failed: open findings remain."));
@@ -1104,6 +1189,12 @@ program
     console.log(`Preference source: ${source}`);
     console.log(`Model: ${model ?? "not selected"}`);
     for (const { backend: runtimeBackend, version, error } of runtimes) {
+      if (error instanceof RuntimeUnavailableError) {
+        console.log(
+          `${formatReviewBackend(runtimeBackend)} runtime: unavailable (${error.message})`,
+        );
+        continue;
+      }
       const status = version !== null ? `available (${version})` : "unavailable";
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,
@@ -1112,6 +1203,7 @@ program
         console.error(chalk.red(`  ${error.message}`));
         process.exitCode = 1;
       }
+      if (runtimeBackend === "opencode" && version !== null) warnIfOpenCodeTooOld(version);
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
     exitOnceWritten();
@@ -1534,6 +1626,21 @@ program
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exitCode = 1;
     }
+    await requestCommentUpdate("review");
+  });
+
+program
+  .command("comment-update-run", { hidden: true })
+  .description("Update the pull request comment after the push that started this hook")
+  .action(async () => {
+    await requestCommentUpdate("push");
+  });
+
+program
+  .command("comment-update-worker", { hidden: true })
+  .description("Process requested pull request comment updates")
+  .action(async () => {
+    await runCommentUpdateWorker();
   });
 
 // Agent client hooks. Distinct from the `hook` group above, which is the git post-commit hook.
@@ -1653,13 +1760,14 @@ serverCmd
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
+    const cliVersion = await getInstalledOpencodeVersion();
     if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
+      if (cliVersion) warnIfOpenCodeTooOld(cliVersion);
       return;
     }
 
     console.log(chalk.green(`✓ Server running on port ${config.server.port}`));
-    const cliVersion = await getInstalledOpencodeVersion();
     if (health.version) {
       console.log(`  Server version: ${health.version}`);
     }
@@ -1673,9 +1781,18 @@ serverCmd
         ),
       );
     }
+    // Restarting replaces an old server with the installed version.
+    warnIfOpenCodeTooOld(cliVersion ?? health.version);
   });
 
+function warnIfOpenCodeTooOld(version: string | undefined): void {
+  if (enforcesSessionPermissions(version)) return;
+  console.log(chalk.yellow(`  ⚠ ${OPENCODE_TOO_OLD} Upgrade OpenCode.`));
+}
+
 // Findings commands
+const ACTOR_OPTION_HELP =
+  "Who decided: user (needs an interactive terminal) or agent (default: user in a terminal, otherwise agent)";
 const findingsCmd = program.command("findings").description("Inspect and manage durable findings");
 
 findingsCmd
@@ -1832,15 +1949,12 @@ findingsCmd
   .description("Dismiss a finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Dismissal reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      dismissFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        dismissFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -1850,15 +1964,12 @@ findingsCmd
   .description("Defer a finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Deferral reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      deferFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        deferFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -1873,12 +1984,12 @@ findingsCmd
     "JSON comparison with the tracking issue and reproduction results",
   )
   .option("--depth <depth>", "Expected review context depth: shallow or default")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(
     async (
       id: string,
-      options: { base: string; evidence: string; depth?: string; actor: string; format: string },
+      options: { base: string; evidence: string; depth?: string; actor?: string; format: string },
     ) => {
       const format = resolveReviewOutputFormat(options.format);
       try {
@@ -1895,8 +2006,9 @@ findingsCmd
           request,
           id,
           evidence,
-          parseFindingActor(options.actor),
+          resolveFindingActor(options.actor),
         );
+        await requestCommentUpdate("findings");
         console.log(
           format === "json"
             ? JSON.stringify(verified)
@@ -1911,11 +2023,11 @@ findingsCmd
 findingsCmd
   .command("fix")
   .description("Mark a finding fixed")
-  .argument("<locator>", "Finding id, id prefix, or latest:N")
+  .argument("<locator>", "Finding id or id prefix")
   .requiredOption("--note <text>", "Fix note")
   .option("--verified-by <command>", "Verification command (repeatable)", collectValues, [])
-  .option("--commit <ref>", "Commit reference")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--commit <ref>", "Commit that contains the fix (default: HEAD)")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(
     async (
@@ -1935,17 +2047,23 @@ findingsCmd
           new Error("At least one --verified-by command is required."),
         );
       }
-      const input: Parameters<typeof fixFindingByLocator>[2] = {
-        actor: parseFindingActor(options.actor),
-        note: options.note,
-        verifiedBy,
-      };
-      if (options.commit) {
-        input.commitRef = options.commit;
-      }
-      await runFindingMutation(locator, options.format, (db, scope) =>
-        fixFindingByLocator(db, locator, input, scope),
-      );
+      await runFindingMutation(options, async ({ stateDir, scope, answer }) => {
+        const projectRoot = getProjectRoot();
+        const named =
+          options.commit === undefined
+            ? null
+            : { ref: options.commit, commit: await resolveCommitRef(options.commit, projectRoot) };
+        return recordFix({
+          stateDir,
+          projectRoot,
+          locator,
+          scope,
+          named,
+          actor: answer.actor,
+          note: options.note,
+          verifiedBy,
+        });
+      });
     },
   );
 
@@ -1954,15 +2072,12 @@ findingsCmd
   .description("Reopen a fixed or deferred finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Reopen reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      reopenFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        reopenFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -1970,17 +2085,24 @@ findingsCmd
 program.parse();
 
 async function runFindingMutation(
-  locator: string,
-  formatValue: string | undefined,
-  mutate: (db: SqliteDatabase, scope: LocatorScope) => FindingDetail,
+  options: { actor?: string; format?: string },
+  mutate: (context: {
+    stateDir: string;
+    scope: LocatorScope;
+    answer: { actor: FindingActor; commitRef: string | null };
+  }) => Promise<FindingDetail>,
 ): Promise<void> {
   await loadConfigOrExit();
-  const format = resolveReviewOutputFormat(formatValue);
+  const format = resolveReviewOutputFormat(options.format);
   try {
-    const scope = await readLocatorScope(locator);
-    const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-      mutate(db, scope),
-    );
+    const actor = resolveFindingActor(options.actor);
+    const head = await readHeadCommit(getProjectRoot());
+    const detail = await mutate({
+      stateDir: await getSharedDiffOwlDir(),
+      scope: { head },
+      answer: { actor, commitRef: head },
+    });
+    await requestCommentUpdate("findings");
     if (format === "json") {
       process.stdout.write(renderFindingDetailJson(detail));
       return;
@@ -1993,8 +2115,10 @@ async function runFindingMutation(
 
 /** `latest:N` reads the newest review of this checkout's HEAD; other locators need no Git call. */
 async function readLocatorScope(locator: string): Promise<LocatorScope> {
-  if (parseLatestOrdinalLocator(locator) === null) return { head: null };
-  return { head: await resolveCommitRef("HEAD", getProjectRoot()).catch(() => null) };
+  return {
+    head:
+      parseLatestOrdinalLocator(locator) === null ? null : await readHeadCommit(getProjectRoot()),
+  };
 }
 
 function failFindingsCommand(format: ReviewOutputFormat, err: Error): never {
@@ -2012,14 +2136,24 @@ function failFindingsCommand(format: ReviewOutputFormat, err: Error): never {
   process.exit(1);
 }
 
-function parseFindingActor(value: string | undefined): FindingActor {
-  if (value === undefined || value === "user") {
-    return "user";
+/**
+ * Agents often leave out `--actor`, so only a terminal makes a caller the user. Like `policy
+ * accept`, this stops scripts and agents without a terminal. It does not prove who typed.
+ */
+function resolveFindingActor(value: string | undefined): FindingActor {
+  switch (value) {
+    case undefined:
+      return isInteractiveTerminal() ? "user" : "agent";
+    case "agent":
+      return "agent";
+    case "user":
+      if (isInteractiveTerminal()) return "user";
+      throw new Error(
+        "--actor user requires an interactive terminal. Agents and scripts must use --actor agent.",
+      );
+    default:
+      throw new Error(`Invalid actor: ${value}. Expected user or agent.`);
   }
-  if (value === "agent") {
-    return "agent";
-  }
-  throw new Error(`Invalid actor: ${value}. Expected user or agent.`);
 }
 
 function collectValues(value: string, previous: string[]): string[] {
@@ -2155,6 +2289,11 @@ async function confirmByTyping(word: string, consequence: string): Promise<boole
   } finally {
     rl.close();
   }
+}
+
+function parseOnOff(value: string): boolean {
+  if (value !== "on" && value !== "off") throw new InvalidArgumentError("Expected on or off.");
+  return value === "on";
 }
 
 function parsePullRequestNumber(value: string): number {

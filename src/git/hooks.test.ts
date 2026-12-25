@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -17,6 +17,7 @@ import {
   generateManagedSection,
   getHookCommand,
   installHook,
+  installPushHook,
   isHookInstalled,
   listPendingReviews,
   runHookReview,
@@ -24,6 +25,7 @@ import {
   writeHookStatus,
   releaseHookReviewLock,
   uninstallHook,
+  uninstallPushHook,
 } from "./hooks.js";
 
 const originalCwd = process.cwd();
@@ -517,6 +519,126 @@ describe("installHook", () => {
     expect(existsSync(join(root, ".git", "hooks", "post-commit"))).toBe(true);
   });
 }, 20_000);
+
+describe("installPushHook", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps the user's checks in control of the push",
+    async () => {
+      const root = await createGitRepo();
+      const remote = join(root, "remote.git");
+      await execa("git", ["init", "--bare", remote]);
+      await execa("git", ["remote", "add", "origin", remote], { cwd: root });
+      const hookPath = join(root, ".git", "hooks", "pre-push");
+      const userHook =
+        '#!/bin/sh\ncat > pushed-refs\nprintf %s "$PATH" > hook-path\n[ ! -e reject ]\n';
+      await mkdir(dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, userHook);
+      await chmod(hookPath, 0o755);
+      process.chdir(root);
+      await writeFile(join(root, ".git-keep"), "");
+      await execa("git", ["add", ".git-keep"], { cwd: root });
+      await commitWithoutHooks(root, "first");
+      const push = () =>
+        execa("git", ["push", "origin", "HEAD:refs/heads/topic"], { cwd: root, reject: false });
+
+      await installPushHook();
+      await installPushHook();
+      const installed = await readFile(hookPath, "utf8");
+      expect(installed.match(/# diffowl-managed/g)).toHaveLength(1);
+
+      await writeFile(join(root, "reject"), "");
+      expect((await push()).exitCode).not.toBe(0);
+      await rm(join(root, "reject"));
+      expect((await push()).exitCode).toBe(0);
+      expect(await readFile(join(root, "pushed-refs"), "utf8")).toContain("refs/heads/topic");
+      const hookPathValue = await readFile(join(root, "hook-path"), "utf8");
+      expect(hookPathValue.split(":")[0]).not.toBe(dirname(hookNode));
+
+      await expect(uninstallPushHook()).resolves.toBe(true);
+      expect((await readFile(hookPath, "utf8")).trim()).toBe(userHook.trim());
+    },
+  );
+
+  it.each([
+    ["script in another language", Buffer.from("#!/usr/bin/env python3\nprint('checks')\n")],
+    ["compiled program", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x00, 0xff, 0xfe])],
+  ])("refuses a %s and leaves it alone", async (_, hook) => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, hook);
+    process.chdir(root);
+    await expect(installPushHook()).rejects.toThrow(
+      "a broken pre-push hook would block every push",
+    );
+    expect(await readFile(hookPath)).toEqual(hook);
+  });
+
+  // Git skips the hook when its owner cannot run it, even if others can.
+  it.skipIf(process.platform === "win32").each([
+    ["nobody can run", 0o644],
+    ["only others can run", 0o655],
+  ])("does not turn on a hook that %s", async (_, mode) => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    const disabled = "#!/bin/sh\nexit 1\n";
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, disabled);
+    await chmod(hookPath, mode);
+    process.chdir(root);
+    await expect(installPushHook()).rejects.toThrow("not executable");
+    expect(await readFile(hookPath, "utf8")).toBe(disabled);
+    expect((await stat(hookPath)).mode & 0o777).toBe(mode);
+  });
+
+  it("stays in a hooks directory that other repositories share", async () => {
+    const root = await createGitRepo();
+    const hooksDir = await mkdtemp(join(tmpdir(), "diffowl-shared-hooks-"));
+    tempDirs.push(hooksDir);
+    await execa("git", ["config", "core.hooksPath", hooksDir], { cwd: root });
+    process.chdir(root);
+    await installPushHook();
+    await expect(uninstallPushHook()).resolves.toBe(false);
+    expect(await readFile(join(hooksDir, "pre-push"), "utf8")).toContain("# diffowl-managed");
+  });
+
+  it("is refreshed with the post-commit hook, and only when it is installed", async () => {
+    const root = await createGitRepo();
+    process.chdir(root);
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    await installHook();
+    expect(existsSync(hookPath)).toBe(false);
+
+    await installPushHook();
+    const current = await readFile(hookPath, "utf8");
+    await writeFile(hookPath, current.replace("comment-update-run", "older-command"));
+    await installHook();
+    expect(await readFile(hookPath, "utf8")).toBe(current);
+  });
+
+  it("uses a portable Husky bridge that is silent without a launcher", async () => {
+    const { root } = await createHuskyRepo();
+    process.chdir(root);
+    const installed = await installPushHook();
+    if (installed.kind !== "husky") throw new Error("Expected a Husky hook");
+    expect(installed.hookPath).toBe(join(root, ".husky", "pre-push"));
+    const bridge = await readFile(installed.hookPath, "utf8");
+    expect(bridge).not.toContain(root);
+    expect(bridge).not.toContain(dirname(hookNode));
+    expect(await readFile(installed.launcherPath, "utf8")).toContain("comment-update-run");
+
+    // Turning updates off is personal, so it leaves the section that teammates share.
+    await expect(uninstallPushHook()).resolves.toBe(true);
+    expect(existsSync(installed.launcherPath)).toBe(false);
+    expect(await readFile(installed.hookPath, "utf8")).toBe(bridge);
+    const run = await execa("sh", [installed.hookPath], { cwd: root });
+    expect(run.stdout + run.stderr).toBe("");
+
+    // A teammate's section alone does not turn anything on here.
+    await installHook();
+    expect(existsSync(installed.launcherPath)).toBe(false);
+  });
+});
 
 describe("runHookReview", () => {
   it("hands native log descriptors to the detached worker", async () => {
