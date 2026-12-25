@@ -458,7 +458,12 @@ async function cancel(adapter, runIdInput, dryRun) {
       human: `Would send SIGINT to ${ownedProcesses.length} owned process(es).`,
     };
   }
-  if (ownedProcesses.length === 0) {
+  const signalled = [];
+  for (const owned of ownedProcesses) {
+    assertOwnedProcess(owned, "cancel");
+    if (await signalOwnedProcess(owned, "SIGINT")) signalled.push(owned);
+  }
+  if (signalled.length === 0) {
     throw new ControllerError({
       command: "cancel",
       expected: "an active process recorded as owned by this run",
@@ -467,15 +472,11 @@ async function cancel(adapter, runIdInput, dryRun) {
       nextAction: "Use wait-settle and receipt to inspect the terminal outcome.",
     });
   }
-  for (const owned of ownedProcesses) {
-    assertOwnedProcess(owned, "cancel");
-    await signalOwnedProcess(owned, "SIGINT");
-  }
   const receipt = await updateReceipt(run, (current) => {
     current.actions.push({
       command: "cancel",
       signal: "SIGINT",
-      pids: ownedProcesses.map(({ pid }) => pid),
+      pids: signalled.map(({ pid }) => pid),
       at: new Date().toISOString(),
     });
   });
@@ -487,10 +488,10 @@ async function cancel(adapter, runIdInput, dryRun) {
     runId: run.manifest.runId,
     dryRun: false,
     observedTarget: { scratch: run.manifest.scratch },
-    ownedProcesses,
+    ownedProcesses: signalled,
     artifacts: [run.evidence],
     cleanup: receipt.cleanup,
-    human: `Sent SIGINT to ${ownedProcesses.map(({ pid }) => pid).join(", ")}.`,
+    human: `Sent SIGINT to ${signalled.map(({ pid }) => pid).join(", ")}.`,
   };
 }
 
@@ -716,17 +717,18 @@ function assertOwnedProcess(owned, command) {
   });
 }
 
+/** Returns whether the signal was delivered. False means the process had already gone. */
 async function signalOwnedProcess(owned, signal) {
   const target = owned.processGroup ? -owned.launchProcessGroupId : owned.pid;
   const deadline = Date.now() + 5_000;
   for (;;) {
     try {
       process.kill(target, signal);
-      return;
+      return true;
     } catch (error) {
       // The process can exit after it was inspected. macOS answers EPERM until it is reaped, so
       // only ESRCH proves that a refused signal had nothing left to stop.
-      if (error.code === "ESRCH") return;
+      if (error.code === "ESRCH") return false;
       if (error.code !== "EPERM" || Date.now() >= deadline) throw error;
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
