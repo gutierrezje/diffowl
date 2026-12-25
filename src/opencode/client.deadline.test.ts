@@ -1,3 +1,4 @@
+import type { ServerResponse } from "node:http";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
@@ -10,9 +11,14 @@ import { assignment, json, startServer, type SendEvent } from "./client.test-sup
 afterEach(() => vi.restoreAllMocks());
 
 describe("OpenCode session permissions", () => {
-  it("sends nothing to a server that did not apply the review's permissions", async () => {
-    const onPrompt = vi.fn();
-    const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ignorePermissions: true });
+  // Before 1.3.0, OpenCode stored these permissions but still ran plugin tools.
+  it.each([
+    { server: { version: "1.2.27" }, message: "OpenCode 1.3.0 or later" },
+    { server: { version: null }, message: "OpenCode 1.3.0 or later" },
+    { server: { ignorePermissions: true }, message: "read-only permissions" },
+  ])("sends nothing to a server with $server", async ({ server, message }) => {
+    const onPrompt = vi.fn((response: ServerResponse) => json(response, true));
+    const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ...server });
     try {
       const config = DiffOwlConfigSchema.parse({
         server: { port: fixture.port, auto_start: false },
@@ -22,7 +28,7 @@ describe("OpenCode session permissions", () => {
         createOpenCodeReviewExecutor(assignment).execute({
           review: { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
         }),
-      ).rejects.toThrow("Upgrade OpenCode");
+      ).rejects.toThrow(message);
       expect(onPrompt).not.toHaveBeenCalled();
     } finally {
       await fixture.close();

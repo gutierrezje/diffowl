@@ -998,7 +998,7 @@ export function handledAwaitable<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-/** Checked before any review content is sent. OpenCode versions before 1.0.224 ignore the rules. */
+/** Checked before any review content is sent. */
 function assertSessionPermissions(
   response: SessionResponseInput,
   expected: SessionPermissionRule[],
@@ -1006,7 +1006,7 @@ function assertSessionPermissions(
   const session = SessionDataSchema.safeParse(SessionResponseSchema.parse(response).data);
   if (!isDeepStrictEqual(session.data?.permission, expected)) {
     throw new Error(
-      "OpenCode did not apply the review's read-only permissions. Upgrade OpenCode, then restart its server with `diffowl server stop && diffowl server start`.",
+      "OpenCode did not apply the review's read-only permissions, so DiffOwl did not send the review.",
     );
   }
 }

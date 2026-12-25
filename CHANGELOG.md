@@ -52,8 +52,8 @@ increments that may include backward-compatible features and fixes.
 - `diffowl findings show|fix|dismiss|defer|reopen ""` reports a blank ID. When the project
   had one finding, it used to act on that finding.
 - The reviewer in an OpenCode 1 review can no longer use your MCP servers and plugins, or read
-  the resources those servers publish. `shallow` reviews get no tools. OpenCode versions before
-  1.0.224 cannot apply these limits, so DiffOwl asks you to upgrade them.
+  the resources those servers publish. `shallow` reviews get no tools. This needs
+  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews.
 - Claude and Cursor reviews are no longer discarded when the final check for repository
   changes takes longer than five seconds, which could happen in a large repository. The check
   can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that

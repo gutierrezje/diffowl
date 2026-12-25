@@ -15,11 +15,15 @@ export const assignment = createSingleReviewAssignment(
 );
 
 const SessionBodySchema = z.object({ permission: z.array(z.record(z.string(), z.string())) });
+// OpenCode replaces the session's permissions with `tools` when a prompt has it.
+const PromptBodySchema = z.object({ messageID: z.string(), tools: z.undefined().optional() });
 
 export async function startServer(options: {
   onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
   onAbort?: () => void;
-  /** Act like an OpenCode version that does not know session permissions. */
+  /** `null` leaves the version out of the health response. */
+  version?: string | null;
+  /** Leave the requested permissions out of the created session. */
   ignorePermissions?: boolean;
   onMessages: (response: ServerResponse, promptId: string, sendEvent: SendEvent) => void;
 }) {
@@ -32,7 +36,8 @@ export async function startServer(options: {
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path === "/global/health") {
-      json(response, { healthy: true, version: "1.19.6" });
+      const { version = "1.19.6" } = options;
+      json(response, version === null ? { healthy: true } : { healthy: true, version });
     } else if (path === "/global/event") {
       eventStream = response;
       response.on("close", resolveEventClosed);
@@ -54,7 +59,7 @@ export async function startServer(options: {
       request.setEncoding("utf8");
       request.on("data", (chunk: string) => (body += chunk));
       request.on("end", () => {
-        promptId = z.object({ messageID: z.string() }).parse(JSON.parse(body)).messageID;
+        promptId = PromptBodySchema.parse(JSON.parse(body)).messageID;
         options.onPrompt(response, sendEvent, promptId);
       });
     } else if (path === "/session/session/abort") {
