@@ -732,6 +732,8 @@ describe("runInTransaction", () => {
       "--eval",
       `import { DatabaseSync } from "node:sqlite";
        const db = new DatabaseSync(process.argv[1]);
+       // As in DiffOwl, so that COMMIT waits when the other process reads the file at that moment.
+       db.exec("PRAGMA busy_timeout = 5000");
        db.exec(process.argv[2]);
        console.log("locked");
        setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);`,
