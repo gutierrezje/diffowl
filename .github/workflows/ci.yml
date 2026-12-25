@@ -58,6 +58,7 @@ jobs:
           - os: ubuntu-latest
             node-version: 22.14.0
             test_timeout_ms: 5000
+            full_history: true
           - os: ubuntu-latest
             node-version: 24.x
             test_timeout_ms: 5000
@@ -81,6 +82,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # One job checks the labeled eval locations against their original commits.
+          fetch-depth: ${{ matrix.full_history && '0' || '1' }}
 
       # The runner's PATH finds Git's launcher first, which starts the real git.exe as a second
       # process. The tests run Git thousands of times, so put the real one first.
