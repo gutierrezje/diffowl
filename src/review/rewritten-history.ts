@@ -55,11 +55,15 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     return new Set(scopes.filter((scope) => scope !== null));
   }
 
+  async function quotes(commit: string, path: string, evidence: string | null): Promise<boolean> {
+    const quote = compactCode(evidence ?? "");
+    return quote !== "" && ((await readCode(`${commit}:${path}`))?.includes(quote) ?? false);
+  }
+
   async function stillFlags(finding: ReportedFinding): Promise<boolean> {
     const { file, evidence, headCommit: reviewed } = finding;
     const quote = compactCode(evidence ?? "");
-    const hasQuote = async (commit: string, path: string) =>
-      quote !== "" && ((await readCode(`${commit}:${path}`))?.includes(quote) ?? false);
+    const hasQuote = (commit: string, path: string) => quotes(commit, path, evidence);
 
     const reviewedExists = await hasCommit(reviewed);
     const renamed =
@@ -114,11 +118,22 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     return compared;
   }
 
+  const readChangedPaths = memoize((from: string) => listChangedPaths(cwd, from, head));
+
   return {
+    hasQuote: (commit: string, { file, evidence }: Pick<ReportedFinding, "file" | "evidence">) =>
+      quotes(commit, file, evidence),
+
+    /** Whether the branch itself adds the code that a finding quotes. */
+    async addsQuote({ file, evidence }: Pick<ReportedFinding, "file" | "evidence">) {
+      if (!(await readChangedPaths(mergeBase)).has(file)) return false;
+      return (await quotes(head, file, evidence)) && !(await quotes(mergeBase, file, evidence));
+    },
+
     /** Each finding once, in order, if its flagged code or change is still part of the branch. */
     async selectFindings<T extends ReportedFinding>(findings: T[]): Promise<T[]> {
       if (findings.length === 0) return [];
-      const changed = await listChangedPaths(cwd, mergeBase, head);
+      const changed = await readChangedPaths(mergeBase);
       if (changed.size === 0) return [];
       // Most unresolved findings belong to other work. Skip files the branch leaves alone, but
       // keep the missing ones, which a rewrite can have renamed.
@@ -152,6 +167,8 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
   };
 }
 
+export type RewrittenHistory = ReturnType<typeof matchRewrittenHistory>;
+
 /** The same for an earlier version of the branch, as a review read it. */
 export function matchVersion(cwd: string, { from, to }: { from: string; to: string }) {
   return matchRewrittenHistory(cwd, {
@@ -161,7 +178,7 @@ export function matchVersion(cwd: string, { from, to }: { from: string; to: stri
   });
 }
 
-function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
+export function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
   const results = new Map<string, Promise<T>>();
   return (key) => {
     const result = results.get(key) ?? read(key);
@@ -232,7 +249,7 @@ async function listMissingPaths(
 }
 
 /** New paths by old path. The fixed limit bounds the search, whatever the user's Git config says. */
-async function listRenames(cwd: string, range: string): Promise<Map<string, string>> {
+export async function listRenames(cwd: string, range: string): Promise<Map<string, string>> {
   const { stdout } = await execa(
     "git",
     [

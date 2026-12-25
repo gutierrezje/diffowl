@@ -2,8 +2,14 @@ import { execa } from "execa";
 import { containsCommit, isAncestor } from "../git/reachability.js";
 import type { CoverageReview, ReadinessEvidence } from "../state/readiness-evidence.js";
 import { ALL_FILES_EXCLUDED } from "./coverage.js";
-import { rangeKey, replayChanges, type BranchPart, type CommitRange } from "./replay.js";
-import { matchRewrittenHistory, matchVersion } from "./rewritten-history.js";
+import {
+  rangeKey,
+  replayChanges,
+  type BranchPart,
+  type CommitRange,
+  type ReplayResult,
+} from "./replay.js";
+import { matchVersion, memoize, type RewrittenHistory } from "./rewritten-history.js";
 
 export type CommitGraph = Map<string, readonly string[]>;
 
@@ -13,8 +19,8 @@ export interface StandingReview {
   range: CommitRange;
   /** The newest commit of this branch that makes exactly the change the review read. */
   commit: string;
-  /** Commits the review read, with their parents, if its head is no longer in the history. */
-  replaced: CommitGraph;
+  /** Whether the commit it read is no longer in the history. */
+  replaced: boolean;
 }
 
 export interface BranchReviews {
@@ -27,10 +33,10 @@ export interface BranchReviews {
    * answer another query, such as one about a stack's parent.
    */
   attempts: Map<string, string>;
-  /** The commit of this branch that includes what a commit changed, or null for other work. */
+  /** The commit of this branch that makes a commit's whole change, or null when there is none. */
   locate(commit: string): string | null;
-  /** A finding whose recorded fix the branch lacks, which kept a review from standing. */
-  undoneFix: string | null;
+  /** Why a review of exactly this branch's change does not count, if that kept one from standing. */
+  withheld: string | null;
   replayFailure: string | null;
 }
 
@@ -52,12 +58,15 @@ export async function matchBranchReviews(
   {
     policy,
     includes,
-    queued,
+    queue,
+    current,
   }: {
     policy: string;
     includes: (path: string) => boolean;
     /** Commits whose hook review is waiting or failed. */
-    queued: string[];
+    queue: { pending: string[]; failed: { commit: string; timestamp: string }[] };
+    /** What the branch contains now. */
+    current: RewrittenHistory;
   },
 ): Promise<BranchReviews> {
   const { base, mergeBase, head, ancestry, chain } = branch;
@@ -103,143 +112,189 @@ export async function matchBranchReviews(
     commitsByRange.set(rangeKey(range), commits);
     return commits;
   };
-  const candidates = usable.flatMap(({ review, range }) => {
+  // Newest first. An older review adds nothing where a newer one reaches as far.
+  const candidates: { review: CoverageReview; range: CommitRange; commit: string }[] = [];
+  for (const { review, range } of usable) {
     const commit = changes.find(range) ?? (own.has(review) ? range.to : null);
-    return commit === null ? [] : [{ review, range, commit }];
-  });
-  // A review that reads the branch as it is now needs nothing from other versions of the branch.
-  const carried = candidates.filter(
-    ({ range, commit }) => commit !== range.to || range.from !== mergeBase || !onBranch(range.to),
-  );
-  // A review can carry over several rewrites. What came up on the versions between them is still
+    if (commit === null) continue;
+    if (candidates.some((newer) => containsCommit(ancestry, commit, newer.commit))) continue;
+    candidates.push({ review, range, commit });
+  }
+  /** A review that read the branch as it is needs nothing from other versions of the branch. */
+  const isAsRead = ({ from, to }: CommitRange, commit: string) =>
+    commit === to && from === mergeBase && onBranch(to);
+  const carried = candidates.filter(({ range, commit }) => !isAsRead(range, commit));
+
+  // A review can carry over several rewrites. What came up on the versions in between is still
   // about this branch, so place it by content too, like the review itself.
   const since = carried.map(({ review }) => review.createdAt).sort()[0];
-  const recent = since === undefined ? [] : findings.filter((finding) => isRecent(finding, since));
-  const elsewhere =
+  const read = new Set<string>();
+  for (const { range } of carried)
+    for (const commit of (await readCommits(range)).keys()) read.add(commit);
+  const isRelated = (commit: string, time: string | null) =>
+    time === null || time >= since! || read.has(commit);
+  const problems = since === undefined ? [] : listProblems(reviews, executions, queue, policy);
+  const reported =
     since === undefined
       ? []
-      : [
-          ...recent.map(({ headCommit }) => headCommit),
-          // Concerns that quoted no code have no finding.
-          ...reviews
-            .filter(
-              ({ targetKind, untrackedActionableCount, createdAt }) =>
-                targetKind !== "staged" &&
-                (untrackedActionableCount ?? 0) > 0 &&
-                createdAt >= since,
-            )
-            .map(({ headCommit }) => headCommit),
-          ...executions
-            .filter(({ outcome, createdAt }) => outcome !== "completed" && createdAt >= since)
-            .map(({ input }) => input.headCommit),
-          ...queued,
-        ].filter((commit) => commit !== null && !onBranch(commit));
-  const fixes = recent.flatMap(({ status, statusCommit }) =>
-    // Decisions from older versions can name the commit in any form, or not at all.
-    status === "fixed" && isCommitId(statusCommit) ? [statusCommit] : [],
-  );
-  const wholeChanges = new Map<string, CommitRange>();
-  await Promise.all(
-    [...new Set([...elsewhere, ...fixes])].map(async (to) => {
-      const from = to === null ? null : await readMergeBase(to);
-      if (to !== null && from !== null) wholeChanges.set(to, { from, to });
-    }),
-  );
-  const places = await replayChanges(cwd, parts, [...wholeChanges.values()], includes);
-  const place = (commit: string) => {
-    const range = wholeChanges.get(commit);
-    return range === undefined ? null : places.find(range);
-  };
-
-  // A squash leaves no commit that makes only part of the change. The version that a review read
-  // still has one, so what came up on that part belongs to the review.
-  const versions = new Map(carried.map(({ range }) => [rangeKey(range), range]));
-  const versionPlaces = new Map(
-    await Promise.all(
-      [...versions].map(async ([key, range]) => {
-        const commits = await readCommits(range);
-        const version = await splitAtBaseMerges(cwd, {
-          base: range.from,
-          mergeBase: range.from,
-          ancestry: commits,
-          chain: firstParents(commits, range.to),
+      : findings.flatMap(({ headCommit, ...finding }) => {
+          const { targetKind, severity, status, reportedAt } = finding;
+          if (headCommit === null || targetKind === "staged") return [];
+          if (severity === "info" || status === "dismissed") return [];
+          return [{ ...finding, headCommit, isRelated: isRelated(headCommit, reportedAt) }];
         });
-        const rest = [...wholeChanges.values(), ...unfinished].filter(
-          (change) => places.find(change) === null && changes.find(change) === null,
-        );
-        return [key, await replayChanges(cwd, version, rest, includes)] as const;
-      }),
-    ),
+  const fixed = reported.filter(
+    ({ status, decidedAt }) => status === "fixed" && (decidedAt === null || decidedAt >= since!),
   );
-  /** Whether a review read the whole change in the range, in whichever version of the branch. */
-  const hasRead = (review: CommitRange, range: CommitRange | undefined) =>
-    range !== undefined && (versionPlaces.get(rangeKey(review))?.find(range) ?? null) !== null;
-  const placeFailure =
-    places.failure ?? [...versionPlaces.values()].find(({ failure }) => failure)?.failure ?? null;
+  const elsewhere = [
+    ...reported.filter((finding) => finding.isRelated).map(({ headCommit }) => headCommit),
+    ...problems.filter(({ to, time }) => isRelated(to, time)).map(({ to }) => to),
+  ].filter((commit) => !onBranch(commit));
+  // Decisions from older versions can name the commit in any form, or not at all.
+  const fixes = fixed.flatMap(({ statusCommit }) =>
+    isCommitId(statusCommit) ? [statusCommit] : [],
+  );
+  const wholeChanges = await readWholeChanges(cwd, base, [...elsewhere, ...fixes]);
+  const places = await replayChanges(cwd, parts, [...wholeChanges.values()], includes);
+  // A fix can be in a file that reviews skip.
+  const placeFixes = (parts: BranchPart[]) =>
+    replayChanges(
+      cwd,
+      parts,
+      fixes.flatMap((commit) => wholeChanges.get(commit) ?? []),
+      () => true,
+    );
+  const fixPlaces = await placeFixes(parts);
+  const placeIn = ({ find }: ReplayResult, commit: string) => {
+    const range = wholeChanges.get(commit);
+    return range === undefined ? null : find(range);
+  };
+  const locate = (commit: string) => (onBranch(commit) ? commit : placeIn(places, commit));
+  let placeFailure = places.failure ?? fixPlaces.failure;
 
-  const current = matchRewrittenHistory(cwd, {
-    base_commit: base,
-    merge_base_commit: mergeBase,
-    head_commit: head,
-  });
+  const isInMergeBase = memoize((commit: string) =>
+    // A fix commit that Git has deleted counts as missing.
+    isAncestor(cwd, commit, mergeBase).catch(() => false),
+  );
+  const listOpen = async () => {
+    const open = reported.filter(({ status }) => status !== "fixed");
+    // Readiness blocks on these, so the review can stand.
+    const shown = new Set(
+      open.filter(({ headCommit }) => locate(headCommit) !== null).map(({ id }) => id),
+    );
+    const rest = open.filter(({ id }) => !shown.has(id));
+    for (const { id } of await current.selectFindings(rest)) shown.add(id);
+    return rest.filter(({ id }) => !shown.has(id));
+  };
+  let open: ReturnType<typeof listOpen> | undefined;
+
   /**
-   * A branch that went back to what a review read has also undone later fixes, and the state still
-   * says fixed. A new review can tell, so the old one must not stand there.
+   * Why a review must not stand at a commit that makes exactly the change it read. The change can
+   * have an unanswered problem that only another version of the branch shows. A branch that went
+   * back to that change has also undone later fixes, and the state still says fixed. A new review
+   * can tell, so the old one must not count.
    */
-  const findUndoneFix = async (createdAt: string, range: CommitRange, commit: string) => {
+  const findProblem = async (
+    { createdAt }: CoverageReview,
+    range: CommitRange,
+    commit: string,
+  ): Promise<string | null> => {
     const known = await readCommits(range);
-    const unplaced: Parameters<typeof current.selectFindings>[0] = [];
-    for (const { headCommit, ...finding } of recent) {
-      const { id, status, statusCommit, decidedAt } = finding;
-      if (headCommit === null || status !== "fixed") continue;
+    const version = matchVersion(cwd, range);
+    // A squash leaves no commit that makes only part of the change. The version that the review
+    // read still has one.
+    const readParts = await splitAtBaseMerges(cwd, {
+      base: range.from,
+      mergeBase: range.from,
+      ancestry: known,
+      chain: firstParents(known, range.to),
+    });
+    const unplaced = [...wholeChanges.values(), ...unfinished].filter(
+      (change) => places.find(change) === null && changes.find(change) === null,
+    );
+    const versionPlaces = await replayChanges(cwd, readParts, unplaced, includes);
+    placeFailure ??= versionPlaces.failure;
+    if (placeFailure !== null) return `DiffOwl could not compare it with later work`;
+    const hasRead = (reviewed: string) =>
+      known.has(reviewed) || placeIn(versionPlaces, reviewed) !== null;
+
+    let versionFixes: ReturnType<typeof placeFixes> | undefined;
+    for (const finding of fixed) {
+      const { id, headCommit, statusCommit, decidedAt } = finding;
       if (decidedAt !== null && decidedAt < createdAt) continue;
-      if (isCommitId(statusCommit)) {
-        const fixed = place(statusCommit) ?? (onBranch(statusCommit) ? statusCommit : null);
-        if (fixed !== null && containsCommit(ancestry, commit, fixed)) continue;
-        // A fix commit that Git has deleted counts as missing.
-        if (await isAncestor(cwd, statusCommit, mergeBase).catch(() => false)) continue;
-      }
+      // The branch can have the defect without the commit that a later review reported it on.
       if (
-        onBranch(headCommit) ||
-        known.has(headCommit) ||
-        place(headCommit) !== null ||
-        hasRead(range, wholeChanges.get(headCommit))
+        locate(headCommit) === null &&
+        !hasRead(headCommit) &&
+        !(await version.addsQuote(finding))
       )
-        return id;
-      unplaced.push({ ...finding, headCommit });
+        continue;
+      /** The commit of this branch at which to look for the fix. */
+      let fix: string | null = null;
+      if (isCommitId(statusCommit)) {
+        const place =
+          placeIn(fixPlaces, statusCommit) ?? (onBranch(statusCommit) ? statusCommit : null);
+        if (place !== null && containsCommit(ancestry, commit, place)) fix = place;
+        else if (
+          // The review can have read the fix before anyone recorded it.
+          known.has(statusCommit) ||
+          placeIn(await (versionFixes ??= placeFixes(readParts)), statusCommit) !== null ||
+          (await isInMergeBase(statusCommit))
+        )
+          fix = commit;
+      }
+      // The base can bring a fix and take it back, which changes nothing in the branch's commits.
+      const returned =
+        fix !== null &&
+        fix !== statusCommit &&
+        (await version.hasQuote(range.to, finding)) &&
+        !(await version.hasQuote(statusCommit!, finding)) &&
+        (await version.hasQuote(fix, finding));
+      if (fix === null || returned)
+        return `DiffOwl cannot find the recorded fix for ${id} on the branch`;
     }
-    // The branch can have the defect without the commit that a later review reported it on.
-    for (const version of [current, matchVersion(cwd, range)]) {
-      const [finding] = await version.selectFindings(unplaced);
-      if (finding !== undefined) return finding.id;
+
+    open ??= listOpen();
+    const lost = await open;
+    const [finding] = [
+      ...lost.filter(({ headCommit }) => hasRead(headCommit)),
+      ...(await version.selectFindings(lost)),
+    ];
+    if (finding !== undefined)
+      return `DiffOwl cannot tell whether ${finding.id}, from an earlier version of the branch, still applies`;
+
+    for (const { kind, from, to, whole, time } of problems) {
+      if (kind === "attempt" && time !== null && time < createdAt) continue;
+      if (whole === null) {
+        if (locate(to) !== null) continue;
+        if (kind === "concern" && (await current.keepsWholeChange(from, to, includes))) continue;
+        if (!hasRead(to) && !(await version.keepsWholeChange(from, to, includes))) continue;
+      } else {
+        if (changes.find(whole) !== null || (await isOwn(whole))) continue;
+        const isPart = whole.from === range.from && known.has(to);
+        if (!isPart && versionPlaces.find(whole) === null) continue;
+      }
+      const earlier = `a review of ${to.slice(0, 12)}, from an earlier version of the branch,`;
+      return kind === "attempt"
+        ? `${earlier} did not finish`
+        : `${earlier} reported a concern without an ID`;
     }
     return null;
   };
 
-  let undoneFix: string | null = null;
+  let withheld: string | null = null;
   const standing: StandingReview[] = [];
   for (const { review, range, commit: match } of candidates) {
-    let commit = match;
-    if (commit !== range.to) {
-      const undone = await findUndoneFix(review.createdAt, range, commit);
-      undoneFix ??= undone;
-      // Without the places, problems on other versions of the branch would go unnoticed.
-      if (undone !== null || placeFailure !== null) {
-        if (!own.has(review)) continue;
-        commit = range.to;
+    // A review whose head is still in the history can at least stand there.
+    for (const commit of new Set(own.has(review) ? [match, range.to] : [match])) {
+      const problem = isAsRead(range, commit) ? null : await findProblem(review, range, commit);
+      if (problem === null) {
+        standing.push({ review, range, commit, replaced: !onBranch(range.to) });
+        break;
       }
+      withheld ??= problem;
     }
-    const replaced = onBranch(range.to) ? new Map() : await readCommits(range);
-    standing.push({ review, range, commit, replaced });
   }
-  const locate = (commit: string) =>
-    onBranch(commit)
-      ? commit
-      : (place(commit) ??
-        standing.find(
-          ({ range, replaced }) => replaced.has(commit) || hasRead(range, wholeChanges.get(commit)),
-        )?.commit ??
-        null);
 
   const attempts = new Map<string, string>();
   for (const { id, input } of executions) {
@@ -252,23 +307,120 @@ export async function matchBranchReviews(
     }
     const range = rangeOf(input);
     if (range === null) continue;
-    const commit = (await isOwn(range))
-      ? to
-      : (changes.find(range) ??
-        standing.find(
-          ({ range: read, replaced }) =>
-            (read.from === range.from && replaced.has(to)) || hasRead(read, range),
-        )?.commit);
-    if (commit !== undefined) attempts.set(id, commit);
+    const commit = (await isOwn(range)) ? to : changes.find(range);
+    if (commit !== null) attempts.set(id, commit);
   }
   return {
     standing,
     own,
     attempts,
     locate,
-    undoneFix,
+    withheld,
     replayFailure: changes.failure ?? placeFailure,
   };
+}
+
+/** What no finding shows: a review that did not finish, or a concern that quoted no code. */
+interface Problem {
+  kind: "attempt" | "concern";
+  /** Where the diff starts, if known. */
+  from: string | null;
+  to: string;
+  /** For an attempt at a whole branch, which no part of the range can stand for. */
+  whole: CommitRange | null;
+  /** Null for a review that has yet to run. */
+  time: string | null;
+}
+
+function listProblems(
+  reviews: CoverageReview[],
+  executions: ReadinessEvidence["executions"],
+  queue: { pending: string[]; failed: { commit: string; timestamp: string }[] },
+  policy: string,
+): Problem[] {
+  const concerns = reviews.flatMap((review): Problem[] => {
+    const { targetKind, baseCommit, mergeBaseCommit, headCommit: to, createdAt: time } = review;
+    if (targetKind === "staged" || to === null || !review.untrackedActionableCount) return [];
+    return [{ kind: "concern", from: mergeBaseCommit ?? baseCommit, to, whole: null, time }];
+  });
+  const attempts = executions.flatMap(({ input, outcome, createdAt: time }): Problem[] => {
+    const { targetKind, baseCommit: from, headCommit: to } = input;
+    if (outcome === "completed" || targetKind === "staged" || to === null) return [];
+    const whole = rangeOf(input);
+    if (whole === null && isRetried(reviews, policy, to, time)) return [];
+    return [{ kind: "attempt", from, to, whole, time }];
+  });
+  const hooks = [
+    ...queue.pending.map((commit) => ({ commit, timestamp: null })),
+    ...queue.failed.filter(
+      ({ commit, timestamp }) => !isRetried(reviews, policy, commit, timestamp),
+    ),
+  ].map(
+    ({ commit: to, timestamp: time }): Problem => ({
+      kind: "attempt",
+      from: null,
+      to,
+      whole: null,
+      time,
+    }),
+  );
+  return [...concerns, ...attempts, ...hooks];
+}
+
+/** Whether a finished review of the same single commit came after a failed one. */
+export function isRetried(
+  reviews: CoverageReview[],
+  policy: string,
+  commit: string,
+  time: string,
+): boolean {
+  return reviews.some(
+    (review) =>
+      (review.targetKind === "commit" || review.targetKind === "last-commit") &&
+      review.headCommit === commit &&
+      review.createdAt >= time &&
+      review.policySha256 === policy &&
+      isFinishedReview(review),
+  );
+}
+
+/** The change that each commit makes since it left the base, without the commits Git has deleted. */
+async function readWholeChanges(
+  cwd: string,
+  base: string,
+  commits: string[],
+): Promise<Map<string, CommitRange>> {
+  const changes = new Map<string, CommitRange>();
+  if (commits.length === 0) return changes;
+  // The state holds commits of every branch, so asking Git about each one would be slow.
+  const { stdout } = await execa("git", ["rev-list", "--parents", "--ignore-missing", "--stdin"], {
+    cwd,
+    input: [...new Set(commits), `^${base}`].map((commit) => `${commit}\n`).join(""),
+  });
+  const graph = parseCommits(stdout);
+  const mergeBases = new Map<string, Promise<string | null>>();
+  for (const to of new Set(commits)) {
+    if (!graph.has(to)) continue;
+    const inBase = new Set<string>();
+    const visited = new Set<string>();
+    for (const pending = [to]; pending.length > 0; ) {
+      const commit = pending.pop()!;
+      if (visited.has(commit)) continue;
+      visited.add(commit);
+      const parents = graph.get(commit);
+      if (parents === undefined) inBase.add(commit);
+      else pending.push(...parents);
+    }
+    // Commits that left the base in the same places have the same merge base.
+    const key = [...inBase].sort().join(" ");
+    const found =
+      mergeBases.get(key) ??
+      (inBase.size > 1 ? findMergeBase(cwd, base, to) : Promise.resolve([...inBase][0] ?? null));
+    mergeBases.set(key, found);
+    const from = await found;
+    if (from !== null) changes.set(to, { from, to });
+  }
+  return changes;
 }
 
 async function findMergeBase(cwd: string, base: string, commit: string): Promise<string | null> {
@@ -310,14 +462,6 @@ function isCommitId(text: string | null): text is string {
   return text !== null && /^[0-9a-f]{40,64}$/.test(text);
 }
 
-/** Whether a finding was reported or decided since then, and can still matter to the branch. */
-function isRecent(finding: ReadinessEvidence["findings"][number], since: string): boolean {
-  const { headCommit, targetKind, severity, status, reportedAt, decidedAt } = finding;
-  if (headCommit === null || targetKind === "staged") return false;
-  if (severity === "info" || status === "dismissed") return false;
-  return reportedAt >= since || (status === "fixed" && (decidedAt === null || decidedAt >= since));
-}
-
 function rangeOf(target: {
   targetKind: string;
   mergeBaseCommit: string | null;
@@ -330,8 +474,12 @@ function rangeOf(target: {
 /** The commits in the range with their parents, newest first. */
 export async function listCommits(cwd: string, { from, to }: CommitRange): Promise<CommitGraph> {
   const { stdout } = await execa("git", ["rev-list", "--parents", `${from}..${to}`], { cwd });
+  return parseCommits(stdout);
+}
+
+function parseCommits(lines: string): CommitGraph {
   return new Map(
-    stdout
+    lines
       .split("\n")
       .filter(Boolean)
       .map((line) => {

@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { execa } from "execa";
 import { describe, expect, it, vi } from "vitest";
@@ -77,6 +77,15 @@ async function expectReplayed(reviewId: string) {
 }
 
 const needsReview = { result: "not-ready", next_action: "review-branch" };
+
+/** An earlier review does not count, and a new one is always enough. */
+async function expectWithheld(cause: string) {
+  await recordHead();
+  const result = await readiness();
+  expect(result).toMatchObject({ ...needsReview, reason: "incompatible-lineage" });
+  expect(result.diagnostic).toContain(cause);
+  await expectReplayed(await reviewBranch());
+}
 
 describe("review readiness", () => {
   useReadinessRepository();
@@ -368,6 +377,23 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject(needsReview);
     });
 
+    it("needs one for a skipped file in scope when the branch and the base delete another", async () => {
+      await git("checkout", "main");
+      await mkdir(join(root, "dist"));
+      await commit({ "dist/tool.ts": lines(40), "old.ts": "old\n" }, "add files");
+      await recordBase();
+      await git("checkout", "-B", "feature");
+      await commit(
+        { "dist/tool.ts": lines(40, { 5: "five" }), "old.ts": null, "new.ts": "new\n" },
+        "feature",
+      );
+      await reviewBranch();
+      await moveMain({ "dist/tool.ts": null, "tool.ts": lines(40), "old.ts": null });
+      await rebase();
+      expect(await git("diff", "--name-only", "main")).toBe("new.ts\ntool.ts");
+      expect(await readiness()).toMatchObject(needsReview);
+    });
+
     it("needs one when the review started partway through the branch", async () => {
       await startFeature();
       await commit({ "second.ts": "second\n" }, "second");
@@ -609,7 +635,7 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject({ reason: "review-failed" });
     });
 
-    it("keeps a finding from before an earlier reword after the base edits its quote", async () => {
+    it("does not forget a finding from before an earlier reword after the base edits its quote", async () => {
       await startFeature();
       await reviewCommit(head, { findings: [defect("line 30")] });
       await git("commit", "--amend", "-m", "reworded");
@@ -617,7 +643,7 @@ describe("review readiness", () => {
       await reviewBranch();
       expect(await readiness()).toMatchObject({ reason: "finding-blocked" });
       await loseQuoteInRebase();
-      expect(await readiness()).toMatchObject({ reason: "finding-blocked", blockers: { open: 1 } });
+      await expectWithheld("still applies");
     });
 
     it("does not hide a failed commit review between two rewords", async () => {
@@ -645,7 +671,7 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject({ reason: "finding-blocked", blockers: { open: 1 } });
     });
 
-    it("keeps a finding from before a reword after merging a base that edits its quote", async () => {
+    it("does not forget a finding from before a reword after merging a base that edits its quote", async () => {
       await startFeature();
       await reviewCommit(head, { findings: [defect("line 30")] });
       await commit({ "second.ts": "second\n" }, "reworded", "--amend");
@@ -653,7 +679,7 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject({ reason: "finding-blocked" });
       await moveMain({ "list.ts": lines(40, { 30: "thirty" }) });
       await git("merge", "--no-edit", "main");
-      expect(await readiness()).toMatchObject({ reason: "finding-blocked", blockers: { open: 1 } });
+      await expectWithheld("still applies");
     });
 
     it("does not hide a failed review of part of a branch that was squashed", async () => {
@@ -666,7 +692,7 @@ describe("review readiness", () => {
       )();
       await git("reset", "--soft", base);
       await git("commit", "-m", "squashed");
-      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+      await expectWithheld("did not finish");
     });
 
     describe("fixes", () => {
@@ -768,6 +794,62 @@ describe("review readiness", () => {
         await expectReplayed(reviewId);
       });
 
+      it.each(["revert", "rebase"])(
+        "does not count the review again when a %s undoes a fix in a file that reviews skip",
+        async (step) => {
+          await startFeature();
+          const [reviewed, start] = [head, base];
+          await reviewBranch([defect("five")]);
+          await commit({ "yarn.lock": "fixed\n" }, "fix");
+          await markFixed(head);
+          expect(await readiness()).toMatchObject({ result: "ready" });
+          if (step === "revert") {
+            await git("revert", "--no-edit", "HEAD");
+          } else {
+            await moveMain({ "other.ts": "other\n" });
+            await git("rebase", "--onto", "main", start, reviewed);
+            await git("checkout", "-B", "feature");
+          }
+          const result = await readiness();
+          expect(result).toMatchObject({ result: "not-ready" });
+          expect(result.diagnostic).toContain("recorded fix for fnd_");
+        },
+      );
+
+      it.each(["base", "branch"])(
+        "does not count the review again when the base takes back a fix recorded on the %s",
+        async (recorded) => {
+          await startFeature();
+          await reviewBranch([defect("line 30")]);
+          await moveMain({ "list.ts": lines(40, { 30: "thirty" }) });
+          await rebase();
+          await markFixed(recorded === "base" ? base : head);
+          expect(await readiness()).toMatchObject({ result: "ready" });
+          await moveMain({ "list.ts": lines(40) });
+          await rebase();
+          await expectWithheld("recorded fix for fnd_");
+        },
+      );
+
+      it.each<[string, Rewrite]>([
+        ["before a reword", async () => undefined],
+        ["after a reword", () => git("commit", "--amend", "-m", "reworded")],
+        [
+          "after rewording every commit",
+          () => git("rebase", "--exec", "git commit --amend --no-gpg-sign -m reworded", base),
+        ],
+      ])("counts a review that read the fix, when the fix is recorded %s", async (_, rewrite) => {
+        await startFeature();
+        await reviewBranch([defect("five")]);
+        await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "fix");
+        await commit({ "second.ts": "second\n" }, "second");
+        const reviewId = await reviewBranch();
+        await rewrite();
+        await markFixed(await git("rev-parse", "HEAD~1"));
+        await git("commit", "--amend", "-m", "reworded again");
+        await expectReplayed(reviewId);
+      });
+
       it("counts the review when the base has the fix", async () => {
         await startFeature();
         const reviewId = await reviewBranch([defect("line 30")]);
@@ -813,6 +895,17 @@ describe("review readiness", () => {
         await git("checkout", "-B", "feature");
         await recordHead();
         expect(await readiness()).toMatchObject(needsReview);
+      });
+
+      it("counts a review that read a fix that undid the whole change", async () => {
+        await startFeature();
+        await reviewBranch([defect("five")]);
+        await commit({ "list.ts": lines(40), "feature.ts": null }, "fix");
+        await commit({ "second.ts": "second\n" }, "second");
+        const reviewId = await reviewBranch();
+        await markFixed(await git("rev-parse", "HEAD~1"));
+        await git("commit", "--amend", "-m", "reworded");
+        await expectReplayed(reviewId);
       });
 
       it("counts the review when the fix undid the whole change", async () => {
@@ -902,7 +995,7 @@ describe("review readiness", () => {
       });
 
       it.each(["a finding", "a concern that quoted no code", "a failed review"])(
-        "keeps %s on one commit after a rebase and a squash",
+        "does not forget %s on one commit after a rebase and a squash",
         async (problem) => {
           await startTwoCommits();
           await moveMain({ "other.ts": "other\n" });
@@ -916,7 +1009,7 @@ describe("review readiness", () => {
           expect(reason).toBe(problem === "a failed review" ? "review-failed" : "finding-blocked");
           await git("reset", "--soft", "main");
           await git("commit", "-m", "squashed");
-          expect(await readiness()).toMatchObject({ reason });
+          await expectWithheld("an earlier version of the branch");
         },
       );
 
@@ -937,6 +1030,179 @@ describe("review readiness", () => {
         expect(await readiness()).toMatchObject({ result: "ready" });
       });
     });
+
+    it("ignores a failed review of one commit once a later review succeeds", async () => {
+      await startFeature();
+      const part = head;
+      await (
+        await retry(await reviewCommit(part))
+      )();
+      await commit({ "second.ts": "second\n" }, "second");
+      const reviewId = await reviewBranch();
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      await expectReplayed(reviewId);
+
+      await (
+        await retry(await reviewCommit(part))
+      )();
+      expect(await readiness()).toMatchObject(needsReview);
+      await reviewCommit(part);
+      await expectReplayed(reviewId);
+    });
+
+    it("asks for a review when a commit that was split and squashed has a failed one", async () => {
+      await startFeature();
+      await reviewBranch();
+      await git("reset", "--soft", base);
+      await git("restore", "--staged", "feature.ts");
+      await git("commit", "-m", "part 1");
+      const part = await git("rev-parse", "HEAD");
+      await git("add", "--all");
+      await git("commit", "-m", "part 2");
+      await (
+        await retry(await reviewCommit(part))
+      )();
+      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      await expectWithheld("did not finish");
+    });
+
+    it.each(["a finding", "a concern that quoted no code", "a failed review"])(
+      "does not blame a stacked branch for %s about its landed parent",
+      async (problem) => {
+        await startFeature();
+        const parent = head;
+        const id = await reviewCommit(head, {
+          findings: problem === "a finding" ? [defect("five")] : [],
+          untracked: problem === "a concern that quoted no code" ? 1 : 0,
+        });
+        await commit({ "child.ts": "child\n" }, "child");
+        await reviewBranch();
+        if (problem === "a failed review") (await retry(id))();
+        await git("checkout", "main");
+        await git("merge", "--squash", parent);
+        await git("commit", "-m", "land the parent");
+        await recordBase();
+        await git("checkout", "feature");
+        await git("rebase", "--onto", "main", parent);
+        expect(await git("diff", "--name-only", "main")).toBe("child.ts");
+        await expectWithheld("earlier version of the branch");
+        await git("commit", "--amend", "-m", "reworded");
+        expect(await readiness()).toMatchObject({ result: "ready" });
+      },
+    );
+
+    it("clears a fixed concern that quoted no code with a new review of the squash", async () => {
+      await startFeature();
+      await reviewCommit(head, { untracked: 1 });
+      await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "fix");
+      await reviewBranch();
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      await expectWithheld("a concern without an ID");
+    });
+
+    it("does not wait for the failed hook review of a replaced commit after a new review", async () => {
+      await startFeature();
+      await reviewBranch();
+      const queue = join(root, ".diffowl", "pending-reviews");
+      await mkdir(queue, { recursive: true });
+      // Later than the review, even in the same millisecond.
+      const queuedAt = new Date(Date.now() + 1).toISOString();
+      await writeFile(join(queue, head), JSON.stringify({ sha: head, queuedAt }));
+      await writeFile(
+        join(queue, `${head}.result.json`),
+        JSON.stringify({ sha: head, exitCode: 1, signal: null, timestamp: queuedAt }),
+      );
+      await git("commit", "--amend", "-m", "reworded");
+      await recordHead();
+      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+      await expectReplayed(await reviewBranch());
+    });
+
+    it("does not wait for the hook marker of a replaced commit that a later review read", async () => {
+      await startFeature();
+      const queue = join(root, ".diffowl", "pending-reviews");
+      await mkdir(queue, { recursive: true });
+      const queuedAt = new Date(0).toISOString();
+      await writeFile(join(queue, head), JSON.stringify({ sha: head, queuedAt }));
+      await writeFile(
+        join(queue, `${head}.result.json`),
+        JSON.stringify({ sha: head, exitCode: 1, signal: null, timestamp: queuedAt }),
+      );
+      const reviewId = await reviewBranch();
+      expect(await readiness()).toMatchObject({ reason: "review-pending" });
+      await git("commit", "--amend", "-m", "reworded");
+      await expectReplayed(reviewId);
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "runs no more Git processes when there are more reviews and fixed findings",
+      async () => {
+        await startFeature();
+        await reviewBranch();
+        const fixAll = async () => {
+          const state = await openStateDatabase(join(root, ".diffowl"));
+          const open = z
+            .array(z.object({ id: z.string() }))
+            .parse(state.db.prepare("SELECT id FROM findings WHERE status = 'open'").all());
+          for (const { id } of open)
+            fixFinding(state.db, id, {
+              actor: "agent",
+              note: "Fixed.",
+              verifiedBy: ["test"],
+              commitRef: head,
+            });
+          closeStateDatabase(state);
+        };
+        const addBranch = async (name: string) => {
+          await git("checkout", "-B", name, "main");
+          const evidence = `${name} code`;
+          await commit(
+            { "list.ts": lines(40, { 20: evidence }), [`${name}.ts`]: `${name} file\n` },
+            name,
+          );
+          await reviewCommit(head, {
+            findings: [
+              { ...defect(evidence), title: name },
+              { ...defect(`${name} file`), title: `${name} file`, file: `${name}.ts` },
+            ],
+          });
+          await fixAll();
+          await git("checkout", "feature");
+        };
+        const bin = join(root, ".diffowl", "bin");
+        const log = join(root, ".diffowl", "git-calls");
+        await mkdir(bin);
+        const real = (await execa("which", ["git"])).stdout;
+        await writeFile(
+          join(bin, "git"),
+          `#!/bin/sh\necho call >> '${log}'\nexec '${real}' "$@"\n`,
+          { mode: 0o755 },
+        );
+        const countCalls = async () => {
+          await writeFile(log, "");
+          vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
+          try {
+            expect(await readiness()).toMatchObject({ result: "ready" });
+          } finally {
+            vi.unstubAllEnvs();
+          }
+          return (await readFile(log, "utf8")).split("\n").length;
+        };
+        await git("commit", "--amend", "-m", "reworded");
+        await addBranch("one");
+        const few = await countCalls();
+        for (const name of ["two", "three", "four", "five", "six"]) await addBranch(name);
+        expect(await countCalls()).toBe(few);
+        await recordHead();
+        await reviewBranch();
+        await git("commit", "--amend", "-m", "reworded again");
+        expect(await countCalls()).toBeLessThanOrEqual(few);
+      },
+    );
 
     it("is not confused by a later review of an unrelated history", async () => {
       await startFeature();

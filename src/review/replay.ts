@@ -1,5 +1,6 @@
 import { execa } from "execa";
 import { readCommitTrees, withScratchObjectStore } from "../git/diff.js";
+import { listRenames } from "./rewritten-history.js";
 
 export interface CommitRange {
   from: string;
@@ -128,9 +129,9 @@ async function matchChanges(
         onto,
         elsewhere.map(({ range }) => range),
       );
-      const merged = elsewhere.flatMap(({ key, names }, index) => {
+      const merged = elsewhere.flatMap(({ key, range, names }, index) => {
         const { tree, conflicts } = merges[index]!;
-        return conflicts.some(includes) ? [] : [{ key, names, tree }];
+        return conflicts.some(includes) ? [] : [{ key, range, names, tree }];
       });
       const replayed = await compareTrees(
         cwd,
@@ -138,13 +139,18 @@ async function matchChanges(
         includes,
         env,
       );
-      for (const [index, { key, names }] of merged.entries()) {
+      for (const [index, { key, range, names }] of merged.entries()) {
         const files = changedFiles(replayed[index]!);
         // Each new name must be a file that the change has under the name before a base rename.
         // Otherwise the base brought a file into scope that the review skipped.
         const added = [...files.keys()].filter((name) => !names.has(name));
-        const renamed = [...names].filter((name) => !existing.has(name) && !files.has(name));
-        if (added.length <= renamed.length) targets.set(key, files);
+        const renames = added.length === 0 ? [] : await listRenames(cwd, `${range.from}..${onto}`);
+        const known = new Set(
+          [...renames].flatMap(([before, after]) =>
+            names.has(toLatin1(before)) ? [toLatin1(after)] : [],
+          ),
+        );
+        if (added.every((name) => known.has(name))) targets.set(key, files);
       }
     });
   }
@@ -180,6 +186,10 @@ function walkBack(
     // An empty change would match every review of work that the base already has.
     if (files.size > 0) visit(commit, files);
   }
+}
+
+function toLatin1(name: string): string {
+  return Buffer.from(name).toString("latin1");
 }
 
 function changedFiles(changes: FileChange[]): ChangedFiles {

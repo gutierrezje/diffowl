@@ -72,13 +72,22 @@ and later commits need coverage as usual. A review whose commit is still in the
 history also covers that commit when it started at the merge base of that commit
 and the current base.
 
-A branch can also return to what a review read by undoing a later fix. The state
-still lists that finding as fixed, so a review does not carry over to a commit
-unless the branch has every fix recorded since that review, at that commit or after
-it. This applies when the review read the flagged code, even if a later review of
-another version reported it. A fix whose record names no full commit ID counts as
-missing, and so does a fix commit that was edited afterwards or that Git has
-deleted. The diagnostic names the finding.
+A review also stops covering the branch when it could hide a problem:
+
+- A finding was fixed after the review, and the branch lacks the fix. Undoing a fix
+  can return the branch to what the review read, while the state still says fixed.
+  The branch has the fix when the recorded commit's whole change, in every file, is
+  part of the branch at the covered commit or after it, or when the review read it.
+  A fix whose record names no full commit ID counts as missing, and so does a fix
+  commit that was edited afterwards or that Git has deleted.
+- An earlier version of the branch has an unanswered finding, a concern without an
+  ID, or a later review that did not finish, and nothing on the branch now shows it.
+  A squash can cause this, and so can a base that edits the flagged code or that
+  now contains part of the branch.
+
+The diagnostic then says why, and one new branch review settles it. Problems that
+the branch still shows block as usual, whichever version they were reported on: an
+amend or rebase does not answer them.
 
 Anything else needs a new branch review: an edit made during the rewrite, a
 resolved conflict, or a review that started partway through the branch. So does
@@ -90,14 +99,10 @@ when that head has left the history. If the base or merge base changed, that rev
 did not read the newer base code, which is the same gap as after a clean merge of
 the base.
 
-Problems follow the review. While a review covers the branch, every commit it read
-counts as part of the branch's history. Findings and concerns reported on those
-commits block, and so do running, failed, and queued reviews of them, until they
-are answered or replaced as usual. A branch can be rewritten several times, so the
-same holds for later reviews, attempts, and hook reviews of any other commit whose
-whole change matches a commit of the branch, or of the version that the review read.
-It also holds for findings from [earlier versions](#findings-from-rewritten-commits)
-that still applied to what the review read.
+While a review covers a branch that was rewritten or whose base moved, unfinished
+and queued reviews of replaced commits count too, if the branch still has a commit
+that makes the same whole change. When a newer review reaches as far as an older
+one, only the newer one counts.
 
 Limits:
 
@@ -309,9 +314,8 @@ finding, and neither does rewriting the commit it was reported on.
 ### Findings from rewritten commits
 
 An amend, rebase, or squash replaces the reviewed commits, so their findings are
-no longer in the branch's history. When a branch review of those commits [still
-covers the branch](#reviews-that-survive-a-rewrite-or-a-base-move), its findings
-block as if nothing had been rewritten. Otherwise such a finding still blocks when
+no longer in the branch's history. Such a finding still blocks when the branch has a
+commit that makes the same whole change, or when
 the branch still has what it flagged. Every worktree shares the ledger, so the replaced
 commit can also belong to another branch. Readiness decides from content, in this
 order, and only for unresolved warnings and errors. If a review of the current
