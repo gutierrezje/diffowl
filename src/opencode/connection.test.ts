@@ -7,7 +7,11 @@ import type { Socket } from "node:net";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import { DiffOwlConfigSchema } from "../config.js";
+import { assignment, json, startServer } from "./client.test-support.js";
 import { createVerifiedTransport } from "./connection.js";
+import { createOpenCodeReviewExecutor } from "./executor.js";
+import { prepareReviewServer, releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
 import { ensureServer, defaultServerDependencies } from "./server.js";
 import { netstatConnection } from "./server.test-support.js";
 import { createV2Client } from "./v2-server.js";
@@ -91,6 +95,57 @@ it.each(["missing tool", "same process", "replacement", "unrelated image", "web"
       await rm(dir, { recursive: true, force: true });
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
+
+// Every other review in these tests trusts its fixture server.
+it(
+  "reviews through the real check of which process owns the port",
+  { timeout: 60_000 },
+  async () => {
+    const fixture = await startServer({
+      onPrompt: (response) => response.writeHead(204).end(),
+      onMessages: (response, promptId) =>
+        json(response, [
+          {
+            info: {
+              role: "assistant",
+              id: "message",
+              parentID: promptId,
+              finish: "stop",
+              time: { created: 1, completed: 2 },
+            },
+            parts: [{ type: "text", text: 'FINAL_REVIEW_JSON\n{"summary":"ok","findings":[]}' }],
+          },
+        ]),
+    });
+    let owner: number | undefined;
+    try {
+      const executor = createOpenCodeReviewExecutor(assignment, {
+        prepareServer: async (config, signal) => {
+          const server = await prepareReviewServer(config, signal);
+          owner = server.listenerPid;
+          return server;
+        },
+        runReview: runOpenCodeReview,
+        releaseDirectory: releaseOpenCodeDirectory,
+      });
+      const { review } = await executor.execute({
+        review: {
+          target: { kind: "staged" },
+          directory: "/repo",
+          config: DiffOwlConfigSchema.parse({
+            server: { port: fixture.port, auto_start: false },
+            timeout: 60,
+          }),
+          depth: "default",
+        },
+      });
+      expect(review.report.summary).toBe("ok");
+      expect(owner).toBe(process.pid);
+    } finally {
+      await fixture.close();
     }
   },
 );

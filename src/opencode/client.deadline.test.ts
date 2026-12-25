@@ -4,8 +4,7 @@ import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import { createVerifiedTransport } from "./connection.js";
 import { runReview } from "./client.js";
-import { createOpenCodeReviewExecutor } from "./executor.js";
-import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
+import { createFixtureExecutor, json, startServer, type SendEvent } from "./client.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -39,7 +38,7 @@ describe("OpenCode review deadline", () => {
         server: { port: fixture.port, auto_start: false },
         timeout: 60,
       });
-      const executor = createOpenCodeReviewExecutor(assignment);
+      const executor = createFixtureExecutor(fixture.port);
       const execution = executor.execute({
         review: {
           target: { kind: "staged" },
@@ -157,7 +156,7 @@ describe("OpenCode prompt rejection", () => {
           { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
           "provider/model-1",
           { kind: "backend-default" },
-          AbortSignal.timeout(1500),
+          new AbortController().signal,
           createVerifiedTransport(fixture.port, async () => true),
         );
         let failure: unknown;
