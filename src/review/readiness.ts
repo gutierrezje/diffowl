@@ -28,6 +28,7 @@ import {
 import { readReadinessQueue } from "./readiness-runtime.js";
 import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
+import { matchRewrittenHistory } from "./rewritten-history.js";
 import { policyAcceptCommand, readMergeBasePolicy } from "./policy-change.js";
 
 export interface ReadinessOptions {
@@ -101,7 +102,10 @@ export interface BranchEvidence {
     /** False when DiffOwl's settings or review rules changed after it. */
     currentPolicy: boolean;
   } | null;
-  /** Every actionable finding a review of this branch's commits reported, newest first. */
+  /**
+   * Every actionable finding a review of this branch's commits reported, newest first, and each
+   * unhandled one from a rewritten commit whose code the branch still has.
+   */
   findings: BranchFinding[];
 }
 
@@ -215,6 +219,10 @@ async function inspectReadiness(options: ReadinessOptions) {
       parents.set(cursor, parent);
       cursor = parent;
     }
+    const inHistory = (commit: string) => ancestry.has(commit) || commit === head;
+    const rewritten = matchRewrittenHistory(options.projectRoot, target);
+    /** Findings that only a rewritten commit's review reported. */
+    let carried: { id: string; headCommit: string }[] = [];
     const stateDir = await resolveSharedDiffOwlDir(options.projectRoot);
     const { policy: basePolicy } = await readMergeBasePolicy(
       options.projectRoot,
@@ -239,14 +247,37 @@ async function inspectReadiness(options: ReadinessOptions) {
       stateDir,
       readReadinessEvidence,
       async ({ findings }) => {
+        // Newest first, so a later review of the same commit replaces an earlier report.
+        const reports = new Set<string>();
+        const committed = findings.flatMap(({ headCommit, ...finding }) => {
+          const report = `${finding.id} ${headCommit}`;
+          if (finding.targetKind === "staged" || headCommit === null || reports.has(report))
+            return [];
+          reports.add(report);
+          return [{ ...finding, headCommit }];
+        });
+        const reported = new Map(
+          committed
+            .filter(({ headCommit }) => inHistory(headCommit))
+            .reverse()
+            .map((finding) => [finding.id, finding]),
+        );
+        // A rewrite removes the reviewed commit from the history, not the defect from the code.
+        carried = await rewritten.selectFindings(
+          committed.filter((finding) => {
+            if (finding.severity === "info") return false;
+            if (finding.status === "fixed" || finding.status === "dismissed") return false;
+            // The history's own report stands, unless a later one raised it from informational.
+            const own = reported.get(finding.id);
+            return (
+              own === undefined ||
+              (own.severity === "info" && own.observationId < finding.observationId)
+            );
+          }),
+        );
         const seen = new Set<string>();
-        for (const finding of findings) {
-          if (
-            finding.targetKind === "staged" ||
-            finding.headCommit === null ||
-            (!ancestry.has(finding.headCommit) && finding.headCommit !== head) ||
-            seen.has(finding.id)
-          )
+        for (const finding of committed) {
+          if (seen.has(finding.id) || !(inHistory(finding.headCommit) || carried.includes(finding)))
             continue;
           seen.add(finding.id);
           if (finding.severity === "info") continue;
@@ -304,13 +335,19 @@ async function inspectReadiness(options: ReadinessOptions) {
     let reason: ReadinessReason = selected.reason;
     let coverageDiagnostic: string | null = null;
     const valid = selected.valid;
-    result.blockers.untracked = reviews
-      .filter(
-        (review) =>
-          review.headCommit !== null &&
-          (ancestry.has(review.headCommit) || review.headCommit === head),
-      )
-      .reduce((sum, review) => sum + (review.untrackedActionableCount ?? 0), 0);
+    let carriedUntracked = 0;
+    for (const review of reviews) {
+      const count = review.untrackedActionableCount ?? 0;
+      if (count === 0 || review.headCommit === null) continue;
+      if (!inHistory(review.headCommit)) {
+        const { reviewFileFilter } = await import("./context.js");
+        const from = review.mergeBaseCommit ?? review.baseCommit;
+        const includes = reviewFileFilter(config);
+        if (!(await rewritten.keepsWholeChange(from, review.headCommit, includes))) continue;
+        carriedUntracked += count;
+      }
+      result.blockers.untracked += count;
+    }
     let pending = false;
     let failed = false;
     const compatible = valid.filter((review) =>
@@ -425,7 +462,14 @@ async function inspectReadiness(options: ReadinessOptions) {
     // Only gates an otherwise-ready result: other reasons already block handoff, and the
     // policy_change field keeps the difference visible while they are repaired.
     result.diagnostic =
-      reason === "incomplete-coverage" ? (coverageDiagnostic ?? selected.diagnostic) : null;
+      reason === "incomplete-coverage"
+        ? (coverageDiagnostic ?? selected.diagnostic)
+        : reason === "finding-blocked"
+          ? describeCarriedBlockers(
+              carried.filter(({ id }) => blocking.some((finding) => finding.id === id)),
+              carriedUntracked,
+            )
+          : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
       result.diagnostic = describePolicyChange(
@@ -746,6 +790,19 @@ function isFinishedReview(review: CoverageReview): boolean {
     ((review.outcome === "completed" && review.skippedReason === null) ||
       (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED))
   );
+}
+
+function describeCarriedBlockers(
+  findings: { id: string; headCommit: string }[],
+  untracked: number,
+): string | null {
+  const concerns = [
+    ...findings.map(({ id, headCommit }) => `${id} (reported on ${headCommit.slice(0, 12)})`),
+    ...(untracked > 0 ? [`${untracked} reported concern(s) that quoted no code`] : []),
+  ];
+  return concerns.length === 0
+    ? null
+    : `Reviewed commits are no longer in this branch's history, but the branch still has the change they flagged: ${concerns.join(", ")}. A later review that omits a finding does not resolve it.`;
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {

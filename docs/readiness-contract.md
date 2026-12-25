@@ -248,12 +248,73 @@ Version 1 preserves its count and cannot record a lifecycle disposition for an
 untracked concern; a later omission does not clear that blocker.
 Finding relevance includes merged side-branch commits, while coverage repairs
 follow the first-parent chain. Absence from a later review never resolves a
-finding.
+finding, and neither does rewriting the commit it was reported on.
+
+### Findings from rewritten commits
+
+An amend, rebase, or squash replaces the reviewed commits, so their findings are
+no longer in the branch's history. Such a finding still blocks when the branch
+still has what it flagged. Every worktree shares the ledger, so the replaced
+commit can also belong to another branch. Readiness decides from content, in this
+order, and only for unresolved warnings and errors. If a review of the current
+history also reported the finding, that report stands, unless it was informational
+and the replaced commit's review is newer:
+
+1. If the flagged file is unchanged on the branch, the finding does not apply. If
+   the file is missing at `HEAD`, readiness follows Git's rename detection from the
+   reviewed commit.
+2. If the quoted code is in the file at `HEAD` and not at the merge base, the
+   branch itself adds the flagged code, and the finding blocks. This needs no
+   access to the old commit.
+3. If the quote was in the file at the reviewed commit and is gone at `HEAD`, the
+   flagged code was removed or edited, and the finding does not block.
+4. Otherwise the quote cannot place the finding: the merge base has that code too,
+   or the review quoted removed or abridged lines. The finding blocks when the
+   branch still makes at least half of the reviewed change around the quote,
+   counted in added and removed lines. If no change is near the quote, the whole
+   change to the file counts. The reviewed change is either what the review read or
+   what the branch had changed by that commit. Unrelated branches can share a few
+   generic lines, but rarely half.
+
+Matching a quote ignores case, whitespace, line breaks, and trailing commas.
+
+A concern that quoted no code has no file to check. It blocks while the branch
+still makes the whole reviewed change, in every file that the current
+`include` and `exclude` patterns accept. Rewording or rebasing does not clear it.
+Editing that change, or renaming its files, does. For a merge commit, the reviewed
+change includes what the merge brought in.
+
+When such a finding or concern contributes to a `finding-blocked` result, the
+diagnostic says so and gives each finding's ID and reviewed commit. Coverage is
+unchanged: a rewritten branch still needs a new branch review.
+
+Limits:
+
+- Step 4 and concerns without a quote need the old commit. If Git has deleted it,
+  they stop blocking, because nothing else tells this branch's report from one on
+  another branch.
+- Any other edit to the quoted code during a rewrite clears the finding here, even
+  one that does not fix it, such as a formatter that changes quote marks. The new
+  review that the rewrite requires reads the edited code.
+- Step 4 compares added and removed lines exactly. A rewrite that also reformats
+  most of the change around the quote clears the finding.
+- Code that moved to another file counts as removed unless Git detects a rename.
+  Git's search is limited, so a rebase across thousands of new files can miss one.
+- For a concern without a quote about a change with no text lines, such as a file
+  mode, only a rewrite that leaves every file as it was keeps it.
+- A finding also blocks another branch that adds the same quoted code to the same
+  file. The ledger already treats those as one finding.
+
+This rule changes neither review input nor policy, so the review policy version
+stays the same.
+
+### Finding results and dispositions
 
 Version 1 adds `blocking_findings` without changing the counts or the readiness
 decision. It lists each blocking finding with a durable ID once as
 `{ id, status, review_id }`, newest relevant observation first. The `review_id`
-identifies the observation on this branch. Its length equals the sum of `open`,
+identifies the observation on this branch, or on the rewritten commit when no
+review of the current history reported the finding. Its length equals the sum of `open`,
 `regressed`, and `deferred` in `blockers`. Untracked concerns remain count-only.
 
 An operator can verify an open or deferred finding as pre-existing with
@@ -270,7 +331,8 @@ Readiness lists matching records in `pre_existing_findings` and excludes them
 from `blocking_findings` and blocker counts. Regressed and untracked findings
 cannot receive this verification. Deferral alone still blocks readiness.
 
-The branch history determines which observations count. Worktrees still share
+The branch history determines which observations count, apart from those carried
+over from [rewritten commits](#findings-from-rewritten-commits). Worktrees still share
 each finding's current status. Fixing a finding on one branch can clear the same
 ID on another branch that lacks the fix. Verify the fix on the target branch
 when both branches saw the same concern.
@@ -306,7 +368,7 @@ successful result.
 | Review queued or running for relevant work                          | review-pending           | wait and query again                        | 1    |
 | Relevant attempt failed without a later successful replacement      | review-failed            | inspect failure and retry                   | 1    |
 | Local Git changes                                                   | dirty-worktree           | commit or restore local changes             | 1    |
-| Unhandled actionable findings                                       | finding-blocked          | inspect and disposition findings            | 1    |
+| Unhandled actionable findings, including from rewritten commits     | finding-blocked          | inspect and disposition findings            | 1    |
 | Complete compatible current coverage, clean checkout, no blockers   | ready                    | hand off                                    | 0    |
 | Git, config, SQLite, or runtime-state read failure                  | operational-error        | repair the named dependency                 | 2    |
 | Older database schema                                               | operational-error        | explicitly migrate with a write command     | 2    |
