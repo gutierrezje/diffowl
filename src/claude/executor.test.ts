@@ -17,6 +17,7 @@ import {
   REVIEW_LIMIT_MS,
   waitDuring,
 } from "../test/time-limits.js";
+import { reportUnreapedGroup } from "../test/helpers.js";
 import { createClaudeReviewExecutor } from "./executor.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-claude.mjs", import.meta.url));
@@ -293,57 +294,18 @@ describe("Claude review executor", () => {
     }
   });
 
-  // macOS answers EPERM for a process group whose remaining members are already exiting.
-  it.each(["probe", "kill"] as const)(
-    "reports descendants when the group %s briefly returns EPERM",
-    async (step) => {
-      if (process.platform === "win32") return;
-      const directory = await repository();
-      const evidence = join(dirname(directory), `${basename(directory)}-eperm.txt`);
-      const kill = process.kill.bind(process);
-      let killed = false;
-      let denied = false;
-      const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-        if (pid >= 0) return kill(pid, signal);
-        const deny = !denied && (step === "kill" ? signal === "SIGKILL" : killed);
-        if (signal === "SIGKILL") {
-          kill(pid, signal);
-          killed = true;
-        }
-        if (!deny) return signal === "SIGKILL" ? true : kill(pid, signal);
-        denied = true;
-        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
-      });
-      try {
-        await expect(
-          execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
-        ).rejects.toThrow("descendants");
-        expect(denied).toBe(true);
-        const { descendant } = await readEvidence(evidence);
-        expect(() => kill(descendant, 0)).toThrow();
-      } finally {
-        spy.mockRestore();
-        await rm(evidence, { force: true });
-      }
-    },
-  );
-
-  it("reports EPERM when a live descendant cannot be signalled", async () => {
+  it("reports descendants when the stopped processes are not reaped yet", async () => {
     if (process.platform === "win32") return;
+    reportUnreapedGroup();
     const directory = await repository();
-    const evidence = join(dirname(directory), `${basename(directory)}-denied.txt`);
-    const kill = process.kill.bind(process);
-    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      if (pid >= 0) return kill(pid, signal);
-      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
-    });
+    const evidence = join(dirname(directory), `${basename(directory)}-unreaped.txt`);
     try {
       await expect(
         execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
-      ).rejects.toMatchObject({ code: "EPERM" });
+      ).rejects.toThrow("descendants");
+      const { descendant } = await readEvidence(evidence);
+      expect(isRunning(descendant)).toBe(false);
     } finally {
-      spy.mockRestore();
-      kill((await readEvidence(evidence)).descendant, "SIGKILL");
       await rm(evidence, { force: true });
     }
   });

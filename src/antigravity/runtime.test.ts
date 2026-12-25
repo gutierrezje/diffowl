@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { execa } from "execa";
+import { reportUnreapedGroup } from "../test/helpers.js";
 import {
   antigravityEnvironment,
   getAntigravityExecutable,
@@ -91,6 +92,26 @@ describe("streamed Antigravity commands", () => {
     // Windows can take a moment to finish removing a stopped process.
     await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([]), { timeout: 5_000 });
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "reports the cancellation when the stopped processes are not reaped yet",
+    async () => {
+      reportUnreapedGroup();
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      await expect(
+        runCommand(
+          { executable: process.execPath },
+          ["-e", 'console.log("ready"); setInterval(() => {}, 1000)'],
+          process.cwd(),
+          antigravityEnvironment(),
+          controller.signal,
+          undefined,
+          async () => controller.abort(reason),
+        ),
+      ).rejects.toBe(reason);
+    },
+  );
 
   it("stops processes that a child starts while it is being stopped", async () => {
     const detached = process.platform === "win32";

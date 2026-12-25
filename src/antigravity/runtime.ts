@@ -16,6 +16,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+import { processGroupExists, stopProcessTree } from "../process-tree.js";
 import { RuntimeUnavailableError } from "../review/errors.js";
 import {
   LAUNCH_FAILED_EXIT_CODE,
@@ -310,7 +311,10 @@ export async function runCommand(
   const stopGroup = () => {
     if (child.pid === undefined) return Promise.resolve();
     if (windows) child.kill("SIGKILL");
-    stopping ??= windows ? confirmJobStopped(completion) : stopProcessGroup(child.pid, completion);
+    stopping ??= Promise.all([
+      windows ? undefined : stopProcessTree(child.pid),
+      confirmCompleted(completion),
+    ]);
     return stopping;
   };
   let rejectAbort: () => void = () => undefined;
@@ -357,7 +361,7 @@ export async function runCommand(
       throw new Error(`Could not run Antigravity in a Windows job. ${launcherError(errorTail)}`);
     const left = windows
       ? exit.exitCode === LEFT_RUNNING_EXIT_CODE
-      : child.pid !== undefined && processGroupAlive(child.pid);
+      : child.pid !== undefined && processGroupExists(child.pid);
     if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();
     // execve also returns ENOENT when the file exists but its interpreter is missing.
@@ -390,47 +394,11 @@ export async function runCommand(
   }
 }
 
-// Windows stops the whole job when the launcher ends. The output closes only once no process has it.
-async function confirmJobStopped(completion: Promise<unknown>): Promise<void> {
+// The output closes only once no process has it. On Windows, the whole job stops with the launcher.
+async function confirmCompleted(completion: Promise<unknown>): Promise<void> {
   const timeout = new AbortController();
   const settled = () => timeout.abort();
   void completion.then(settled, settled);
   const expired = await delay(5_000, true, { signal: timeout.signal }).catch(() => false);
   if (expired) throw new Error("Could not confirm Antigravity process shutdown.");
-}
-
-function processGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-async function stopProcessGroup(pid: number, completion: Promise<unknown>): Promise<void> {
-  let killError: unknown;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) killError = error;
-  }
-
-  // Reaping the direct child and terminating the rest of the group can finish in either order.
-  let exited = false;
-  const markExited = () => {
-    exited = true;
-  };
-  void completion.then(markExited, markExited);
-  const deadline = performance.now() + 5_000;
-  while (!exited || processGroupAlive(pid)) {
-    if (performance.now() >= deadline) {
-      throw new Error("Could not confirm Antigravity process group shutdown.", {
-        cause: killError,
-      });
-    }
-    await delay(20);
-  }
-  if (killError) throw killError;
 }

@@ -41,6 +41,9 @@ repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its rev
 
 ### Fixed
 
+- On macOS, cancelling an Antigravity review no longer sometimes reports `Cleanup failed: kill EPERM`,
+  and stopping a Cursor worker no longer reports that it could not be stopped when it had. macOS
+  gives that error for processes that have already exited.
 - On Windows, `diffowl review` now shows the PowerShell policy message when
   `Add-Type` is blocked. `diffowl backend` explains why a configured or installed
   `agy` could not start or timed out. On macOS and Linux, both commands now
