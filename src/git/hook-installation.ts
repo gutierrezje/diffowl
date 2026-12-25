@@ -264,9 +264,9 @@ fi`;
 
   return `${HOOK_MARKER}
 # Run diffowl review in the background (non-blocking)
-${generateHookLogSetup()}
-# The subshell keeps this PATH from the rest of the hook.
+# The subshell keeps this PATH, and any failure here, from the rest of the hook.
 (
+${generateHookLogSetup()}
 ${
   pathPrefix
     ? `PATH=${shellQuote(pathPrefix)}":$PATH"
@@ -275,7 +275,7 @@ export PATH
     : ""
 }
 ${runBlock}
-)
+) || :
 ${HOOK_END_MARKER}
 `;
 }
@@ -445,7 +445,8 @@ function finalExitIndex(lines: string[]): number {
   if (last === undefined || !/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? ""))
     return -1;
   // After `test … &&` or a line continuation, it is part of the previous command.
-  const continued = previous !== undefined && /(?:&&|\||\\)\s*$/.test(lines[previous] ?? "");
+  const continued =
+    previous !== undefined && /(?:(?:&&|\|)\s*(?:#.*)?|\\\s*)$/.test(lines[previous] ?? "");
   return continued ? -1 : last;
 }
 

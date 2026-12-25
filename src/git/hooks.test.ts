@@ -110,6 +110,7 @@ describe("installHook", () => {
     ["#!/bin/sh\necho done >> hook-ran\n  exit 0\n", true],
     ['#!/bin/sh\necho done >> hook-ran\nexec test "$PATH" = "$ORIGINAL_PATH"\n', true],
     ['#!/bin/sh\necho done >> hook-ran\ntest -n "$NEVER_SET" &&\nexit 0\n', true],
+    ["#!/bin/sh\necho done >> hook-ran\nfalse && # only in CI\nexit 0\n", true],
     ["#!/bin/sh\necho done >> hook-ran\nif true; then\nexit 0\nfi\n", false],
   ])("runs the review from an existing shell hook %j: %s", async (hook, runs) => {
     if (process.platform === "win32") return;
@@ -141,6 +142,26 @@ describe("installHook", () => {
     const remaining = await readFile(hookPath, "utf-8");
     expect(remaining.split("\n").filter(Boolean)).toEqual(hook.split("\n").filter(Boolean));
   });
+
+  it.skipIf(process.platform === "win32")(
+    "still runs the hook's final command when the review cannot start",
+    async () => {
+      const root = await createGitRepo();
+      const hookPath = join(root, ".git", "hooks", "post-commit");
+      await mkdir(dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, "#!/bin/sh\nset -eu\nexec touch hook-ran\n", "utf-8");
+      // A file here keeps the hook from creating its log directory.
+      await writeFile(join(root, ".diffowl"), "", "utf-8");
+      process.chdir(root);
+      await installHook();
+      const installed = await readFile(hookPath, "utf-8");
+      await writeFile(hookPath, installed.replace(/^ {2}.* hook-run$/gm, "  false"), "utf-8");
+
+      await execa(hookPath, { cwd: root });
+
+      expect(existsSync(join(root, "hook-ran"))).toBe(true);
+    },
+  );
 
   it("reports a managed section that an earlier exit keeps from running", async () => {
     const root = await createGitRepo();

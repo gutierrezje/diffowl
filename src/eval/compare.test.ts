@@ -172,6 +172,23 @@ describe("compareEvalResults", () => {
     expect(recall.delta).toBe(0);
   });
 
+  it("flags a shorter run whose only trial failed, when the reference had as many failures", async () => {
+    const reference = await buildV1BaselineDocument();
+    const caseId = "missing-validation";
+    const trialsOf = (document: EvalResultsDocumentV1) =>
+      document.cases.find((item) => item.id === caseId)!.diffowl!;
+    const failed = { ...trialsOf(reference).run.trials[0]!, error: "review timed out" };
+    trialsOf(reference).run.trials[0] = failed;
+    const current = cloneDocument(reference);
+    trialsOf(current).run.trials = [failed];
+    trialsOf(current).score.trials = [];
+    trialsOf(current).metrics.recall = null;
+
+    expect(compareEvalResults(reference, current).regressions).toEqual([
+      expect.stringContaining(`${caseId}: no trial completed`),
+    ]);
+  });
+
   it("reports no regressions when results are unchanged", async () => {
     const reference = await buildV1BaselineDocument();
     const comparison = compareEvalResults(reference, reference);

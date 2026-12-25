@@ -301,9 +301,19 @@ function detectCaseRegressions(
   const currentErrors = countTrialErrors(currentEntry);
   if (currentErrors > referenceErrors) {
     regressions.push(`trial errors increased from ${referenceErrors} to ${currentErrors}`);
+  } else if (
+    countTrials(referenceEntry) > referenceErrors &&
+    countTrials(currentEntry) === currentErrors
+  ) {
+    // The checks above skip a case that has no result.
+    regressions.push("no trial completed, so there is no result to compare");
   }
 
   return regressions;
+}
+
+function countTrials(entry: EvalCaseResultV1): number {
+  return entry.diffowl?.run.trials.length ?? 0;
 }
 
 function countTrialErrors(entry: EvalCaseResultV1): number {
