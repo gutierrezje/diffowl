@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -105,6 +105,28 @@ describe("executeCodexReview", () => {
     expect(
       telemetry.filter((event) => event.type === "activity" && event.activity === "tool"),
     ).toHaveLength(9);
+  });
+
+  // Windows can give the ID of an exited process to a new one, such as DiffOwl's own Git commands.
+  it("keeps a completed review when another process reuses the Codex PID", async () => {
+    reusePids();
+    const outcome = await executeCodexReview(makeInput("output-schema"));
+    expect(outcome.reviewResult.report.summary).toBe("schema summary");
+    expect(outcome.evidence).toMatchObject({ close: { kind: "eof" }, pidAliveAfterClose: false });
+  });
+
+  it("reports a cancellation when another process reuses the Codex PID", async () => {
+    reusePids();
+    const controller = new AbortController();
+    const error = await executeCodexReview({
+      ...makeInput("cancel-active"),
+      signal: controller.signal,
+      onProgress: (event) => {
+        if (event.type === "output") controller.abort();
+      },
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(CodexReviewCancelledError);
+    expect(getCodexReviewFailureEvidence(error)).toMatchObject({ pidAliveAfterClose: false });
   });
 
   it("ignores ordinary items and uses the active turn's final agent message", async () => {
@@ -933,6 +955,15 @@ describe("executeCodexReview", () => {
     },
   );
 });
+
+/** Makes every PID look alive, because a test cannot make the system reuse a chosen one. */
+function reusePids(): void {
+  const kill = process.kill.bind(process);
+  const spy = vi
+    .spyOn(process, "kill")
+    .mockImplementation((pid, signal) => signal === 0 || kill(pid, signal));
+  onTestFinished(() => spy.mockRestore());
+}
 
 function makeInput(
   mode: string,
