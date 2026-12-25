@@ -10,12 +10,22 @@ import {
   compareRepositoryStates,
   startRepositoryCheckDeadline,
 } from "../codex/repository-guard.js";
-import { inspectReviewText } from "../review/document.js";
+import { inspectFinishedReviewText } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import { openReviewFiles } from "../review/exploration.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
-import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
+import type {
+  ReviewExecutionResult,
+  ReviewExecutor,
+  ReviewExecutorOptions,
+} from "../review/types.js";
 import { CursorReviewError } from "./errors.js";
-import { CURSOR_READ_ONLY_TOOLS, CursorMessageSchema, type CursorMessage } from "./protocol.js";
+import {
+  CURSOR_READ_ONLY_TOOLS,
+  CursorMessageSchema,
+  type CursorMessage,
+  type CursorStart,
+} from "./protocol.js";
 
 export type CursorReviewExecutorOptions = {
   model: string;
@@ -31,15 +41,9 @@ export function createCursorReviewExecutor(options: CursorReviewExecutorOptions)
 
 async function execute(
   options: CursorReviewExecutorOptions,
-  input: Parameters<ReviewExecutor["execute"]>[0],
+  input: ReviewExecutorOptions,
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-  if (options.reasoningVariant !== undefined) {
-    throw new CursorReviewError(
-      "protocol",
-      "Cursor reasoning overrides are not supported. Omit --reasoning, select Cursor with `diffowl backend cursor`, then clear its local override with `diffowl reasoning --reset`, and remove deprecated reasoning.effort from .diffowl.yml.",
-    );
-  }
   const started = performance.now();
   const timeoutMs = input.review.config.timeout * 1_000;
   const closeTimeoutMs = options.closeTimeoutMs ?? 5_000;
@@ -88,6 +92,12 @@ async function execute(
       throw stopReason ?? error;
     });
     throwIfStopped();
+    const files = await readSnapshotFiles(input, snapshotController.signal).catch(
+      (error: Error) => {
+        throw stopReason ?? error;
+      },
+    );
+    throwIfStopped();
     storeDirectory = await mkdtemp(join(tmpdir(), "diffowl-cursor-sdk-"));
     const storePath = await realpath(storeDirectory);
     throwIfStopped();
@@ -111,7 +121,7 @@ async function execute(
         fileURLToPath(new URL("./cursor-worker.js", import.meta.url)),
       ],
       {
-        cwd: directory,
+        cwd: storePath,
         ipc: true,
         detached: process.platform !== "win32",
         env: workerEnvironment(options.command?.env),
@@ -144,11 +154,14 @@ async function execute(
             });
             input.onTelemetry?.({ type: "phase", phase: "provider-work", attempt: 1 });
             break;
+          case "warning":
+            input.onWarning?.(message.message);
+            break;
           case "activity":
             input.onTelemetry?.({ type: "activity", activity: "provider" });
             break;
           case "tool":
-            if (!CURSOR_READ_ONLY_TOOLS.includes(message.name))
+            if (!files || !CURSOR_READ_ONLY_TOOLS.includes(message.name))
               throw new CursorReviewError(
                 "policy",
                 `Cursor attempted disallowed tool ${message.name}.`,
@@ -205,10 +218,11 @@ async function execute(
           await child.sendMessage({
             kind: "start",
             model: options.model,
-            directory,
+            reasoning: options.reasoningVariant,
+            files,
             storeDirectory: storePath,
             prompt: `${prompts.system}\n\n${prompts.user}`,
-          });
+          } satisfies CursorStart);
           await messages;
         })(),
         stopped,
@@ -298,8 +312,7 @@ async function execute(
     // The review finished in time, so a deadline that passed during the check does not discard it.
     if (input.review.signal?.aborted) throw cancellationError;
     if (!terminal) throw new CursorReviewError("protocol", "Cursor worker returned no result.");
-    const inspection = inspectReviewText(terminal.text);
-    const closed = inspection.kind === "open" ? inspection.ifFinished : inspection;
+    const closed = inspectFinishedReviewText(terminal.text);
     if (closed.kind !== "valid")
       throw new CursorReviewError(
         "validation",
@@ -323,6 +336,20 @@ async function execute(
     input.review.signal?.removeEventListener("abort", onAbort);
     if (storeDirectory) await rm(storeDirectory, { recursive: true, force: true });
   }
+}
+
+async function readSnapshotFiles(
+  input: ReviewExecutorOptions,
+  signal: AbortSignal,
+): Promise<CursorStart["files"]> {
+  const snapshot = await openReviewFiles(input, signal);
+  if (!snapshot) return null;
+  const { blobs } = await snapshot.select({ paths: input.review.changedFiles ?? [], search: true });
+  const files: NonNullable<CursorStart["files"]> = [];
+  for await (const file of blobs) {
+    if (file.status === "loaded") files.push({ paths: file.paths, content: file.content });
+  }
+  return files;
 }
 
 function workerEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {

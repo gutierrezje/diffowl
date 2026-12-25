@@ -20,7 +20,7 @@ const workerFixture = fileURLToPath(new URL("./fixtures/mock-worker.mjs", import
 
 const config: DiffOwlConfig = {
   server: { port: 4096, auto_start: false },
-  context: { depth: "default" },
+  context: { depth: "shallow" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   publish: { attribution: true },
@@ -56,7 +56,7 @@ describe("createCursorReviewExecutor", () => {
             target: { kind: "staged" },
             directory,
             config,
-            depth: "default",
+            depth: "shallow",
             signal: controller.signal,
           },
         }),
@@ -90,7 +90,7 @@ describe("createCursorReviewExecutor", () => {
             target: { kind: "staged" },
             directory,
             config,
-            depth: "default",
+            depth: "shallow",
             signal: controller.signal,
             onProgress: (event) => {
               if (event.type === "session") controller.abort();
@@ -113,7 +113,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("success").execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).resolves.toMatchObject({ review: { report: { findings: [] } } });
     } finally {
@@ -128,7 +128,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("success").execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).resolves.toMatchObject({ review: { report: { findings: [] } } });
     } finally {
@@ -151,7 +151,7 @@ describe("createCursorReviewExecutor", () => {
             target: { kind: "staged" },
             directory,
             config,
-            depth: "default",
+            depth: "shallow",
             signal: controller.signal,
           },
         }),
@@ -172,32 +172,24 @@ describe("createCursorReviewExecutor", () => {
           target: { kind: "staged" },
           directory: process.cwd(),
           config,
-          depth: "default",
+          depth: "shallow",
           signal: controller.signal,
         },
       }),
     ).rejects.toBeInstanceOf(ReviewCancelledError);
   });
 
-  it("fails clearly when a saved reasoning override cannot be represented by the SDK", async () => {
-    const executor = createCursorReviewExecutor({
-      model: "composer-2.5",
-      reasoningVariant: "high",
-    });
-
-    await expect(
-      executor.execute({
-        review: {
-          target: { kind: "staged" },
-          directory: process.cwd(),
-          config,
-          depth: "default",
-        },
-      }),
-    ).rejects.toMatchObject({
-      category: "protocol",
-      message: expect.stringContaining("reasoning.effort from .diffowl.yml"),
-    });
+  it("refuses to expose the working tree when a default review lacks a pinned snapshot", async () => {
+    const directory = await createRepository("missing-snapshot");
+    try {
+      await expect(
+        createFixtureExecutor("success").execute({
+          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        }),
+      ).rejects.toThrow("requires a pinned Git snapshot");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("rejects an empty model at construction", () => {
@@ -211,7 +203,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       const progress: string[] = [];
       const execution = await createFixtureExecutor("success", evidencePath).execute({
-        review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         onStatus: (message) => progress.push(message),
       });
 
@@ -231,7 +223,7 @@ describe("createCursorReviewExecutor", () => {
     const directory = await createRepository("retry");
     try {
       const execution = await createFixtureExecutor("retry").execute({
-        review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
       });
       expect(execution.review.report.summary).toBe("retried");
     } finally {
@@ -244,7 +236,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("unsafe", undefined, { closeTimeoutMs: 250 }).execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).rejects.toMatchObject({
         category: "policy",
@@ -260,7 +252,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("malformed").execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).rejects.toMatchObject({ category: "validation" });
     } finally {
@@ -273,7 +265,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("after-result").execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).rejects.toMatchObject({ category: "protocol" });
     } finally {
@@ -286,7 +278,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("after-result-nonzero").execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).rejects.toMatchObject({ category: "protocol" });
     } finally {
@@ -306,7 +298,7 @@ describe("createCursorReviewExecutor", () => {
           target: { kind: "staged" },
           directory,
           config,
-          depth: "default",
+          depth: "shallow",
           signal: controller.signal,
         },
         onStatus: (message) => {
@@ -331,7 +323,7 @@ describe("createCursorReviewExecutor", () => {
             target: { kind: "staged" },
             directory,
             config,
-            depth: "default",
+            depth: "shallow",
             onProgress: (event) => {
               if (event.type === "session") void limits.expire(REVIEW_LIMIT_MS);
             },
@@ -349,7 +341,7 @@ describe("createCursorReviewExecutor", () => {
     try {
       await expect(
         createFixtureExecutor("mutate", evidencePath).execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+          review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
         }),
       ).rejects.toMatchObject({
         category: "policy",
@@ -366,7 +358,7 @@ describe("createCursorReviewExecutor", () => {
     const evidencePath = join(evidenceRoot, "store.txt");
     try {
       await createFixtureExecutor("store", evidencePath).execute({
-        review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
       });
       const [storePath] = (await readFile(evidencePath, "utf8")).split("\n", 1);
       if (storePath === undefined) throw new Error("fixture did not report an SDK store path");
@@ -394,7 +386,7 @@ describe("createCursorReviewExecutor", () => {
           },
         },
       }).execute({
-        review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
       });
       expect(JSON.parse((await readFile(evidencePath, "utf8")).split("\n", 1)[0] ?? "")).toEqual({
         nodeOptions: null,
@@ -416,7 +408,7 @@ describe("createCursorReviewExecutor", () => {
       try {
         await expect(
           createFixtureExecutor("lingering", evidencePath).execute({
-            review: { target: { kind: "staged" }, directory, config, depth: "default" },
+            review: { target: { kind: "staged" }, directory, config, depth: "shallow" },
           }),
         ).rejects.toMatchObject({ category: "teardown" });
         const pid = Number((await readFile(evidencePath, "utf8")).split("\n", 1)[0]);

@@ -86,27 +86,22 @@ DiffOwl starts `agy` in a temporary workspace outside the repository. The agent 
 
 The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
 
-### Cursor
+<a id="cursor"></a>
 
-Cursor reviews use the official Cursor SDK. The SDK needs its own sign-in. It does not reuse a Cursor CLI login.
+### Grok Build (Cursor SDK)
+
+Use `cursor` for Grok Build in commands and saved preferences. The SDK needs a separate sign-in from the Cursor CLI. If you already have a key, set `CURSOR_API_KEY` and skip the login command.
 
 ```bash
 diffowl cursor login
 diffowl cursor models
 diffowl backend cursor
-diffowl model composer-2.5
+diffowl model grok-4.7
 ```
 
-Pick the model ID from the list that `diffowl cursor models` prints for your account. `diffowl cursor login` creates a named API key that expires, and stores it in Cursor's credential store. To use an existing key instead, set `CURSOR_API_KEY`. Cursor bills usage to your Cursor account. To check the sign-in state without showing credentials, run `diffowl cursor status`.
+Choose a model ID from your account’s list. The last column shows the reasoning options for models that offer them. To try one on a single review, run `diffowl review --staged --reasoning high`. To save it for this model, run `diffowl reasoning high`.
 
-The Cursor backend does not support reasoning overrides yet. If you saved one, clear it:
-
-```bash
-diffowl backend cursor
-diffowl reasoning --reset
-```
-
-If `.diffowl.yml` still has a deprecated `reasoning` block, delete that block too. `diffowl reasoning --reset` changes only your local preferences, not project policy.
+`diffowl cursor login` creates an expiring API key in Cursor’s credential store. Usage is billed to that account. Run `diffowl cursor status` to check which sign-in method the SDK uses without printing the key.
 
 ## Review the right change
 

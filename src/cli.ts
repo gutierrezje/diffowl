@@ -1120,7 +1120,7 @@ program
 
 const cursorCmd = program
   .command("cursor")
-  .description("Manage Cursor SDK authentication and models");
+  .description("Manage Grok Build (Cursor SDK) authentication and models");
 
 cursorCmd
   .command("login")
@@ -1154,11 +1154,14 @@ cursorCmd
 
 cursorCmd
   .command("models")
-  .description("List model ids available to the Cursor SDK account")
+  .description("List Grok Build model IDs and reasoning options for this account")
   .action(async () => {
     try {
       const { listCursorModels } = await import("./cursor/models.js");
-      for (const model of await listCursorModels()) console.log(`${model.id}\t${model.name}`);
+      for (const model of await listCursorModels()) {
+        const effort = model.reasoning.length ? `\t${model.reasoning.join(", ")}` : "";
+        console.log(`${model.id}\t${model.name}${effort}`);
+      }
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       for (const line of getReviewBackendFailureGuidance("cursor", error))

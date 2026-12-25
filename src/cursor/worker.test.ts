@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { build } from "tsup";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openStagedIndex } from "../git/diff.js";
+import { loadReviewSnapshot } from "../review/context.js";
 import { SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
@@ -84,9 +86,16 @@ beforeAll(async () => {
     // Ignore tsup.config.ts: the test bundle must not depend on the shipped build settings.
     config: false,
     noExternal: ["@cursor/sdk"],
-    esbuildOptions(options) {
-      options.alias = { "@cursor/sdk": sdkStandIn };
-    },
+    esbuildPlugins: [
+      {
+        name: "scripted-agent",
+        setup(builder) {
+          builder.onResolve({ filter: /^@cursor\/sdk$/ }, ({ importer, path }) =>
+            importer === sdkStandIn ? { path, external: true } : { path: sdkStandIn },
+          );
+        },
+      },
+    ],
   });
   workerBundle = join(bundleDirectory, "worker.js");
 }, 60_000);
@@ -135,14 +144,33 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(ops(run.log)).toEqual(["list"]);
   });
 
+  it("can still use an explicit model ID during a catalog outage", async () => {
+    const run = await runScenario({
+      catalogError: "catalog offline",
+      turns: [finish(validReview("ok"))],
+    });
+    expect(run.error).toBeUndefined();
+    expect(run.log[1]).toMatchObject({ op: "create", model: "composer-2.5" });
+    expect(run.execution?.review.report.summary).toBe("ok");
+  });
+
+  it.each([{ model: "grok" }, { model: "grok-4.7", reasoningVariant: "high" }])(
+    "requires the catalog before choosing an alias or effort for $model",
+    async (options) => {
+      const run = await runScenario({ catalogError: "catalog offline", turns: [] }, options);
+      expect(run.error).toMatchObject({ message: "catalog offline" });
+      expect(ops(run.log)).toEqual(["list"]);
+    },
+  );
+
   it("accepts a valid first document and applies the read-only SDK policy", async () => {
     const run = await runScenario({ turns: [finish(validReview("first"))] });
 
     expect(run.error).toBeUndefined();
     expect(run.execution?.review.report.summary).toBe("first");
     expect(run.execution?.effectiveModel).toBe("composer-2.5");
-    expect(ops(run.log)).toEqual(["create", "send", "dispose"]);
-    expect(run.log[0]).toEqual({
+    expect(ops(run.log)).toEqual(["list", "create", "send", "dispose"]);
+    expect(run.log[1]).toEqual({
       op: "create",
       model: "composer-2.5",
       tools: ["read", "grep", "glob", "ls"],
@@ -151,6 +179,61 @@ describe("Cursor SDK worker lifecycle", () => {
       settingSources: [],
       enableAgentRetries: false,
     });
+  });
+
+  it("only mounts eligible, staged source files, read-only, even with an unstaged fix", async () => {
+    const run = await runScenario({ inspectFiles: true, turns: [finish(validReview("ok"))] });
+    expect(run.error).toBeUndefined();
+    expect(run.log).toContainEqual({
+      op: "files",
+      paths: ["/repo/alias.ts", "/repo/seed.ts"],
+      seed: "staged\n",
+      matches: ["/repo/alias.ts", "/repo/seed.ts"],
+      glob: ["/repo/alias.ts", "/repo/seed.ts"],
+      hostVisible: false,
+      writable: false,
+    });
+  });
+
+  it("rejects even a read in shallow mode", async () => {
+    const run = await runScenario(
+      { turns: [hang({ type: "tool_call", name: "read", status: "running" })] },
+      { depth: "shallow" },
+    );
+    expect(run.log[1]).toMatchObject({ tools: [] });
+    expect(run.error).toMatchObject({ category: "policy" });
+  });
+
+  it("uses the catalog alias and effort for the agent throughout validation repairs", async () => {
+    const run = await runScenario(
+      {
+        catalog: [
+          {
+            id: "grok-4.7",
+            aliases: ["latest"],
+            parameters: [{ id: "effort", values: [{ value: "high" }, { value: "low" }] }],
+          },
+        ],
+        turns: [finish(invalidReview), finish(validReview("repaired"))],
+      },
+      { model: "latest", reasoningVariant: "high" },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.warnings).toEqual([]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "send", "dispose"]);
+    expect(run.log[1]).toMatchObject({
+      model: "grok-4.7",
+      params: [{ id: "effort", value: "high" }],
+    });
+  });
+
+  it("forwards a warning when the catalog has no matching effort", async () => {
+    const run = await runScenario(
+      { turns: [finish(validReview("ok"))] },
+      { reasoningVariant: "high" },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.warnings).toEqual([expect.stringContaining("high")]);
   });
 
   it("repairs an invalid document with a bounded retry and aggregates usage", async () => {
@@ -164,7 +247,7 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(run.error).toBeUndefined();
     expect(run.execution?.review.report.summary).toBe("repaired");
     expect(run.validations).toEqual(["retry", "accepted"]);
-    expect(ops(run.log)).toEqual(["create", "send", "send", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "send", "dispose"]);
     expect(sends(run.log)[1]).toContain("failed schema validation");
     expect(run.execution?.review.usage?.tokens).toMatchObject({ input: 17, output: 8 });
   });
@@ -203,14 +286,18 @@ describe("Cursor SDK worker lifecycle", () => {
     const run = await runScenario({
       turns: [
         finish(validReview("ok"), {
-          events: [{ type: "assistant" }, { type: "tool_call", name: "grep", status: "completed" }],
+          events: [
+            { type: "assistant" },
+            { type: "summary" },
+            { type: "tool_call", name: "grep", status: "completed" },
+          ],
         }),
       ],
     });
 
     expect(run.error).toBeUndefined();
     expect(run.tools).toEqual(["grep"]);
-    expect(run.activities).toContain("provider");
+    expect(run.activities).toEqual(["provider", "provider", "tool"]);
   });
 
   it.each<[string, ScriptedEvent]>([
@@ -224,7 +311,7 @@ describe("Cursor SDK worker lifecycle", () => {
 
     expect(run.execution).toBeUndefined();
     expect(run.error).toMatchObject({ category: "policy" });
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
   });
 
   it.each(["cancel", "dispose"] as const)(
@@ -234,7 +321,7 @@ describe("Cursor SDK worker lifecycle", () => {
 
       // The closed channel cannot deliver the policy error to the parent.
       expect(run.error).toMatchObject({ category: "protocol" });
-      expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+      expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
     },
   );
 
@@ -242,7 +329,7 @@ describe("Cursor SDK worker lifecycle", () => {
     const run = await runScenario({ turns: [hang()], disconnectAt: "send" });
 
     expect(run.error).toMatchObject({ category: "protocol" });
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
   });
 
   it("keeps the policy error when both cancellation and disposal fail", async () => {
@@ -256,7 +343,7 @@ describe("Cursor SDK worker lifecycle", () => {
       category: "policy",
       message: "Cursor attempted unsupported request interaction.",
     });
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
   });
 
   it("waits for cancellation even when the turn ends first", async () => {
@@ -267,7 +354,7 @@ describe("Cursor SDK worker lifecycle", () => {
     );
 
     expect(run.error).toBeInstanceOf(ReviewCancelledError);
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "cancelled", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "cancelled", "dispose"]);
   });
 
   it("cancels an in-flight turn and disposes the agent", { timeout: 20_000 }, async () => {
@@ -278,7 +365,7 @@ describe("Cursor SDK worker lifecycle", () => {
     );
 
     expect(run.error).toBeInstanceOf(ReviewCancelledError);
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
   });
 
   it(
@@ -292,7 +379,7 @@ describe("Cursor SDK worker lifecycle", () => {
       );
 
       expect(run.error).toBeInstanceOf(ReviewTimeoutError);
-      expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+      expect(ops(run.log)).toEqual(["list", "create", "send", "cancel", "dispose"]);
     },
   );
 
@@ -300,14 +387,14 @@ describe("Cursor SDK worker lifecycle", () => {
     const run = await runScenario({ turns: [], sendError: "send refused" });
 
     expect(run.error).toMatchObject({ category: "provider" });
-    expect(ops(run.log)).toEqual(["create", "send", "dispose"]);
+    expect(ops(run.log)).toEqual(["list", "create", "send", "dispose"]);
   });
 
   it("reports agent creation failure without a dispose", async () => {
     const run = await runScenario({ turns: [], createError: "create refused" });
 
     expect(run.error).toMatchObject({ category: "provider" });
-    expect(ops(run.log)).toEqual(["create"]);
+    expect(ops(run.log)).toEqual(["list", "create"]);
   });
 
   it("fails the review when disposal fails after a valid document", async () => {
@@ -336,6 +423,8 @@ describe("Cursor SDK worker lifecycle", () => {
 
 type RunOptions = {
   model?: string;
+  depth?: "shallow" | "default";
+  reasoningVariant?: string;
   signal?: AbortSignal;
   onTool?: () => void;
 };
@@ -345,18 +434,54 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
   const logPath = join(scratch, "sdk.jsonl");
   const scriptPath = join(scratch, "script.json");
   const directory = join(scratch, "repository");
+  let index: Awaited<ReturnType<typeof openStagedIndex>> | undefined;
   try {
     await mkdir(directory);
     await execa("git", ["init", "--quiet", directory]);
-    await writeFile(join(directory, "seed.txt"), "seed\n");
+    await writeFile(join(directory, "seed.ts"), "staged\n");
+    if (script.inspectFiles) {
+      for (const path of [
+        "alias.ts",
+        ".private.ts",
+        "credentials.ts",
+        "excluded.ts",
+        "binary.ts",
+        "notes.txt",
+      ]) {
+        await writeFile(join(directory, path), path === "binary.ts" ? "a\0b" : "staged\n");
+      }
+    }
+    await execa("git", ["add", "."], { cwd: directory });
+    if (script.inspectFiles) {
+      const link = await execa("git", ["hash-object", "-w", "--stdin"], {
+        cwd: directory,
+        input: "../outside.ts",
+      });
+      await execa(
+        "git",
+        ["update-index", "--add", "--cacheinfo", `120000,${link.stdout},link.ts`],
+        { cwd: directory },
+      );
+      await writeFile(join(scratch, "outside.ts"), "outside\n");
+    }
+    index = await openStagedIndex(directory);
+    const snapshot = await loadReviewSnapshot(
+      directory,
+      { kind: "staged" },
+      { indexFile: index.path },
+    );
+    await writeFile(join(directory, "seed.ts"), "unstaged\n");
+    await writeFile(join(directory, "untracked.ts"), "untracked\n");
     await writeFile(scriptPath, JSON.stringify({ ...script, logPath }));
     await writeFile(logPath, "");
     const executor = createCursorReviewExecutor({
       model: options.model ?? "composer-2.5",
+      reasoningVariant: options.reasoningVariant,
       closeTimeoutMs: CLEANUP_LIMIT_MS,
       command: { executable: process.execPath, prefixArgs: [workerBundle, scriptPath] },
     });
     const validations: string[] = [];
+    const warnings: string[] = [];
     const tools: string[] = [];
     const activities: string[] = [];
     let execution: Awaited<ReturnType<typeof executor.execute>> | undefined;
@@ -364,8 +489,8 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
     const review: Parameters<typeof executor.execute>[0]["review"] = {
       target: { kind: "staged" },
       directory,
-      config,
-      depth: "default",
+      config: { ...config, exclude: ["excluded.ts"] },
+      depth: options.depth ?? "default",
       onProgress: (event) => {
         if (event.type !== "tool") return;
         tools.push(event.tool);
@@ -376,6 +501,8 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
     try {
       execution = await executor.execute({
         review,
+        snapshot,
+        onWarning: (warning) => warnings.push(warning),
         onTelemetry: (event) => {
           if (event.type === "validation") validations.push(event.outcome);
           if (event.type === "activity") activities.push(event.activity);
@@ -388,8 +515,9 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
       .split("\n")
       .filter(Boolean)
       .map((line) => SdkLogEntrySchema.parse(JSON.parse(line)));
-    return { execution, error, log, validations, tools, activities };
+    return { execution, error, log, validations, tools, activities, warnings };
   } finally {
+    await index?.dispose();
     await rm(scratch, { recursive: true, force: true });
   }
 }

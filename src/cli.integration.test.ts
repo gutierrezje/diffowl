@@ -841,8 +841,12 @@ describe("diffowl CLI", () => {
     const run = (...args: string[]) => execa("node", [cliPath, ...args], { cwd: repo });
     await run("backend", "codex");
     await run("model", "gpt-5.4");
-    expect((await run("backend", "cursor")).stdout).toContain("Backend set to Cursor");
-    expect((await run("model", "composer-2.5")).stdout).toContain("Cursor model set to");
+    expect((await run("backend", "cursor")).stdout).toContain(
+      "Backend set to Grok Build (Cursor SDK)",
+    );
+    expect((await run("model", "composer-2.5")).stdout).toContain(
+      "Grok Build (Cursor SDK) model set to",
+    );
     const preferences = await readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8");
     expect(preferences).toContain("backend: cursor");
     expect(preferences).toContain("model: gpt-5.4");

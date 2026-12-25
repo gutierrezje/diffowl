@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadConfigFromRoot, type DiffOwlConfig } from "../config.js";
-import { loadReviewSnapshot } from "../review/context.js";
+import { loadReviewSnapshot, withReviewIndex } from "../review/context.js";
 import { filterFindingsByChangedFiles, filterFindingsByConfidence } from "../review/filters.js";
 import { formatExcludedCandidateSummary } from "../review/formatter.js";
 import {
@@ -383,45 +383,51 @@ async function runBaselineReview(
   executor: AssignedReviewExecutor,
 ): Promise<EvalReviewOutcome> {
   const depth = config.context.depth;
-  const snapshot = await loadReviewSnapshot(materialized.workDir, materialized.target);
+  return withReviewIndex(materialized.workDir, materialized.target, async (indexFile) => {
+    const snapshot = await loadReviewSnapshot(materialized.workDir, materialized.target, {
+      indexFile,
+    });
+    const changedFiles = snapshot.diff.files.map((file) => file.path);
 
-  const reviewOptions: ReviewOptions = {
-    target: materialized.target,
-    directory: materialized.workDir,
-    config,
-    depth,
-    agentInstructions: BASELINE_AGENT_INSTRUCTIONS,
-    userPrompt: buildBaselinePrompt(
-      materialized.target,
-      renderBaselineDiff(snapshot, depth),
+    const reviewOptions: ReviewOptions = {
+      target: materialized.target,
+      directory: materialized.workDir,
       config,
-      snapshot.diff.files.map((file) => file.path),
-    ),
-  };
-  if (options.signal) {
-    reviewOptions.signal = options.signal;
-  }
-  const execution = await executor.execute({ review: reviewOptions });
-  const reviewResult = execution.review;
+      depth,
+      changedFiles,
+      agentInstructions: BASELINE_AGENT_INSTRUCTIONS,
+      userPrompt: buildBaselinePrompt(
+        materialized.target,
+        renderBaselineDiff(snapshot, depth),
+        config,
+        changedFiles,
+      ),
+    };
+    if (options.signal) {
+      reviewOptions.signal = options.signal;
+    }
+    const execution = await executor.execute({ snapshot, review: reviewOptions });
+    const reviewResult = execution.review;
 
-  const filtered = applyActionableFindingFilters(
-    reviewResult.report.findings,
-    reviewResult.report.diagnostics ?? [],
-    snapshot.diff.files.map((file) => file.path),
-    config.min_confidence,
-  );
+    const filtered = applyActionableFindingFilters(
+      reviewResult.report.findings,
+      reviewResult.report.diagnostics ?? [],
+      changedFiles,
+      config.min_confidence,
+    );
 
-  const result: EvalReviewOutcome = {
-    findings: filtered.findings,
-    diagnostics: filtered.diagnostics,
-    timings: [...execution.timings, ...(reviewResult.report.timings ?? [])],
-    sessionId: reviewResult.sessionId,
-    summary: reviewResult.report.summary,
-  };
-  if (reviewResult.usage) {
-    result.usage = reviewResult.usage;
-  }
-  return result;
+    const result: EvalReviewOutcome = {
+      findings: filtered.findings,
+      diagnostics: filtered.diagnostics,
+      timings: [...execution.timings, ...(reviewResult.report.timings ?? [])],
+      sessionId: reviewResult.sessionId,
+      summary: reviewResult.report.summary,
+    };
+    if (reviewResult.usage) {
+      result.usage = reviewResult.usage;
+    }
+    return result;
+  });
 }
 
 function buildEvalPipelineDeps(

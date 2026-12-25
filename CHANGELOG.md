@@ -27,10 +27,14 @@ increments that may include backward-compatible features and fixes.
 - Every decision about a finding records the full ID of the commit it was made on.
   `diffowl findings fix --commit` now stores the full commit ID instead of the text you
   typed, and fails if the commit does not exist.
+- The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
+  aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
 - `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed
 
+- Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
+  longer hide a bug in a staged change. Shallow reviews disable file tools.
 - Cancelling a commit or branch review while its temporary checkout is being created no
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the

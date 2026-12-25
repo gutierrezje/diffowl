@@ -1,5 +1,6 @@
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiffOwlConfig } from "../config.js";
 import type { ReviewFinding, ReviewOptions, ReviewResult } from "../review/types.js";
@@ -229,6 +230,66 @@ describe("runEvalCaseTrial", () => {
       }),
     );
   });
+
+  it.each(["success", "executor failure"] as const)(
+    "passes a pinned staged snapshot to baseline executors and releases it after %s",
+    async (outcome) => {
+      const evalCase = {
+        ...(await loadEvalCase(join(corpusDir, "harmless-trim"))),
+        target: "staged" as const,
+      };
+      const changedPath = "src/label.ts";
+      let pinnedIndexPath: string | undefined;
+
+      const result = await runEvalCaseTrial(
+        evalCase,
+        { mode: "baseline" },
+        {
+          executor: {
+            execute: async ({ review, snapshot }) => {
+              const source = snapshot?.source;
+              if (source?.kind !== "git-index" || !source.pinned) {
+                throw new Error("baseline executor did not receive a pinned staged snapshot");
+              }
+              pinnedIndexPath = source.pinned.indexFile;
+
+              const before = await source.read(changedPath, 4096);
+              expect(before).toMatchObject({
+                status: "loaded",
+                content: expect.stringContaining("// normalize display label"),
+              });
+
+              // Change the live worktree and index while the executor is running. The backend's
+              // snapshot source must keep reading the staged tree captured for this trial.
+              await writeFile(
+                join(review.directory, changedPath),
+                "export const changed = true;\n",
+              );
+              await execa("git", ["add", "--", changedPath], { cwd: review.directory });
+              expect(await source.read(changedPath, 4096)).toEqual(before);
+
+              if (outcome === "executor failure") {
+                throw new Error("executor failed");
+              }
+              return {
+                review: {
+                  sessionId: "baseline-session",
+                  report: { summary: "Baseline.", findings: [] },
+                },
+                timings: [],
+              };
+            },
+          },
+        },
+      );
+
+      expect(result.error).toBe(outcome === "executor failure" ? "executor failed" : undefined);
+      if (!pinnedIndexPath) {
+        throw new Error("expected baseline executor to receive a pinned index path");
+      }
+      await expect(access(pinnedIndexPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 
   it("keeps the executor's timings on baseline trials", async () => {
     const evalCase = await loadEvalCase(join(corpusDir, "missing-validation"));
