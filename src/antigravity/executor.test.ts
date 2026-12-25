@@ -64,11 +64,9 @@ afterEach(async () => {
 
 describe("Antigravity review executor", () => {
   it("reports the configured executable version", async () => {
-    const setup = await repository();
+    await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
-    setTemporaryRoot(setup.directory);
-    expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {

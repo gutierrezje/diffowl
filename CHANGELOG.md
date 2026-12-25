@@ -21,6 +21,9 @@ increments that may include backward-compatible features and fixes.
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the
   version check, and exits with status 1. It previously reported Antigravity as unavailable.
+- `diffowl backend` now says why it cannot check an installed `agy`, for example when the
+  temporary directory has agent configuration in a parent. It previously reported
+  Antigravity as unavailable.
 
 ## [0.7.0] - 2026-12-24
 

@@ -853,6 +853,26 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
+  it("says why it cannot check an installed Antigravity CLI", async () => {
+    const repo = await createRepo("diffowl-cli-backend-temp-");
+    const temporary = await mkdtemp(join(tmpdir(), "diffowl-agy-temp-"));
+    tempDirs.push(temporary);
+    await mkdir(join(temporary, ".agents"));
+    const result = await execa(process.execPath, [cliPath, "backend"], {
+      cwd: repo,
+      env: {
+        TEMP: temporary,
+        TMP: temporary,
+        TMPDIR: temporary,
+        DIFFOWL_ANTIGRAVITY_EXECUTABLE: process.execPath,
+      },
+      reject: false,
+    });
+    expect(result.stdout).toContain("Antigravity runtime: check failed");
+    expect(result.stderr).toContain("Set TEMP and TMP");
+    expect(result.stdout).toContain("Local preference:");
+  });
+
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails when a runtime check leaves its workspace behind, after listing every backend",

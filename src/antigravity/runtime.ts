@@ -62,14 +62,15 @@ export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): 
 
 // Execa would run a missing command, or one with a shim, through cmd.exe.
 async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+  const windows = process.platform === "win32";
   const executable = getAntigravityExecutable();
-  if (process.platform !== "win32") return executable;
-  const file = extname(executable) ? executable : `${executable}.exe`;
+  const file = !windows || extname(executable) ? executable : `${executable}.exe`;
   // An entry like \tools has no drive, so it would depend on the current one.
-  const isFullPath = (path: string) => isAbsolute(path) && parse(path).root.length >= 3;
+  const isFullPath = (path: string) =>
+    isAbsolute(path) && (!windows || parse(path).root.length >= 3);
   const isName = basename(file) === file;
   // A relative path could select a file from the repository under review.
-  if (!isName && !isFullPath(file))
+  if (windows && !isName && !isFullPath(file))
     throw new Error("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path of agy.exe on Windows.");
   const candidates = isName
     ? (env["PATH"] ?? "")
@@ -127,10 +128,22 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
   return environment;
 }
 
-/** Returns null when the CLI is missing or broken. Throws when the check left something behind. */
+/**
+ * Returns null when the CLI is missing or broken. Throws when the check left something behind, or
+ * when an installed CLI cannot be checked because the temporary directory is unusable.
+ */
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  const cwd = await createAntigravityWorkspace().catch(() => undefined);
-  if (cwd === undefined) return null;
+  const cwd = await createAntigravityWorkspace().catch((error: Error) => error);
+  if (cwd instanceof Error) {
+    const signal = AbortSignal.timeout(5_000);
+    const installed = await withAbort(
+      resolveExecutable(antigravityEnvironment(), signal),
+      signal,
+    ).catch(() => undefined);
+    // Someone who does not use Antigravity has nothing to fix.
+    if (installed === undefined) return null;
+    throw cwd;
+  }
   // Runtime discovery needs neither the user's profile nor their sign-in.
   const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
   // On Windows this includes the first PowerShell start, which can be slow on a busy machine.
@@ -221,7 +234,11 @@ export async function runCommand(
   signal.throwIfAborted();
   const windows = process.platform === "win32";
   const direct = {
-    executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
+    executable:
+      command?.executable ??
+      (windows
+        ? await withAbort(resolveExecutable(env, signal), signal)
+        : getAntigravityExecutable()),
     args: [...(command?.prefixArgs ?? []), ...args],
     cwd,
     env,

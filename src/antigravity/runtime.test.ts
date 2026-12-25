@@ -215,6 +215,20 @@ it("reports a version check that leaves its workspace behind", async () => {
   }
 });
 
+it("explains an unusable temporary directory only when the CLI is installed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agy-version-test-"));
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await writeFile(join(root, "AGENTS.md"), "synthetic instructions\n");
+  for (const name of ["TEMP", "TMP", "TMPDIR", "PATH"]) vi.stubEnv(name, root);
+  vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+  await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+  await writeFile(join(root, process.platform === "win32" ? "agy.exe" : "agy"), "");
+  await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");
+});
+
 describe("a command", () => {
   const cwd = import.meta.dirname;
   const execute = (executable: string, args: string[], env: NodeJS.ProcessEnv, input?: string) =>
