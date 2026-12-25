@@ -101,7 +101,7 @@ describe.runIf(process.platform === "win32")("console hosts", () => {
       const command: [string, ...string[]] =
         kind === "a helper named like one"
           ? [copy, "-e", helper, log]
-          : [system, "--headless", process.execPath, "-e", helper, log];
+          : [system, "--headless", process.execPath, "-e", helper, log, "--server", "0x1"];
       const [file, ...args] = command;
       const startedAt = Date.now() - 100;
       // The real console host exits as soon as its input ends.

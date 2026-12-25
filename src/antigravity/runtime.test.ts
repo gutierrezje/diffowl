@@ -199,6 +199,31 @@ describe("streamed Antigravity commands", () => {
     },
   );
 
+  it.runIf(process.platform === "win32")(
+    "limits the wait when it is cancelled while checking for leftover processes",
+    async () => {
+      const controller = new AbortController();
+      const spy = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockImplementation(() => {
+        setTimeout(() => controller.abort(new Error("cancelled")), 500);
+        return new Promise(() => {});
+      });
+      try {
+        await expect(
+          runCommand(
+            { executable: process.execPath },
+            ["-e", "0"],
+            process.cwd(),
+            antigravityEnvironment(),
+            controller.signal,
+          ),
+        ).rejects.toThrow(/^cancelled Cleanup failed: Could not confirm/);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    20_000,
+  );
+
   it("aborts when a descendant keeps stdout open after the command exits", async () => {
     const controller = new AbortController();
     const reason = new Error("cancelled");

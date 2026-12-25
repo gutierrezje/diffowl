@@ -306,7 +306,7 @@ export async function runCommand(
     }
     const exit = await Promise.race([completion, aborted]);
     const left = windowsCleanup
-      ? await windowsCleanup
+      ? await Promise.race([windowsCleanup, aborted])
       : child.pid !== undefined && processGroupAlive(child.pid);
     if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();

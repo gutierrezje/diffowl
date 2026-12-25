@@ -49,6 +49,7 @@ $parents = [Collections.ArrayList]@(@{
 })
 $stopped = @{}
 $found = $false
+$attachedHost = 'conhost\\.exe"?\\s+(0x|(--(headless|inheritcursor|resizeQuirk|(width|height|signal|feature)\\s+\\S+)\\s+)*--server\\s+0x)'
 $consoleHost = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
 while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   # Creation times below are cut to the microsecond, so step back by one.
@@ -63,7 +64,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
     # Windows passes a handle to the hosts that it attaches. Any other host was started to run a command.
-    $isHost = $p.ExecutablePath -eq $consoleHost -and $p.CommandLine -match 'conhost\\.exe"?\\s+(0x|.*--server\\s+0x)'
+    $isHost = $p.ExecutablePath -eq $consoleHost -and $p.CommandLine -match $attachedHost
     $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; Name = $p.Name; From = $created; IsHost = $isHost })
   }
   $running = [Collections.ArrayList]@()
@@ -73,7 +74,11 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
       # Windows can withhold the creation time, which leaves nothing to tell the owners apart.
       if ($null -eq $child.From) { [void]$unsure.Add($child) }
       elseif ($child.From -ge $parent.From -and $child.From -le $parent.To) { [void]$running.Add($child) }
-      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo -and -not $child.IsHost) { [void]$unsure.Add($child) }
+      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) {
+        # An attached host exits on its own, so it matters only if it started something.
+        $started = @($children[$child.Id] | Where-Object { $_ -and ($null -eq $_.From -or $_.From -ge $child.From) })
+        if (-not $child.IsHost -or $started.Count) { [void]$unsure.Add($child) }
+      }
     }
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
@@ -110,7 +115,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     [void]$parents.Add($target)
   }
 }
-(@($left) + @($unsure) | ForEach-Object { "$($_.Name) ($($_.Id))" } | Select-Object -Unique) -join ', '
+(@($left) + @($unsure) | Where-Object { $_ -and -not ($_.From -and $stopped.ContainsKey("$($_.Id) $($_.From.Ticks)")) } | ForEach-Object { "$($_.Name) ($($_.Id))" } | Select-Object -Unique) -join ', '
 exit ${UNCONFIRMED_EXIT_CODE}`;
   const cleanup = execa(
     windowsSystemTool("powershell"),
@@ -122,11 +127,15 @@ exit ${UNCONFIRMED_EXIT_CODE}`;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CLOCK_LAG_MS);
   const result = await cleanup;
   if (result.failed) {
-    const detail = result.timedOut
-      ? `PowerShell did not finish within ${(POWERSHELL_START_MS + CLEANUP_MS) / 1_000} seconds.`
-      : result.exitCode === UNCONFIRMED_EXIT_CODE
-        ? `After ${CLEANUP_MS / 1_000} seconds these processes were still running or could not be identified: ${result.stdout.trim()}.`
-        : `PowerShell failed. ${result.stderr.trim() || result.shortMessage}`;
+    let detail = `PowerShell failed. ${result.stderr.trim() || result.shortMessage}`;
+    if (result.timedOut) {
+      detail = `PowerShell did not finish within ${(POWERSHELL_START_MS + CLEANUP_MS) / 1_000} seconds.`;
+    } else if (result.exitCode === UNCONFIRMED_EXIT_CODE) {
+      const processes = result.stdout.trim();
+      detail = processes
+        ? `After ${CLEANUP_MS / 1_000} seconds these processes were still running or could not be identified: ${processes}.`
+        : `DiffOwl stopped every process it found, but could not check again within ${CLEANUP_MS / 1_000} seconds.`;
+    }
     throw new Error(`Could not confirm Antigravity process shutdown. ${detail}`);
   }
   return result.stdout.trim() === "True";
