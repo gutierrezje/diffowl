@@ -292,6 +292,15 @@ async function readVersion(command: string, dependencies: ServerDependencies, si
   return stdout.match(versionPattern)?.[0] ?? null;
 }
 
+export const OPENCODE_TOO_OLD =
+  "Reviews need OpenCode 1.3.0 or later to keep the reviewer read-only.";
+
+/** Before 1.3.0, OpenCode stored a session's permissions but still ran plugin tools they deny. */
+export function enforcesSessionPermissions(version: string | undefined): boolean {
+  const [major = 0, minor = 0] = (version ?? "").split(".").map(Number);
+  return major > 1 || (major === 1 && minor >= 3);
+}
+
 export function supportedMajor(version: string | null): 1 | 2 {
   if (!version)
     throw new Error("Could not determine the installed OpenCode version. Use OpenCode 1 or 2.");
