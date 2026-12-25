@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
+import { REVIEW_LIMIT_MS } from "../test/time-limits.js";
 import { getStagedDiff as readRealStagedDiff } from "../git/diff.js";
 import { filterReachableCommits as filterRealReachableCommits } from "../git/reachability.js";
 import { applyMigrations, closeDatabaseConnection, getStateDbPath } from "./db.js";
@@ -69,15 +70,18 @@ const summaryDependencies = {
     if (reachability.failure) throw reachability.failure;
     return filterRealReachableCommits(candidates, cwd);
   },
+  // The production limit is short enough for a slow Git start to pass it and hide a finding.
+  stagedDiffTimeoutMs: REVIEW_LIMIT_MS,
 };
+const productionLimit = { ...summaryDependencies, stagedDiffTimeoutMs: undefined };
 
 async function getFindingSummary(
   diffOwlDir: string,
   options: FindingSummaryOptions = {},
 ): ReturnType<typeof getRealFindingSummary> {
   return getRealFindingSummary(diffOwlDir, {
-    ...options,
     dependencies: summaryDependencies,
+    ...options,
   });
 }
 
@@ -737,7 +741,7 @@ describe("getFindingSummary staged-review gate", () => {
     });
 
     stagedDiff.lastOptions = null;
-    await getFindingSummary(diffOwlDir, { cwd: root });
+    await getFindingSummary(diffOwlDir, { cwd: root, dependencies: productionLimit });
 
     // The gate fires whenever any unresolved staged observation exists, which in an active repo is
     // most of the time, so this shell-out sits on the session-start path by default. It must carry
@@ -1036,7 +1040,9 @@ describe("getFindingSummary fail-silent boundary", () => {
     await execa("git", ["add", "."], { cwd: root });
 
     const startedAt = performance.now();
-    await expect(getFindingSummary(diffOwlDir, { cwd: root })).resolves.toEqual({
+    await expect(
+      getFindingSummary(diffOwlDir, { cwd: root, dependencies: productionLimit }),
+    ).resolves.toEqual({
       openCount: 0,
       regressedCount: 0,
       topSeverity: null,

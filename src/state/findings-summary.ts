@@ -8,7 +8,7 @@ import { closeStateDatabase, getStateDbPath, openStateDatabaseForRead } from "./
 import { trimHookLog } from "../review/retention.js";
 import { computeDiffHash } from "./persist.js";
 import type { SqliteDatabase } from "./sqlite.js";
-import type { FindingStatus, ReviewSeverity } from "./types.js";
+import { SEVERITY_RANK, type FindingStatus, type ReviewSeverity } from "./types.js";
 
 const INSPECT_COMMAND = "diffowl findings list";
 
@@ -57,15 +57,6 @@ const STAGED_DIFF_TIMEOUT_MS = 800;
  */
 const SUMMARY_LOG_MAX_BYTES = 1024 * 1024;
 
-// Duplicated locally rather than imported from src/eval/score.ts: .planning/codebase/
-// ARCHITECTURE.md places eval/ as a sibling layer to state/, so importing it here would create a
-// backwards layer dependency for a three-line constant.
-const SEVERITY_RANK = {
-  error: 3,
-  warning: 2,
-  info: 1,
-} satisfies Record<ReviewSeverity, number>;
-
 export interface FindingSummary {
   openCount: number;
   regressedCount: number;
@@ -98,6 +89,8 @@ export interface FindingSummaryOptions {
 export interface FindingSummaryDependencies {
   getStagedDiff: typeof getStagedDiff;
   filterReachableCommits: typeof filterReachableCommits;
+  /** Defaults to STAGED_DIFF_TIMEOUT_MS. */
+  stagedDiffTimeoutMs?: number | undefined;
 }
 
 interface SummaryRow {
@@ -157,7 +150,7 @@ async function computeFindingSummary(
   diffOwlDir: string,
   options: FindingSummaryOptions,
 ): Promise<FindingSummary> {
-  const dependencies = options.dependencies ?? {
+  const dependencies: FindingSummaryDependencies = options.dependencies ?? {
     getStagedDiff,
     filterReachableCommits,
   };
@@ -198,7 +191,7 @@ async function computeFindingSummary(
 
   if (stagedRows.length > 0) {
     admittedRows.push(
-      ...(await admitStagedRows(diffOwlDir, stagedRows, options.cwd, dependencies.getStagedDiff)),
+      ...(await admitStagedRows(diffOwlDir, stagedRows, options.cwd, dependencies)),
     );
   }
 
@@ -271,12 +264,13 @@ async function admitStagedRows(
   diffOwlDir: string,
   stagedRows: readonly SummaryRow[],
   cwd: string | undefined,
-  readStagedDiff: typeof getStagedDiff,
+  dependencies: FindingSummaryDependencies,
 ): Promise<SummaryRow[]> {
-  const deadline = performance.now() + STAGED_DIFF_TIMEOUT_MS;
+  const timeoutMs = dependencies.stagedDiffTimeoutMs ?? STAGED_DIFF_TIMEOUT_MS;
+  const deadline = performance.now() + timeoutMs;
   const hashes = new Set<string>();
   try {
-    const staged = await readStagedDiff(cwd, { timeoutMs: STAGED_DIFF_TIMEOUT_MS });
+    const staged = await dependencies.getStagedDiff(cwd, { timeoutMs });
     if (staged.diagnostics?.length) {
       await logSummaryDegradation(
         diffOwlDir,

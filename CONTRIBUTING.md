@@ -10,8 +10,12 @@ git clone https://github.com/gutierrezje/diffowl.git
 cd diffowl
 pnpm install
 pnpm run build
-pnpm link --global
+node dist/cli.js --version
 ```
+
+Run this checkout with `node dist/cli.js`. Don't link it globally: other projects
+would then run your unreleased build. To review DiffOwl with DiffOwl, see
+[Dogfooding](AGENTS.md#dogfooding).
 
 Run the checks:
 
@@ -20,8 +24,8 @@ pnpm run lint
 pnpm run test
 ```
 
-After you change `src/**`, rebuild before you test the globally linked `diffowl`
-command.
+After you change `src/**`, run `pnpm run build` before you test with
+`node dist/cli.js`.
 
 ## From idea to merge
 
@@ -34,10 +38,11 @@ command.
 4. Make the smallest coherent change that satisfies the issue.
 5. Run focused checks while iterating, then the full checks warranted by the
    change.
-6. Run a full-branch DiffOwl review. Fix each finding or record an explicit
-   dismissal or deferral with evidence.
-7. Complete the pull request template so a reviewer knows where to start, what is
-   risky, how the change was verified, and what is intentionally excluded.
+6. Run a full-branch DiffOwl review when you open the pull request. Run it once
+   more before merge if the [review loop](AGENTS.md#review-loop) calls for it. Fix
+   each finding or record an explicit dismissal or deferral with evidence.
+7. Follow the [pull request standard](#pull-request-standard). Update the
+   evidence as you address feedback.
 8. Merge only after CI is green and every review thread has a disposition.
 
 A tiny, obvious fix may skip the issue and use the pull request as its complete
@@ -159,14 +164,26 @@ items unassigned so they remain available to claim.
 
 ## Pull request standard
 
-A reviewable pull request answers five questions:
+Start with the three sections in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+A sentence or two per section can be enough for a small fix.
 
-1. What outcome does it produce?
-2. Where should the reviewer start?
-3. What could go wrong?
-4. What evidence shows it works?
-5. What was deliberately left out?
+- **Why** — Describe the problem and what changes for users or the system.
+  If there's an issue, use `Closes #123` when the PR completes it or `Refs #123`
+  when work remains.
+- **How** — Tell reviewers where to start and what could go wrong. Explain the
+  decisions and tradeoffs that matter for review. Separate the core change
+  from mechanical edits.
+- **Evidence** — Lead with what you observed. For a bug fix, show how the same
+  check behaved before and after the fix. Include exact commands, results, and
+  anything you couldn't verify. Link durable artifacts when useful.
+  Summarize the full-branch DiffOwl review and account for each review finding.
+  Describe the fix and how you verified it, give evidence for dismissal, or
+  explain the deferral and link its issue.
 
-Review comments are not complete until they have a disposition: fixed, dismissed
-with evidence, or deferred to a linked issue. A green check is supporting
-evidence, not a substitute for reading the change.
+Add these sections only when they apply. Omit empty headings.
+
+- **Release impact** — Explain what users or maintainers need to know before
+  upgrading, such as changed CLI defaults, JSON compatibility, or a database
+  migration.
+- **Follow-ups** — Identify work deliberately left out of this PR and link the
+  issues that track it.

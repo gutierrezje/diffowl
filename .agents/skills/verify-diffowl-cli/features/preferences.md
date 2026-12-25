@@ -37,7 +37,7 @@ Preconditions:
   by `node "$DIFFOWL_BIN" model provider/updated-model`. This differs from the
   scratch's seeded value, so the resulting-state check is meaningful.
 - **Inspect.** Capture `node "$DIFFOWL_BIN" backend`. Copy
-  `.diffowl/preferences.yml` to the evidence directory. It records both models
+  `.git/diffowl/preferences.yml` to the evidence directory. It records both models
   and the selected backend; `.diffowl.yml` still matches the before copy.
 - **Reset.** Exercise only the reset behavior changed by the patch. Confirm the
   unrelated backend model remains in the preference file.
@@ -49,8 +49,7 @@ Preconditions:
 
 ## Gotchas
 
-- Preferences live under the repository's shared DiffOwl state root, not beside
-  every worktree. Keep this recipe in the disposable repo.
+- Preferences live in Git's common directory, not beside every worktree. Keep this recipe in the disposable repo.
 - Use a bare Codex model ID and `provider/model` for OpenCode; format rejection is
   part of the user contract.
 - Runtime availability printed by `diffowl backend` is informational. It does not
@@ -80,6 +79,7 @@ suite drains mixed authors twice to check retry behavior.
   for the term, read the matching file and include the code in its summary.
   Run the review without `--depth shallow`. Verify the JSON and SQLite contain
   the committed code and the fixture stayed unchanged, including ignored files.
-- Test global hooks, MCP and plugins in disposable profiles. Check that each
-  blocks startup without publishing a review. Leave the user's profile and
+- Test global hooks, MCP and plugins in disposable profiles. On macOS and Linux,
+  check that each blocks startup without publishing a review. On Windows, check
+  that the review succeeds and none of them starts. Leave the user's profile and
   authentication untouched.

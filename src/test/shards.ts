@@ -8,27 +8,29 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
  * only need to be roughly right: a stale number makes the shards uneven, never incomplete.
  */
 const FILE_SECONDS = new Map([
+  ["src/antigravity/executor.test.ts", 90],
   ["src/cli.integration.test.ts", 140],
   ["src/review/context.test.ts", 130],
   ["src/review/readiness.test.ts", 116],
   ["src/review/readiness.input-coverage.test.ts", 96],
-  ["src/opencode/client.retry.test.ts", 83],
   ["src/codex/review-runner.test.ts", 49],
   ["src/review/readiness.pre-existing.test.ts", 48],
   ["src/review/git-patches.test.ts", 43],
   ["src/review/readiness.policy.test.ts", 37],
   ["src/state/findings-summary.test.ts", 35],
+  ["src/antigravity/runtime.test.ts", 30],
   ["src/eval/runner.test.ts", 28],
+  ["src/opencode/client.retry.test.ts", 27],
   ["src/git/diff.test.ts", 25],
   ["src/claude/executor.test.ts", 21],
   ["src/cursor/worker.test.ts", 19],
   ["src/review/readiness.merges.test.ts", 19],
-  ["src/eval/identity-runner.test.ts", 17],
-  ["src/git/reachability.test.ts", 15],
   ["src/experiments/codex-app-server/spike.test.ts", 14],
   ["src/codex/repository-guard.test.ts", 11],
   ["src/git/hooks.test.ts", 11],
   ["src/eval/identity-score.test.ts", 10],
+  ["src/git/reachability.test.ts", 7],
+  ["src/eval/identity-runner.test.ts", 5],
 ]);
 
 const secondsFor = (path: string) => FILE_SECONDS.get(path) ?? 1;

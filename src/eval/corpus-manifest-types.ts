@@ -3,7 +3,7 @@ import type { EvalJsonValue } from "./json-types.js";
 
 export const EvalCorpusManifestSchema = z.object({
   version: z.string().regex(/^[a-f0-9]{64}$/),
-  cases: z.array(z.string().trim().min(1)).min(1),
+  cases: z.array(z.string().trim().min(1)),
   frozen_at: z.string().trim().min(1),
   notes: z.string().trim().min(1).optional(),
 });

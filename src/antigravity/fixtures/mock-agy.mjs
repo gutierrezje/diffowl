@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -9,6 +9,12 @@ if (args.includes("--version")) {
   console.log("1.5.32");
 } else if (args.includes("login")) {
   if (mode === "login-write") await writeFile("AGENTS.md", "unexpected");
+  if (mode === "parent-write") await writeFile("../AGENTS.md", "unexpected");
+  if (mode === "boundary-move") await rename("../.git/HEAD", "../HEAD");
+  if (mode === "boundary-change") await writeFile("../.git/HEAD", "x".repeat(21));
+  if (mode === "profile-write") {
+    await mkdir("../home/.agents/skills/unexpected", { recursive: true });
+  }
   if (mode === "signed-out" || mode === "old-cli" || mode === "login-failed") {
     console.error(
       mode === "signed-out"
@@ -43,9 +49,12 @@ if (args.includes("--version")) {
     await writeFile("unexpected", "written during the turn");
   if (mode === "agent-write" && agent !== "default") await writeFile(path, "!", { flag: "a" });
   if (evidence) {
+    const repository = await execa("git", ["rev-parse", "--show-toplevel"], { reject: false });
     await writeFile(
       evidence,
       JSON.stringify({
+        home: process.env[process.platform === "win32" ? "USERPROFILE" : "HOME"],
+        repository: repository.stdout,
         args,
         prompt,
         instructions: agent === "default" ? null : await readFile(path, "utf8"),
@@ -69,6 +78,8 @@ if (args.includes("--version")) {
       cleanup: false,
       reject: false,
       stdio: "ignore",
+      // Windows stops a Node process's attached children when it exits.
+      detached: process.platform === "win32",
     });
     void child.catch(() => undefined);
     child.unref();
@@ -132,7 +143,7 @@ if (args.includes("--version")) {
         ],
       };
     }
-    if (mode === "explore" || mode === "endless") {
+    if (["explore", "explore-tests", "endless"].includes(mode)) {
       const content = prompt.message.content;
       const read = (value, line = 1) => ({ kind: "read", value, line });
       const location = content.match(/(contract-[a-z]+\.ts):1: PRICE_CONTRACT/);
@@ -144,7 +155,7 @@ if (args.includes("--version")) {
             { kind: "search", value: "PRICE_CONTRACT", line: 1 },
             read("../outside.ts"),
             read("ignored.ts"),
-            read("link.ts"),
+            read(mode === "explore-tests" ? "a.test.ts" : "link.ts"),
           ],
         };
       } else if (!content.includes("proof=")) {

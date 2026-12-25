@@ -90,6 +90,7 @@ export const backendNames =
   // SAFETY: The registry is a closed object literal whose enumerable keys are exactly ReviewBackend.
   Object.keys(reviewBackends) as ReviewBackend[];
 export const ReviewBackendSchema = z.enum(backendNames);
+// Stored reviews can say "legacy", which DiffOwl 0.6 and earlier recorded for a model-only file.
 export const BackendPreferenceSourceSchema = z.enum(["command", "local", "legacy", "default"]);
 export const ModelPreferenceSourceSchema = z.enum(["command", "environment", "local", "legacy"]);
 export const ReviewPreferenceSourceSchema = z

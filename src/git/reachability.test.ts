@@ -175,11 +175,16 @@ describe("filterReachableCommits", () => {
     // deterministic signal, and it directly demonstrates the guarantee this case guards: cost
     // scales with distinct candidate count (bounded by review count), never with history length
     // (D-01's amendment over the superseded `git rev-list HEAD` walk).
-    const { root, commit } = await createRepo();
-    const shas: string[] = [];
-    for (let i = 0; i < 40; i++) {
-      shas.push(await commit(`commit-${i}`));
-    }
+    const { root } = await createRepo();
+    // One process creates the whole history. A commit each would start Git 120 times.
+    const history = Array.from(
+      { length: 40 },
+      (_, i) => `commit HEAD\ncommitter DiffOwl Test <diffowl@example.test> ${i} +0000\ndata 0\n`,
+    );
+    await execa("git", ["fast-import", "--quiet"], { cwd: root, input: history.join("\n") });
+    const { stdout } = await execa("git", ["rev-list", "--reverse", "HEAD"], { cwd: root });
+    const shas = stdout.split("\n");
+    expect(shas).toHaveLength(40);
     const candidates = [shas[0]!, shas[20]!, shas[39]!, shas[0]!]; // includes a duplicate
     const wrapper = await createGitWrapper("log-merge-base");
 

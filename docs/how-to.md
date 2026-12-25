@@ -4,7 +4,7 @@ These guides assume DiffOwl is installed and `diffowl init` has run in your repo
 
 ## Set up a review backend
 
-DiffOwl uses OpenCode unless you select another backend. The backend and model choice stay in the gitignored `.diffowl/preferences.yml`, so each person picks their own. To select a backend before you run `diffowl init`, run `diffowl backend <name>` first.
+DiffOwl uses OpenCode unless you select another backend. The backend and model choice stay in `.git/diffowl/preferences.yml`, which Git never commits, so each person picks their own. To select a backend before you run `diffowl init`, run `diffowl backend <name>` first.
 
 ### OpenCode
 
@@ -24,7 +24,7 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 
 OpenCode model IDs have the form `provider/model`. Reviews and the model picker start the local OpenCode server as needed. Once running, the server stays available to other reviews even if model discovery fails. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
-Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
+Both OpenCode 1 and 2 use the same `opencode` backend. Reviews need version 1.3.0 or later, because older versions cannot keep the reviewer read-only. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
 For status, model discovery and reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. Use the native OpenCode binary or a current npm install of `opencode-ai` or `@opencode/cli`. DiffOwl requires the process it starts to own the listening socket. Upgrade older launchers that spawn a separate server process.
 
@@ -58,11 +58,17 @@ The model can be an alias such as `sonnet` or a full model ID. See the [Claude a
 
 ### Antigravity
 
-Antigravity reviews require macOS or Linux and a trusted installation of `agy`. DiffOwl starts the CLI in its own POSIX process group and checks that the group is empty before accepting a review. It cannot track helpers that detach into a separate session. Windows lacks the required process groups.
+Antigravity reviews require a trusted installation of `agy`. DiffOwl checks that the CLI left nothing running before it accepts a review. On macOS and Linux it checks the CLI’s process group, so it cannot track helpers that detach into a separate session. On Windows it runs the CLI in a Job Object, so Windows tracks every process the CLI starts and stops them all when the command ends or you cancel. This adds about a second for each `agy` command, usually three per review. A helper that a Windows service starts for the CLI, such as a scheduled task, is not tracked.
 
-Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
+On Windows, the directory that contains `agy.exe` must be on `PATH`, or `DIFFOWL_ANTIGRAVITY_EXECUTABLE` must hold the full path of that file. DiffOwl runs that file directly and does not use a wrapper such as `agy.cmd`, even if `agy` works in your terminal.
 
-Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32.
+DiffOwl keeps your own `agy` customizations, such as hooks, MCP servers, plugins, rules and skills, out of reviews.
+
+On Windows, this needs no setup. DiffOwl gives `agy` an empty profile for each review and stops it from searching the folders above its workspace. You stay signed in, and your own profile is not used.
+
+On macOS and Linux, use a clean profile. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched. It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. Set `TMPDIR` to use another one.
+
+Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, and with 1.6.3 on Windows.
 
 ```bash
 diffowl backend antigravity
@@ -164,7 +170,7 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
    diffowl findings reopen fnd_abc --reason "The bug returned in a new path."
    ```
 
-`fix` requires at least one `--verified-by` command. A deferred finding still blocks readiness; when you are ready to handle it, `reopen` it, then `fix` or `dismiss` it. Recording an outcome does not run a review. To get new model analysis, run `diffowl review` again.
+`fix` requires at least one `--verified-by` command. Commit the fix first, and name the finding by ID, because `latest:N` stops working after the commit. DiffOwl refuses to mark a finding fixed in the same code that the review read. A deferred finding still blocks readiness; when you are ready to handle it, `reopen` it, then `fix` or `dismiss` it. Recording an outcome does not run a review. To get new model analysis, run `diffowl review` again.
 
 ## Have a coding agent resolve findings
 
@@ -205,6 +211,8 @@ diffowl hook status
 diffowl hook uninstall
 ```
 
+DiffOwl adds its section to an existing shell hook. If your post-commit hook is written in another language, run `diffowl hook-run` from it instead.
+
 If your repository uses Husky, the first install adds a portable bridge to the tracked `.husky/post-commit` file. Commit that bridge if every contributor should run DiffOwl. The paths to Node and DiffOwl on your machine stay in local Git hook state, so later installs and upgrades do not change the tracked file. A linked worktree without its own launcher uses the one from the main checkout. Uninstalling in a linked worktree removes only that worktree's launcher.
 
 To show the open finding summary when a Claude Code session starts, install the agent hook:
@@ -232,6 +240,46 @@ diffowl readiness --base main --format json
 ```
 
 The [agent handoff workflow](agent-handoff.md) has the full loop and adapters for Codex, Claude Code, Cursor, and other agents. `diffowl init` can add the same instructions to `AGENTS.md`. The [readiness contract](readiness-contract.md) defines the policy and its limits.
+
+## Show the result on a GitHub pull request
+
+`diffowl publish` tells everyone on a pull request what DiffOwl reviewed and how its findings were handled, in one comment. It needs the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. It does not run a review.
+
+1. Review the branch, push it, and open the pull request.
+
+2. Preview the comment:
+
+   ```bash
+   diffowl publish --dry-run
+   ```
+
+3. Post it:
+
+   ```bash
+   diffowl publish
+   ```
+
+DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment. To skip that step, [turn on automatic updates](#keep-the-comment-current-automatically).
+
+The comment says how much of the branch was reviewed, at which commit, and counts the findings:
+
+> **DiffOwl** reviewed this branch at `abc1234`: 6 findings, 4 fixed, 2 dismissed, none open.
+
+To describe the findings that are not fixed, use `--include-findings`. It adds each title and location, and the reason you recorded when you dismissed or deferred a finding. Check those reasons in the preview, because on a public repository anyone can read them. If you verified a finding as pre-existing, its bug is already in the base branch, so a person must confirm in a terminal before DiffOwl posts it. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
+
+To include findings every time, run `diffowl publish include-findings on`. For one run without them, use `--no-include-findings`.
+
+### Keep the comment current automatically
+
+```bash
+diffowl publish auto on
+```
+
+DiffOwl then updates the comment in the background after a review finishes, a finding changes, or you push. If a pull request that you opened has no comment yet, DiffOwl posts one after the first finished review. You and your agents do not need to run `diffowl publish`.
+
+The setting is yours alone: it applies to this repository and its worktrees, and Git never commits it. An update never starts a review, and a failed one never blocks a commit or a push. To see what happened, read `.diffowl/hook.log`. To stop, run `diffowl publish auto off`.
+
+If you also turned on `include-findings`, updates post finding titles and your dismissal reasons without a preview.
 
 ## Use DiffOwl in scripts and CI
 

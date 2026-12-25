@@ -1,10 +1,11 @@
-import { canRouteReviewer, loadReviewers, selectReviewer } from "./reviewers.js";
+import { canRouteReviewer, selectReviewer } from "./reviewers.js";
 import { loadConfigWithDiagnostics, type DiffOwlConfig } from "./config.js";
 import { loadReviewPreferences, type ReviewPreferences } from "./review-preference.js";
 import {
   formatReviewBackend,
   parseBackendModel,
   parseReviewBackend,
+  type BackendModelSelection,
   type ReviewBackend,
   type ReviewSelection,
 } from "./review/backend-selection.js";
@@ -58,8 +59,6 @@ type ResolvedReviewModel = {
   source: ReviewSelection["source"]["model"];
 };
 
-type SavedModelSelection = ReviewPreferences["models"][number];
-
 export async function loadEffectiveReviewConfig(
   overrides: EffectiveReviewOverrides = {},
   env: Record<string, string | undefined> = process.env,
@@ -84,7 +83,7 @@ export async function loadEffectiveReviewConfig(
   const route =
     overrides.author !== undefined &&
     canRouteReviewer(directBackend, overrides.model ?? environmentModel)
-      ? selectReviewer(await loadReviewers(), overrides.author)
+      ? selectReviewer(preferences.reviewers, overrides.author)
       : undefined;
   const { backend, source: backendSource } = route
     ? { backend: route.candidate.backend, source: "local" as const }
@@ -96,7 +95,6 @@ export async function loadEffectiveReviewConfig(
     environmentModel,
     legacyModel,
     savedSelection: route?.candidate ?? savedSelection,
-    savedSource: !route && preferences.kind === "legacy" ? "legacy" : "local",
   });
   const selection: ReviewSelection = {
     backend,
@@ -105,7 +103,7 @@ export async function loadEffectiveReviewConfig(
   };
   const savedVariant =
     route?.candidate.reasoning?.variant ??
-    (savedSelection?.model === model.requestedModel && "reasoning" in savedSelection
+    (savedSelection?.model === model.requestedModel
       ? savedSelection.reasoning?.variant
       : undefined);
   const commandReasoning =
@@ -127,6 +125,11 @@ export async function loadEffectiveReviewConfig(
   if (legacyReasoningEffort !== undefined) {
     warnings.push(
       formatLegacyReasoningWarning(backend, legacyReasoningEffort, commandReasoning, savedVariant),
+    );
+  }
+  if (loaded.diagnostics.some((diagnostic) => diagnostic.kind === "generated-test-excludes")) {
+    warnings.push(
+      'DiffOwl now reviews test files. The exclude list in .diffowl.yml is the one older versions generated, so its test patterns are ignored. Remove exclude from .diffowl.yml to use the current defaults. To keep skipping tests, replace those patterns with "**/*.{test,spec}.*".',
     );
   }
   if (
@@ -152,8 +155,7 @@ function resolveReviewModel(input: {
   commandModel: string | undefined;
   environmentModel: string | undefined;
   legacyModel: string | undefined;
-  savedSelection: SavedModelSelection | undefined;
-  savedSource: "local" | "legacy";
+  savedSelection: BackendModelSelection | undefined;
 }): ResolvedReviewModel {
   if (input.commandModel !== undefined) {
     return {
@@ -172,7 +174,7 @@ function resolveReviewModel(input: {
   }
   return {
     requestedModel: parseBackendModel(input.backend, input.savedSelection.model),
-    source: input.savedSource,
+    source: "local",
   };
 }
 
@@ -190,9 +192,9 @@ async function loadExplicitReviewPreferences(): Promise<{
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
-      preferences: { kind: "none", models: [] },
+      preferences: { models: [], reviewers: [] },
       warnings: [
-        `Invalid .diffowl/preferences.yml was ignored because backend and model were selected outside the preferences file. Saved reasoning was not applied. Fix or remove the preferences file. ${message}`,
+        `Invalid saved preferences were ignored because backend and model were selected outside the preferences file. Saved reasoning was not applied. ${message}`,
       ],
     };
   }
@@ -205,16 +207,9 @@ export function resolveReviewBackendPreference(
   if (directBackend !== undefined) {
     return { backend: directBackend, source: "command" };
   }
-  switch (preferences.kind) {
-    case "legacy":
-      return { backend: "opencode", source: "legacy" };
-    case "current":
-      return preferences.selectedBackend === undefined
-        ? { backend: "opencode", source: "default" }
-        : { backend: preferences.selectedBackend, source: "local" };
-    case "none":
-      return { backend: "opencode", source: "default" };
-  }
+  return preferences.selectedBackend === undefined
+    ? { backend: "opencode", source: "default" }
+    : { backend: preferences.selectedBackend, source: "local" };
 }
 
 function formatLegacyReasoningWarning(
@@ -230,12 +225,12 @@ function formatLegacyReasoningWarning(
     return `Deprecated .diffowl.yml reasoning.effort "${effort}" is ignored because this review uses --reasoning "${commandReasoning.value}". Remove the deprecated reasoning block from .diffowl.yml.`;
   }
   if (savedReasoningVariant !== undefined) {
-    return `Deprecated .diffowl.yml reasoning.effort "${effort}" is ignored because the selected model already uses reasoning.variant "${savedReasoningVariant}" from .diffowl/preferences.yml. Remove only the deprecated reasoning block from .diffowl.yml; run \`diffowl reasoning --reset\` only if you want the backend default.`;
+    return `Deprecated .diffowl.yml reasoning.effort "${effort}" is ignored because the selected model already uses reasoning.variant "${savedReasoningVariant}" from your saved preferences. Remove only the deprecated reasoning block from .diffowl.yml; run \`diffowl reasoning --reset\` only if you want the backend default.`;
   }
   if (effort === "auto") {
-    return 'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in .diffowl/preferences.yml, then remove the deprecated reasoning block from .diffowl.yml.';
+    return 'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in your saved preferences, then remove the deprecated reasoning block from .diffowl.yml.';
   }
-  return `Deprecated .diffowl.yml reasoning.effort "${effort}". Run \`diffowl reasoning ${effort}\` to save it in .diffowl/preferences.yml, then remove the deprecated reasoning block from .diffowl.yml.`;
+  return `Deprecated .diffowl.yml reasoning.effort "${effort}". Run \`diffowl reasoning ${effort}\` to save it in your preferences, then remove the deprecated reasoning block from .diffowl.yml.`;
 }
 
 function formatLegacyModelWarning(legacyModel: string, selectedModel: string): string {

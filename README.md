@@ -49,7 +49,7 @@ DiffOwl sets no limit on how many reviews you run. Your provider's usage limits 
 
 ### What DiffOwl does not do
 
-- It does not post pull-request comments or replace a hosted review platform.
+- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish` or turn on `diffowl publish auto`.
 - It does not change your code. The optional `diffowl-resolve` skill lets a coding agent fix findings, and that agent records each outcome.
 - It does not claim to find more bugs than the same model would find with the diff alone. DiffOwl's value is the workflow around the review.
 
@@ -81,7 +81,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
    diffowl init
    ```
 
-   DiffOwl prints the selected backend, lists the models from your connected providers, and asks you to pick one. It saves your model choice in the gitignored `.diffowl/preferences.yml`. It writes review policy to `.diffowl.yml`, which you can commit. It then offers to add DiffOwl instructions to `AGENTS.md` and to install hooks.
+   DiffOwl prints the selected backend, lists the models from your connected providers, and asks you to pick one. It saves your model choice in `.git/diffowl/preferences.yml`, which Git never commits. It writes review policy to `.diffowl.yml`, which you can commit. It then offers to add DiffOwl instructions to `AGENTS.md` and to install hooks.
 
 4. Review the last commit:
 
@@ -107,7 +107,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
    The finding leaves the open list. If a later review flags the same code, the finding stays dismissed.
 
-When you fix a finding instead, record the fix with the command that proves it:
+When you fix a finding instead, commit the fix, then record it with the command that proves it:
 
 ```bash
 diffowl findings fix fnd_abc --note "Added a null guard." --verified-by "pnpm run test"
@@ -133,6 +133,7 @@ Use a short name like `codex:luna` to follow the latest available Luna release o
 - [Review every commit automatically](docs/how-to.md#review-every-commit-automatically)
 - [Have a coding agent resolve findings](docs/how-to.md#have-a-coding-agent-resolve-findings)
 - [Check that a branch is ready for handoff](docs/how-to.md#check-that-a-branch-is-ready-for-handoff)
+- [Show the result on a GitHub pull request](docs/how-to.md#show-the-result-on-a-github-pull-request)
 - [Use DiffOwl in scripts and CI](docs/how-to.md#use-diffowl-in-scripts-and-ci)
 - [Command, configuration, and file reference](docs/reference.md)
 - [Agent handoff workflow](docs/agent-handoff.md) and [readiness contract](docs/readiness-contract.md)

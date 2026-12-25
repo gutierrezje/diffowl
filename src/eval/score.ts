@@ -1,6 +1,7 @@
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 import { toFindingCandidate } from "../state/persist.js";
-import type { ReviewFinding, ReviewSeverity } from "../review/types.js";
+import type { ReviewFinding } from "../review/types.js";
+import { SEVERITY_RANK } from "../state/types.js";
 import type { EvalExpectedFinding } from "./case-types.js";
 import type { EvalCaseRunResult } from "./runner-types.js";
 import { collectEvalCaseExpected, type EvalCase } from "./case-types.js";
@@ -14,16 +15,6 @@ import {
   type RepeatedFalsePositive,
 } from "./score-types.js";
 import type { EvalTrialResult } from "./runner-types.js";
-
-const SEVERITY_RANK = {
-  error: 3,
-  warning: 2,
-  info: 1,
-} satisfies Record<ReviewSeverity, number>;
-
-export function severityRank(severity: ReviewSeverity): number {
-  return SEVERITY_RANK[severity];
-}
 
 function resolveScoreOptions(options?: EvalScoreOptions): Required<EvalScoreOptions> {
   return {
@@ -46,7 +37,7 @@ export function findingMatchesExpected(
     return false;
   }
 
-  if (severityRank(reported.severity) < severityRank(expected.min_severity)) {
+  if (SEVERITY_RANK[reported.severity] < SEVERITY_RANK[expected.min_severity]) {
     return false;
   }
 
@@ -104,7 +95,7 @@ function assignTruePositives(candidates: MatchCandidate[], reported: ReviewFindi
       return 0;
     }
 
-    return severityRank(rightFinding.severity) - severityRank(leftFinding.severity);
+    return SEVERITY_RANK[rightFinding.severity] - SEVERITY_RANK[leftFinding.severity];
   });
 
   const usedExpected = new Set<number>();
@@ -240,7 +231,10 @@ export function scoreEvalCase(
   options?: EvalScoreOptions,
 ): EvalCaseScore {
   const resolved = resolveScoreOptions(options);
-  const trialScores = run.trials.map((trial) => scoreEvalTrial(evalCase, trial, resolved));
+  // A trial that failed to run reviewed nothing, so it must not count as a review with no findings.
+  const trialScores = run.trials
+    .filter((trial) => !trial.error)
+    .map((trial) => scoreEvalTrial(evalCase, trial, resolved));
 
   return {
     caseId: evalCase.id,

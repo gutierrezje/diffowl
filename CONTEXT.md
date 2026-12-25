@@ -18,6 +18,7 @@ _Avoid_: Attempt, execution, operation
 
 **Finding**:
 A durable code concern that can be observed across reviews and move through the finding lifecycle.
+_Avoid_: Claim, comment, issue
 
 **Review readiness**:
 A derived proof that an exact committed branch snapshot has compatible complete
@@ -32,4 +33,3 @@ _Avoid_: Latest review
 A connected sequence of compatible review evidence for a branch's committed
 changes under one resolved base and review policy.
 _Avoid_: Session history
-_Avoid_: Claim, comment, issue

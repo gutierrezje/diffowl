@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -287,6 +287,96 @@ describe("repository guard", () => {
     const comparison = compareRepositoryStates(before, await captureRepositoryState(directory));
     expect(comparison).toEqual({ kind: "changed", changedPaths: [expectedPath] });
   });
+
+  // The extended prefix gives the path its own root, as a file on another drive has.
+  it.runIf(process.platform === "win32")(
+    "checks a preference file under another root",
+    async () => {
+      const directory = await repository();
+      const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+      repositories.push(outside);
+      const path = toNamespacedPath(join(outside, "preferences.yml"));
+      await writeFile(path, "before");
+      const options = { ignoredPaths: "metadata" as const, preferencePaths: [path] };
+      const before = await captureRepositoryState(directory, options);
+      await writeFile(path, "changed");
+      expect(
+        compareRepositoryStates(before, await captureRepositoryState(directory, options)),
+      ).toEqual({
+        kind: "changed",
+        changedPaths: [path],
+      });
+    },
+  );
+
+  it.each([1, 2])("notices when a preference behind %i links becomes blocked", async (links) => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    const path = join(outside, "preferences");
+    // Windows allows a junction without extra rights. Other platforms ignore the type.
+    const last = links === 1 ? path : join(outside, "second");
+    if (last !== path) await symlink(last, path, "junction");
+    await symlink(join(outside, "parent", "target"), last, "junction");
+    const options = { ignoredPaths: "metadata" as const, preferencePaths: [path] };
+    const before = await captureRepositoryState(directory, options);
+    await writeFile(join(outside, "parent"), "");
+    const after = await captureRepositoryState(directory, options);
+    expect(compareRepositoryStates(before, after).kind).toBe("changed");
+  });
+
+  it("notices when a preference below a link becomes blocked", async () => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    const link = join(outside, "link");
+    await symlink(join(outside, "parent", "target"), link, "junction");
+    const options = {
+      ignoredPaths: "metadata" as const,
+      preferencePaths: [join(link, "preferences")],
+    };
+    const before = await captureRepositoryState(directory, options);
+    await writeFile(join(outside, "parent"), "");
+    const after = await captureRepositoryState(directory, options);
+    expect(compareRepositoryStates(before, after).kind).toBe("changed");
+  });
+
+  it("handles a preference below links that lead to each other", async () => {
+    const directory = await repository();
+    const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+    repositories.push(outside);
+    await symlink(join(outside, "b", "x"), join(outside, "a"), "junction");
+    await symlink(join(outside, "a", "x"), join(outside, "b"), "junction");
+    const options = {
+      ignoredPaths: "metadata" as const,
+      preferencePaths: [join(outside, "a", "preferences")],
+      signal: AbortSignal.timeout(10_000),
+    };
+    // Some systems reject such a loop and others call it missing. Neither may hang.
+    await captureRepositoryState(directory, options).catch((error: NodeJS.ErrnoException) => {
+      expect(error.code).toBe("ELOOP");
+    });
+  });
+
+  // Windows needs extra rights for a relative link, and a junction cannot hold this target.
+  it.skipIf(process.platform === "win32")(
+    "handles a preference link that leads back to itself through a missing folder",
+    async () => {
+      const directory = await repository();
+      const outside = await mkdtemp(join(tmpdir(), "codex-guard-preferences-"));
+      repositories.push(outside);
+      const path = join(outside, "preferences");
+      await symlink("missing/../preferences", path);
+      const options = {
+        ignoredPaths: "metadata" as const,
+        preferencePaths: [path],
+        signal: AbortSignal.timeout(3_000),
+      };
+      const before = await captureRepositoryState(directory, options);
+      const after = await captureRepositoryState(directory, options);
+      expect(compareRepositoryStates(before, after).kind).toBe("unchanged");
+    },
+  );
 
   it("hashes symlink text without following an outside target", async () => {
     const directory = await repository();

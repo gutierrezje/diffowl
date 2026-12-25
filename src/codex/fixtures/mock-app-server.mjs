@@ -81,7 +81,10 @@ if (
   ].includes(mode)
 )
   setInterval(() => {}, 1_000);
-if (mode === "ignores-sigterm") process.on("SIGTERM", () => {});
+if (mode === "ignores-sigterm" || process.env.MOCK_CLI_MODE === "hang-shutdown-ignore-term")
+  process.on("SIGTERM", () => {});
+if (process.env.MOCK_CLI_MODE === "hang-shutdown-handle-term")
+  process.on("SIGTERM", () => process.exit(0));
 if (mode === "malformed-ignore-term") {
   let receivedTerm = false;
   process.on("SIGTERM", () => {
@@ -1000,9 +1003,6 @@ input.on("close", () => {
     writeFileSync("codex-mutated-on-close.txt", "teardown mutation\n");
   if (process.env.MOCK_CLI_MODE === "fail-shutdown") process.exit(1);
   if (process.env.MOCK_CLI_MODE?.startsWith("hang-shutdown")) {
-    if (process.env.MOCK_CLI_MODE === "hang-shutdown-handle-term")
-      process.on("SIGTERM", () => process.exit(0));
-    if (process.env.MOCK_CLI_MODE === "hang-shutdown-ignore-term") process.on("SIGTERM", () => {});
     setInterval(() => {}, 1_000);
     return;
   }

@@ -6,6 +6,9 @@ export type SqliteValue = string | number | bigint | NodeJS.NonSharedUint8Array 
 export type SqliteRow = Record<string, SqliteValue>;
 export type SqliteParams = SqliteValue | SqliteRow;
 
+/** The `errcode` of an error thrown because another connection holds the lock. */
+export const SQLITE_BUSY = 5;
+
 export interface SqliteRunResult {
   changes: number;
   lastInsertRowid: number | bigint;

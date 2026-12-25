@@ -20,6 +20,45 @@ Changing any fixture or corpus README updates `hashCorpus()`. After corpus edits
 2. Update `eval/corpus-manifest.json`.
 3. Capture a new baseline snapshot (below).
 
+## Reviewing a commit from history
+
+Use `--corpus eval/history` to review changes from DiffOwl's own Git history.
+The suite has its own [review settings](history/.diffowl.yml) and
+[manifest](history-manifest.json). It has no labeled cases yet. Running an
+empty suite stops before a review starts.
+
+Add one `eval/history/<id>/case.json` per commit. For example, the following
+case uses a shortened commit ID. Prefer the full ID for committed cases.
+
+```json
+{
+  "id": "nested-lockfile",
+  "category": "bug",
+  "language": "typescript",
+  "description": "A nested lockfile escapes the lockfile check.",
+  "source": { "kind": "history", "commit": "ed580a2942" },
+  "expected": [{ "file": "src/review/context.ts", "line": 370 }]
+}
+```
+
+Run from a full clone with no Git environment variables such as `GIT_DIR`
+pointing at another checkout. DiffOwl looks up the commit in the repository
+containing the suite and checks that it is reachable from `origin/main`,
+falling back to local `main` when the remote-tracking branch is absent.
+Use an unambiguous 7–40 digit hexadecimal ID. Each trial checks out the
+commit and its ancestors in a fresh repository. The reviewer sees the
+last commit without access to later fixes in that repository.
+
+Keep patch fixtures and history cases in separate directories. History
+cases omit `base/`, `change.patch`, `steps`, and identity expectations.
+Both review modes use the suite's `.diffowl.yml` with CLI overrides.
+The results manifest records the full commit ID. For history cases,
+`patch_hash` is the SHA-256 digest of `history:<full commit ID>`.
+
+After changing the suite, update `eval/history-manifest.json` and check it
+with `pnpm exec vitest run src/eval/corpus.test.ts`. The seeded corpus
+and its baselines stay unchanged.
+
 ## Running eval
 
 Requires a model via `DIFFOWL_EVAL_MODEL` or `--model`.
@@ -88,12 +127,15 @@ pnpm run eval -- \
 
 Text mode writes an additional `eval-comparison.md` beside the usual results. JSON mode embeds a top-level `comparison` object.
 
-Comparison requires matching `corpus_version`, case ids, and per-case hashes from the results manifest. Run the full corpus when using `--compare` (omit `--case`).
+Comparison requires matching `corpus_version`, case ids, and per-case hashes from the results manifest. Run the full corpus when using `--compare` (omit `--case`), in `diffowl` or `both` mode. These are checked before the first review runs, and so is the `--gate` file.
 
 ## Gates
 
 Default thresholds: `eval/gates/default.json`. Pass/fail is reported in
 results and sets the CLI exit code when `--gate` is used.
+
+A trial that failed to run, for example on a quota error, is left out of every metric and
+listed under errors. Gates fail when any trial failed, because the results are incomplete.
 
 **Gates are opt-in tooling for CI/strict comparison runs, not a verdict on
 the reviewer.** Per current policy (decision log, 2026-07-15): the corpus is

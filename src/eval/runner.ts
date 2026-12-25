@@ -129,7 +129,7 @@ export async function runEvalCaseTrial(
       summary: "",
       diagnostics: [],
       durationMs: Math.round(performance.now() - startedAt),
-      error: error instanceof Error ? error.message : String(error),
+      error: (error instanceof Error && error.message) || String(error),
     };
   } finally {
     if (workDir) {
@@ -190,7 +190,7 @@ async function runMultiStepBaselineTrial(
       summary: "",
       diagnostics: [],
       durationMs: Math.round(performance.now() - startedAt),
-      error: error instanceof Error ? error.message : String(error),
+      error: (error instanceof Error && error.message) || String(error),
     };
   } finally {
     if (workDir) {
@@ -269,7 +269,9 @@ async function runReviewForMaterializedCase(
   startedAt: number,
 ): Promise<EvalTrialResult> {
   const { config, executor } = resolveEvalRunnerConfig(
-    await loadConfigFromRoot(materialized.workDir),
+    evalCase.source.kind === "history"
+      ? evalCase.source.config
+      : await loadConfigFromRoot(materialized.workDir),
     options,
     dependencies,
   );

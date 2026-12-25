@@ -160,6 +160,32 @@ describe("evaluateEvalGates", () => {
     expect(result.failures.length).toBeGreaterThanOrEqual(4);
   });
 
+  it("fails when only the baseline has a failed trial", () => {
+    const document = makeDocument();
+    document.manifest.mode = "both";
+    const entry = document.cases[0]!;
+    const trial = {
+      caseId: entry.id,
+      trial: 0,
+      findings: [],
+      timings: [],
+      sessionId: "",
+      summary: "",
+      diagnostics: [],
+      durationMs: 1,
+    };
+    entry.baseline = {
+      ...entry.diffowl!,
+      run: {
+        caseId: entry.id,
+        mode: "baseline",
+        trials: [{ ...trial, mode: "baseline", error: "quota exceeded" }],
+      },
+    };
+
+    expect(evaluateEvalGates(document, {}).failures).toEqual(["1 trial failed to run: bug-case"]);
+  });
+
   it("measures recall only for must_detect findings", () => {
     const document = makeDocument();
     const bugCase = document.cases[0]!;

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
+import { CLEANUP_LIMIT_MS, holdTimeLimits, REVIEW_LIMIT_MS } from "../test/time-limits.js";
 import { createCursorReviewExecutor } from "./executor.js";
 import {
   SdkLogEntrySchema,
@@ -30,7 +31,8 @@ const config: DiffOwlConfig = {
   context: { depth: "default" },
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
-  timeout: 30,
+  publish: { attribution: true },
+  timeout: REVIEW_LIMIT_MS / 1_000,
   min_confidence: "medium",
   include: ["**/*"],
   exclude: [],
@@ -64,7 +66,7 @@ let bundleDirectory: string;
 let workerBundle: string;
 
 beforeAll(async () => {
-  // Inside node_modules so the bundled worker resolves zod/execa like the shipped one.
+  // Inside node_modules so the worker resolves external packages like the shipped one.
   const cache = join(repositoryRoot, "node_modules", ".cache");
   await mkdir(cache, { recursive: true });
   bundleDirectory = await mkdtemp(join(cache, "diffowl-cursor-worker-"));
@@ -75,6 +77,10 @@ beforeAll(async () => {
     outDir: bundleDirectory,
     dts: false,
     silent: true,
+    // Bundled CommonJS packages need require(), as in tsup.config.ts.
+    banner: {
+      js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+    },
     // Ignore tsup.config.ts: the test bundle must not depend on the shipped build settings.
     config: false,
     noExternal: ["@cursor/sdk"],
@@ -264,7 +270,7 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(ops(run.log)).toEqual(["create", "send", "cancel", "cancelled", "dispose"]);
   });
 
-  it("cancels an in-flight turn and disposes the agent", async () => {
+  it("cancels an in-flight turn and disposes the agent", { timeout: 20_000 }, async () => {
     const controller = new AbortController();
     const run = await runScenario(
       { turns: [hang({ type: "tool_call", name: "read", status: "running" })] },
@@ -273,19 +279,22 @@ describe("Cursor SDK worker lifecycle", () => {
 
     expect(run.error).toBeInstanceOf(ReviewCancelledError);
     expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
-  }, 20_000);
+  });
 
-  it("cancels an in-flight turn at the review deadline and disposes the agent", async () => {
-    const run = await runScenario(
-      { turns: [hang({ type: "tool_call", name: "read", status: "running" })] },
-      { timeoutSeconds: 3 },
-    );
+  it(
+    "cancels an in-flight turn at the review deadline and disposes the agent",
+    { timeout: 20_000 },
+    async () => {
+      const limits = holdTimeLimits();
+      const run = await runScenario(
+        { turns: [hang({ type: "tool_call", name: "read", status: "running" })] },
+        { onTool: () => void limits.expire(REVIEW_LIMIT_MS) },
+      );
 
-    expect(run.error).toBeInstanceOf(ReviewTimeoutError);
-    // The deadline must land mid-turn; otherwise this would not exercise Run.cancel().
-    expect(sends(run.log)).toHaveLength(1);
-    expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
-  }, 20_000);
+      expect(run.error).toBeInstanceOf(ReviewTimeoutError);
+      expect(ops(run.log)).toEqual(["create", "send", "cancel", "dispose"]);
+    },
+  );
 
   it("disposes the agent when send fails", async () => {
     const run = await runScenario({ turns: [], sendError: "send refused" });
@@ -328,7 +337,6 @@ describe("Cursor SDK worker lifecycle", () => {
 type RunOptions = {
   model?: string;
   signal?: AbortSignal;
-  timeoutSeconds?: number;
   onTool?: () => void;
 };
 
@@ -345,7 +353,7 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
     await writeFile(logPath, "");
     const executor = createCursorReviewExecutor({
       model: options.model ?? "composer-2.5",
-      closeTimeoutMs: 2_000,
+      closeTimeoutMs: CLEANUP_LIMIT_MS,
       command: { executable: process.execPath, prefixArgs: [workerBundle, scriptPath] },
     });
     const validations: string[] = [];
@@ -356,7 +364,7 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
     const review: Parameters<typeof executor.execute>[0]["review"] = {
       target: { kind: "staged" },
       directory,
-      config: { ...config, timeout: options.timeoutSeconds ?? config.timeout },
+      config,
       depth: "default",
       onProgress: (event) => {
         if (event.type !== "tool") return;

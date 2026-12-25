@@ -1,15 +1,16 @@
 import type { ServerResponse } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
 import { SchemaValidationError, SCHEMA_VALIDATION_MAX_ATTEMPTS } from "../review/document.js";
 import type { ReviewProgressEvent } from "../review/types.js";
 import { extractSessionMessageResult } from "./client.js";
-import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
-import { createOpenCodeReviewExecutor } from "./executor.js";
+import { createFixtureExecutor, json, startServer, type SendEvent } from "./client.test-support.js";
 import type { BoundaryValue } from "./wire.js";
 
-// Outlast the first Windows listener check, which this file runs for real.
-vi.setConfig({ testTimeout: 45_000 });
+// No test waits this long. A test about the time limit passes its own `deadline`.
+const REVIEW_LIMIT_SECONDS = 60;
+
+afterEach(() => vi.restoreAllMocks());
 
 const invalid = 'FINAL_REVIEW_JSON\n{"summary":7,"findings":[]}';
 const valid = (summary: string) =>
@@ -456,7 +457,9 @@ describe("OpenCode v1 retry transport", () => {
   );
 
   it("never settles a pending retry from an earlier answer or error", async () => {
+    const deadline = new AbortController();
     let previous = "";
+    let retryReads = 0;
     await expect(
       review(
         [
@@ -467,13 +470,17 @@ describe("OpenCode v1 retry transport", () => {
           waitForHistory,
         ],
         {
-          timeout: 2,
-          onMessages: (response) =>
+          deadline: deadline.signal,
+          onMessages: (response, id) => {
             json(response, [
               reply(previous, "A", invalid),
               reply(previous, "late", valid("OLD")),
               reply(previous, "error", "", failure),
-            ]),
+            ]);
+            // A second read shows that the first did not settle the retry. Expiring sooner would
+            // report a wrongly accepted reply as a timeout too.
+            if (id !== previous && ++retryReads === 2) setImmediate(() => deadline.abort());
+          },
         },
       ),
     ).rejects.toThrow(/timed out/i);
@@ -498,14 +505,19 @@ describe("OpenCode v1 retry transport", () => {
     [quota, "rate limit reached"],
   ] as const)(
     "attributes %j only on the first attempt and retains it in retry timeout diagnostics",
-    { timeout: 15_000 },
     async (event, reason) => {
       const fail: Prompt = (send) => send(event);
       await expect(review([fail])).rejects.toThrow(reason);
-      // Leave enough time for both loopback requests before testing the timeout diagnostic.
-      await expect(review([rejectFirst, fail], { timeout: 4 })).rejects.toThrow(
-        new RegExp("timed out.*" + reason, "i"),
-      );
+      const deadline = new AbortController();
+      await expect(
+        review([rejectFirst, fail], {
+          deadline: deadline.signal,
+          onProgress: (progress) => {
+            // Expire only after the retry has received the failure.
+            if (progress.message.includes(reason)) setImmediate(() => deadline.abort());
+          },
+        }),
+      ).rejects.toThrow(new RegExp("timed out.*" + reason, "i"));
     },
   );
 
@@ -691,7 +703,8 @@ async function review(
   options: {
     onMessages?: (res: ServerResponse, id: string, send: SendEvent) => void;
     onProgress?: (event: ReviewProgressEvent) => void;
-    timeout?: number;
+    /** Replaces the review's time limit. */
+    deadline?: AbortSignal;
   } = {},
 ) {
   const seen = new Set<string>();
@@ -711,10 +724,16 @@ async function review(
   try {
     const config = DiffOwlConfigSchema.parse({
       server: { port: fixture.port, auto_start: false },
-      // The first verified connection can be slow on Windows CI.
-      timeout: options.timeout ?? 40,
+      timeout: REVIEW_LIMIT_SECONDS,
     });
-    const executor = createOpenCodeReviewExecutor(assignment);
+    const { deadline } = options;
+    if (deadline) {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+        ms === REVIEW_LIMIT_SECONDS * 1000 ? deadline : timeout(ms),
+      );
+    }
+    const executor = createFixtureExecutor(fixture.port);
     return await executor.execute({
       review: {
         target: { kind: "staged" },

@@ -35,10 +35,17 @@ const FindingRowSchema = z.object({
   id: z.string(),
   status: z.enum(["open", "regressed", "deferred", "fixed", "dismissed"]),
   severity: z.enum(["error", "warning", "info"]),
+  title: z.string(),
+  file: z.string(),
+  line: z.number().int(),
+  evidence: z.string().nullable(),
   observationId: z.number().int(),
   reviewId: z.string(),
   eventId: z.number().int().nullable(),
+  statusReason: z.string().nullable(),
   headCommit: z.string().nullable(),
+  /** Where the diff that the review read starts. */
+  fromCommit: z.string().nullable(),
   targetKind: z.string(),
 });
 
@@ -64,13 +71,15 @@ export function readReadinessEvidence(db: SqliteDatabase) {
         };
       }),
     findings: db
-      .prepare(`SELECT f.id, f.status, obs.severity, obs.id AS observationId, obs.review_id AS reviewId,
-      lifecycle.eventId, o.head_commit AS headCommit, o.target_kind AS targetKind
+      .prepare(`SELECT f.id, f.status, obs.severity, obs.title, obs.file, obs.line, obs.evidence, obs.id AS observationId, obs.review_id AS reviewId,
+      lifecycle.eventId, event.reason AS statusReason, o.head_commit AS headCommit,
+      COALESCE(o.merge_base_commit, o.base_commit) AS fromCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
       LEFT JOIN (
         SELECT finding_id, MAX(id) AS eventId FROM finding_events
         WHERE event_type <> 'observed' GROUP BY finding_id
       ) lifecycle ON lifecycle.finding_id = f.id
+      LEFT JOIN finding_events event ON event.id = lifecycle.eventId
       JOIN reviews r ON r.id = obs.review_id JOIN review_operations o ON o.id = r.operation_id
       ORDER BY obs.id DESC`)
       .all()

@@ -1,12 +1,15 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { z } from "zod";
-import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
-import { PREFERENCES_FILENAME } from "../review-preference.js";
-import { reviewersPath } from "../reviewers.js";
+import {
+  captureRepositoryState,
+  compareRepositoryStates,
+  startRepositoryCheckDeadline,
+} from "../codex/repository-guard.js";
+import { getReviewPreferenceSources } from "../review-preference.js";
 import {
   decideReviewAttempt,
   REVIEW_DOCUMENT_OUTPUT_SCHEMA,
@@ -22,9 +25,12 @@ import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
 import { EXPLORATION_INSTRUCTIONS, EXPLORATION_SCHEMA, prepareExploration } from "./exploration.js";
 import { resolveAntigravityModel } from "./models.js";
 import {
+  AntigravityCleanupError,
   type AntigravityCommand,
   antigravityEnvironment,
   createAntigravityWorkspace,
+  MISSING_EXECUTABLE,
+  removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
 
@@ -35,6 +41,7 @@ export interface AntigravityReviewExecutorOptions {
 }
 
 const AGENT = "diffowl-review";
+const GIT_HEAD = "ref: refs/heads/main\n";
 // The CLI advertises its entire tool catalog even with a restricted agent.
 // Also deny actions at the session level and inspect every streamed step.
 const SESSION_SETTINGS = {
@@ -98,11 +105,6 @@ async function execute(
   input: Parameters<ReviewExecutor["execute"]>[0],
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-  if (process.platform === "win32") {
-    throw new Error(
-      "Antigravity review requires POSIX process groups, which are unavailable on Windows.",
-    );
-  }
   const timeoutMs = input.review.config.timeout * 1_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
     throw new RangeError("Antigravity review timeout must be positive.");
@@ -119,14 +121,10 @@ async function execute(
     timeoutMs,
   );
   try {
-    const preferencePaths = [await reviewersPath(input.review, controller.signal)];
-    if (input.review.sharedStateDirectory) {
-      preferencePaths.push(join(input.review.sharedStateDirectory, PREFERENCES_FILENAME));
-    }
     const snapshotOptions = {
       disposable: input.review.disposableDirectory,
       ignoredPaths: "metadata" as const,
-      preferencePaths,
+      preferencePaths: await getReviewPreferenceSources(input.review, controller.signal),
     };
     const before = await captureRepositoryState(input.review.directory, {
       ...snapshotOptions,
@@ -140,26 +138,24 @@ async function execute(
       outcome = { result: await executeReview(options, input, controller.signal, deadline) };
     } catch (error) {
       // Git and the CLI can reject with process errors when the shared deadline fires.
-      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      // A failed cleanup already names the reason, and hiding it could leave a process unnoticed.
+      const failure =
+        controller.signal.aborted && !(error instanceof AntigravityCleanupError)
+          ? controller.signal.reason
+          : error;
       outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
     const primaryError = () => ("error" in outcome ? outcome.error : controller.signal.reason);
-    const cleanup = new AbortController();
-    let cleanupTimer: NodeJS.Timeout | undefined;
-    const startCleanupDeadline = () => {
-      cleanupTimer ??= setTimeout(
-        () => cleanup.abort(new Error("Antigravity repository check deadline exceeded.")),
-        5_000,
-      );
-    };
-    // A successful check uses the review deadline. After cancellation or failure,
-    // finish the integrity check within a separate, bounded cleanup allowance.
-    if ("error" in outcome || controller.signal.aborted) startCleanupDeadline();
-    else controller.signal.addEventListener("abort", startCleanupDeadline, { once: true });
+    const checkDeadline = startRepositoryCheckDeadline({
+      review: controller.signal,
+      failed: "error" in outcome,
+      cleanupMs: 5_000,
+      error: new Error("Antigravity repository check deadline exceeded."),
+    });
     try {
       const after = await captureRepositoryState(input.review.directory, {
         ...snapshotOptions,
-        signal: cleanup.signal,
+        signal: checkDeadline.signal,
       }).catch((error: Error) => {
         const failure = primaryError();
         if (failure instanceof Error) {
@@ -172,19 +168,21 @@ async function execute(
       });
       const comparison = compareRepositoryStates(before, after);
       if (comparison.kind === "changed") {
+        const cause = primaryError();
+        const changed = `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`;
         throw new Error(
-          `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`,
-          {
-            cause: primaryError(),
-          },
+          cause instanceof AntigravityCleanupError
+            ? `${changed} Cleanup failed: ${cause.cleanupMessage}`
+            : changed,
+          { cause },
         );
       }
     } finally {
-      clearTimeout(cleanupTimer);
-      controller.signal.removeEventListener("abort", startCleanupDeadline);
+      checkDeadline.clear();
     }
     if ("error" in outcome) throw primaryError();
-    controller.signal.throwIfAborted();
+    // The review finished in time, so a deadline that passed during the check does not discard it.
+    if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
     return outcome.result;
   } finally {
     clearTimeout(timer);
@@ -202,20 +200,28 @@ async function executeReview(
   const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
   if (prompts.user.length > REVIEW_INPUT_LIMIT_CHARS)
     throw new ReviewInputTooLargeError(prompts.user.length, REVIEW_INPUT_LIMIT_CHARS);
-  const env = antigravityEnvironment(options.command?.env);
-  await checkGlobalCustomizations(env);
+  const windows = process.platform === "win32";
+  let env = antigravityEnvironment(options.command?.env);
+  if (!windows) await checkGlobalCustomizations(env["HOME"] || homedir());
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
-  const directory = await createAntigravityWorkspace(input.review.directory);
+  // A commit or branch review reads a separate checkout of the snapshot's repository.
+  const directory = await createAntigravityWorkspace(
+    input.review.directory,
+    ...(input.snapshot ? [input.snapshot.root] : []),
+  );
+  let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
-    const cwd = await realpath(directory);
+    let cwd = await realpath(directory);
+    if (windows) {
+      const home = join(cwd, "home");
+      env = antigravityEnvironment({ ...options.command?.env, HOME: home, USERPROFILE: home });
+      cwd = await isolateWorkspace(cwd, home);
+    }
     const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
     await checkWorkspace(cwd);
     if (login.failed) {
-      if (login.code === "ENOENT")
-        throw new Error(
-          "Antigravity executable was not found. Install `agy` and ensure it is on PATH.",
-        );
+      if (login.code === "ENOENT") throw new Error(MISSING_EXECUTABLE);
       if (login.exitCode === 1 && /^Error: not signed in\b/m.test(login.stderr))
         throw new Error("Antigravity is signed out. Run `agy login` in your terminal.");
       throw new Error(
@@ -259,7 +265,8 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
     let turn = 0;
     for (;;) {
       signal.throwIfAborted();
-      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: ++turn });
+      turn++;
+      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turn });
       let terminal: Awaited<ReturnType<typeof runAttempt>>;
       try {
         terminal = await runAttempt(options, model, user, cwd, env, signal, input, deadline, turn);
@@ -290,7 +297,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
         user = `${context}\n\nPrevious review document:\n${JSON.stringify(terminal.structured_output ?? null)}\n\n${decision.userMessage}`;
         continue;
       }
-      return {
+      result = {
         review: { report: decision.report, sessionId: terminal.conversation_id },
         timings: [
           {
@@ -300,10 +307,21 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
           },
         ],
       };
+      break;
     }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    const cause =
+      signal.aborted && !(error instanceof AntigravityCleanupError) ? signal.reason : error;
+    const failure = cause instanceof Error ? cause : new Error(String(cause));
+    await removeAntigravityWorkspace(directory).catch((removalError: Error) => {
+      throw new AntigravityCleanupError(failure, removalError);
+    });
+    throw failure;
   }
+  await removeAntigravityWorkspace(directory).catch((error: Error) => {
+    throw new AntigravityCleanupError(error, error);
+  });
+  return result;
 }
 
 async function runAttempt(
@@ -409,6 +427,19 @@ async function runAttempt(
 async function checkWorkspace(cwd: string, instructions?: string): Promise<void> {
   const changed = new Error("Antigravity temporary workspace changed during review.");
   if (!(await lstat(cwd)).isDirectory()) throw changed;
+  if (process.platform === "win32") {
+    // The CLI also loads from the directories that isolateWorkspace prepared around this one.
+    const root = dirname(cwd);
+    const git = join(root, ".git");
+    const intact =
+      (await hasOnly(root, [".git", "home", "work"], [])) &&
+      (await hasOnly(git, ["objects", "refs"], ["HEAD"])) &&
+      (await hasContents(join(git, "HEAD"), GIT_HEAD));
+    if (!intact) throw changed;
+    await checkGlobalCustomizations(join(root, "home")).catch(() => {
+      throw changed;
+    });
+  }
   if (instructions === undefined) {
     if ((await readdir(cwd)).length) throw changed;
     return;
@@ -423,14 +454,44 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
     if (name === file ? !entry.isFile() : !entry.isDirectory()) throw changed;
     path = join(path, name);
   }
-  // The end offset is inclusive. One extra byte detects appended content.
-  const expected = Buffer.from(instructions);
-  const actual = await buffer(createReadStream(path, { end: expected.length }));
-  if (!expected.equals(actual)) throw changed;
+  if (!(await hasContents(path, instructions))) throw changed;
 }
 
-async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
-  const home = env["HOME"] || homedir();
+async function hasContents(path: string, contents: string): Promise<boolean> {
+  // The end offset is inclusive. One extra byte detects appended content.
+  const expected = Buffer.from(contents);
+  return expected.equals(await buffer(createReadStream(path, { end: expected.length })));
+}
+
+/**
+ * Gives the CLI an empty profile, and a directory where it finds none of the user's
+ * customizations. On Windows it stays signed in without the user's profile.
+ */
+async function isolateWorkspace(root: string, home: string): Promise<string> {
+  // The CLI searches parent directories up to the root of the Git repository around it. It
+  // ignores an empty .git directory, so this is the least that Git accepts.
+  for (const name of ["objects", "refs"])
+    await mkdir(join(root, ".git", name), { recursive: true });
+  await writeFile(join(root, ".git", "HEAD"), GIT_HEAD);
+  await mkdir(home);
+  const workspace = join(root, "work");
+  await mkdir(workspace);
+  return workspace;
+}
+
+async function hasOnly(path: string, directories: string[], files: string[]): Promise<boolean> {
+  const entries = await readdir(path, { withFileTypes: true });
+  return (
+    entries.length === directories.length + files.length &&
+    entries.every((entry) =>
+      entry.isDirectory()
+        ? directories.includes(entry.name)
+        : entry.isFile() && files.includes(entry.name),
+    )
+  );
+}
+
+async function checkGlobalCustomizations(home: string): Promise<void> {
   const paths = [
     ".gemini/config/hooks.json",
     ".gemini/config/mcp_config.json",

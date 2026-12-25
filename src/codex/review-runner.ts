@@ -840,7 +840,8 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     repositoryAfterCloseSha256: repositoryAfterClose?.sha256 ?? null,
     repositoryStatus,
     pid: pid ?? null,
-    pidAliveAfterClose: pid === undefined ? null : isPidAlive(pid),
+    // A close result means the child has exited. Its PID may already name another process.
+    pidAliveAfterClose: pid === undefined ? null : close === undefined && isPidAlive(pid),
     close: close ?? null,
     interrupt: interruptEvidence ?? null,
     interruptAcknowledged: interruptEvidence?.acknowledgementReceived ?? false,
@@ -863,7 +864,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   if (cancelled !== undefined) {
     if (close === undefined || pid === undefined)
       throw new ReviewCancelledError("Review cancelled by user.");
-    if (isPidAlive(pid)) throw new CodexTeardownError(close);
     const error = new CodexReviewCancelledError(
       cancelled.threadId,
       cancelled.turnId,
@@ -885,11 +885,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
     pid === undefined
   ) {
     const error = protocolError("review completion");
-    attachFailure(error);
-    throw error;
-  }
-  if (isPidAlive(pid)) {
-    const error = new CodexTeardownError(close);
     attachFailure(error);
     throw error;
   }

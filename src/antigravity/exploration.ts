@@ -17,6 +17,7 @@ import {
   validateReviewDocument,
 } from "../review/document.js";
 import { REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
+import { isTestFile } from "../review/related-tests.js";
 import type { ReviewExecutorOptions } from "../review/types.js";
 
 // An exploration request must never download missing objects in a partial clone.
@@ -161,15 +162,24 @@ export async function prepareExploration(
       else if (!listed || inventory.size === MAX_SEARCH_FILES) wanted.add(value);
     }
     const list = search && !listed;
+    // Tests get only the room that the implementation leaves.
+    const tests = new Map<string, string>();
     if (list || wanted.size) {
       for await (const { mode, path, oid } of gitFileEntries(root, commit, { signal, env })) {
         const requested = wanted.delete(path);
         if (mode === "100644" || mode === "100755") {
           if (requested) entries.set(path, oid);
-          if (list && inventory.size < MAX_SEARCH_FILES && eligible(path)) inventory.set(path, oid);
+          if (list && eligible(path)) {
+            const group = isTestFile(path) ? tests : inventory;
+            if (group.size < MAX_SEARCH_FILES) group.set(path, oid);
+          }
         }
         if (!wanted.size && (!list || inventory.size === MAX_SEARCH_FILES)) break;
       }
+    }
+    for (const [path, oid] of tests) {
+      if (inventory.size >= MAX_SEARCH_FILES) break;
+      inventory.set(path, oid);
     }
     if (search) {
       listed = true;
@@ -181,7 +191,10 @@ export async function prepareExploration(
 
     // Buffer only matching lines for later aliases, never the whole file.
     type SearchHit = { matches: string[]; excerpt: string };
-    const ordered = inPathOrder<SearchHit[]>(entries.keys());
+    // A search stops at a match limit, so count tests last, even one requested by path.
+    const ordered = inPathOrder<SearchHit[]>(
+      [...entries.keys()].sort((a, b) => Number(isTestFile(a)) - Number(isTestFile(b))).values(),
+    );
     for await (const file of readGitBlobs(root, entries, MAX_CONTEXT_FILE_BYTES, signal, {
       env: LOCAL_GIT,
       textOnly: true,

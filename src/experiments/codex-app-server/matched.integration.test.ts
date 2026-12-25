@@ -174,7 +174,7 @@ async function runMatchedCase(
 ): Promise<MatchedRecord> {
   return withMaterializedEvalCase(evalCase, async (codexRepo) =>
     withMaterializedEvalCase(evalCase, async (opencodeRepo) => {
-      const hashes = await hashCase(evalCase.dir);
+      const hashes = await hashCase(evalCase);
       const config = liveConfig;
       const codexStarted = performance.now();
       const codex = await runCodexAppServerSpike({

@@ -19,7 +19,8 @@ Use the GitHub workflow labels defined in `CONTRIBUTING.md`.
 
 ### Domain docs
 
-DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
+`CONTEXT.md` defines DiffOwl's terms. Use them in issues, plans, tests, and code, and
+avoid the synonyms it rules out.
 
 ## Structure
 
@@ -30,6 +31,7 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 │   ├── config.ts           # .diffowl.yml load/save
 │   ├── opencode/ (AGENTS.md)   # OpenCode SDK integration
 │   ├── git/ (AGENTS.md)        # Git diff / hooks
+│   ├── github/                 # Publish readiness to a pull request via gh
 │   ├── eval/                   # Measured review quality harness
 │   ├── state/                  # Durable findings state (SQLite)
 │   ├── output/                 # JSON contract & findings rendering
@@ -59,7 +61,9 @@ DiffOwl uses a single-context domain-doc layout. See `docs/agents/domain.md`.
 | Finding fingerprints / durable ids                | `src/state/fingerprint.ts`                              |
 | `--format json` review document                   | `src/output/json.ts`                                    |
 | Findings list/detail CLI rendering                | `src/output/findings.ts`                                |
-| Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/`                      |
+| Pull request comment content / publishing         | `src/github/comment.ts`, `src/github/publish.ts`        |
+| Automatic pull request comment updates            | `src/github/auto-update.ts`, `auto-update-worker.ts`    |
+| Verify CLI or provider behavior                   | `.agents/skills/verify-diffowl-*/` (linked for Claude)  |
 | Landing page web fonts (run by hand)              | `scripts/subset-fonts.py`, `docs/fonts/`                |
 
 ## Conventions
@@ -102,7 +106,7 @@ pnpm run test       # vitest
 node dist/cli.js <command>   # run this checkout's build
 
 diffowl init        # create .diffowl.yml
-diffowl hook install
+diffowl review --base <base-ref>
 ```
 
 ## Dogfooding
@@ -114,21 +118,42 @@ build.
 - Worktrees of this repo share `.git/hooks` and `.diffowl/state.db`. Migrations
   are forward-only, so the build that reviews this repo must be at least as new
   as every migration applied to that database.
-- Review this repo with a dedicated worktree detached at `origin/main`. Run
-  `node <dogfood-worktree>/dist/cli.js hook install` here once; `hook install`
-  pins the CLI that ran it, for this repo only.
+- Review this repo with the build in a dedicated worktree detached at
+  `origin/main`. From the checkout under review, run
+  `node <dogfood-worktree>/dist/cli.js` for `review`, `readiness`, and `findings`.
+- Do not install the post-commit hook in this repo. All worktrees share it, and
+  it would review every commit. If `hook status` finds one from earlier setup,
+  run `hook uninstall`. Test hook changes in a disposable repository.
 - After merges, refresh it: `git checkout --detach origin/main`,
-  `pnpm install --frozen-lockfile`, `pnpm run build`. The hook path is unchanged.
+  `pnpm install --frozen-lockfile`, `pnpm run build`.
 - Verify unreleased migrations in a disposable repository, never against the
   shared `state.db`.
 
 ## Review loop
 
-Before completion or handoff, follow the [agent handoff workflow](docs/agent-handoff.md).
-Query `diffowl readiness --base <base-ref> --format json`, follow its next action,
-and re-query after changes. Include the current exact proof or an explicit blocker.
-Readiness owns cumulative coverage: wait for running work and review only the
-reported gaps. An isolated commit or staged review is not a branch checkpoint.
+Review the full branch at two points, never after each commit:
+
+1. **When the PR opens:** run `diffowl review --base <base-ref>`. Fix its findings
+   in one batch and verify each fix with focused checks.
+2. **Before merge:** if code changed, or the base or history changed enough to
+   invalidate the first review, run it once more on the final head. Otherwise
+   reuse the first review.
+
+For a very large PR, add one full-branch review at a coherent midpoint. After the
+second review, use `diffowl review --commit <sha>` only for a repair that touches
+security, data, migrations, or concurrency, or that redesigns reviewed code.
+Verify any other repair directly.
+
+At handoff, follow the [agent handoff workflow](docs/agent-handoff.md) and query
+`diffowl readiness --base <base-ref> --format json`. This section decides when to
+review, so it overrides two readiness actions:
+
+- `review-uncovered-change`: do not review the commits one by one. Before the
+  second review, leave them for it. After it, apply the repair rule above.
+- `review-branch`: run it only at the points above.
+
+Include the exact readiness response. If it still lists uncovered repairs, name
+each commit and how you verified it. Do not report that branch as `ready`.
 
 ## Key Configs
 
@@ -140,7 +165,7 @@ reported gaps. An isolated commit or staged review is not a branch checkpoint.
 
 ## Notes
 
-- After changing `src/**`, rebuild before running `node dist/cli.js`; the global binary and the dogfood hook do not pick up branch changes.
+- After changing `src/**`, rebuild before running `node dist/cli.js`; the global binary and the dogfood build do not pick up branch changes.
 - Run `pnpm run lint` before committing. Exercise changed CLI paths with the rebuilt binary in a disposable repository.
 
 ## Verification

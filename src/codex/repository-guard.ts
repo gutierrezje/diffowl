@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
 import { lstat, readlink, stat } from "node:fs/promises";
-import { join, posix, relative } from "node:path";
+import { dirname, posix, relative, resolve } from "node:path";
 import { execa } from "execa";
 import {
   type ChildEnvironment,
@@ -44,6 +44,38 @@ export type RepositoryStateOptions = {
   disposable?: boolean | undefined;
   signal?: AbortSignal;
 };
+
+export interface RepositoryCheckDeadline {
+  signal: AbortSignal;
+  clear: () => void;
+}
+
+/**
+ * Limits the repository check that follows a review. After a successful review, the check can use
+ * the rest of the review's deadline. Once the review has failed, or when it is stopped, the check
+ * has `cleanupMs` left to finish.
+ */
+export function startRepositoryCheckDeadline(options: {
+  review: AbortSignal;
+  failed: boolean;
+  cleanupMs: number;
+  error: Error;
+}): RepositoryCheckDeadline {
+  const check = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const start = () => {
+    timer ??= setTimeout(() => check.abort(options.error), options.cleanupMs);
+  };
+  if (options.failed || options.review.aborted) start();
+  else options.review.addEventListener("abort", start, { once: true });
+  return {
+    signal: check.signal,
+    clear: () => {
+      clearTimeout(timer);
+      options.review.removeEventListener("abort", start);
+    },
+  };
+}
 
 export async function captureRepositoryState(
   directory: string,
@@ -230,7 +262,8 @@ async function hashPath(
   signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
-  const absolutePath = join(directory, path);
+  // A preference file on another Windows drive has no relative path and stays absolute.
+  const absolutePath = resolve(directory, path);
   try {
     if (mode !== "content") {
       const stats = await lstat(absolutePath, { bigint: true });
@@ -239,9 +272,11 @@ async function hashPath(
       if (mode === "preferences" && stats.isSymbolicLink()) {
         const target = await stat(absolutePath, { bigint: true })
           .then(fileMetadata)
-          .catch((error: NodeJS.ErrnoException) => {
-            if (isMissingFile(error)) return error.code;
-            throw error;
+          .catch(async (error: NodeJS.ErrnoException) => {
+            if (!isMissingFile(error)) throw error;
+            if (process.platform !== "win32") return error.code;
+            const end = await followLinks(absolutePath, signal);
+            return (await isBlockedByFile(dirname(end), signal)) ? "ENOTDIR" : error.code;
           });
         metadata += `\0${target}`;
       }
@@ -257,9 +292,61 @@ async function hashPath(
     return digest(`other\0${status}\0${stats.mode}\0${stats.size}\0${stats.mtimeMs}`);
   } catch (error) {
     // A missing preference is valid, but a non-directory parent prevents loading it.
-    if (isMissingFile(error)) return digest(`${error.code}\0${status}`);
-    throw error;
+    if (!isMissingFile(error)) throw error;
+    const code =
+      mode === "preferences" && (await isBlockedByFile(dirname(absolutePath), signal))
+        ? "ENOTDIR"
+        : error.code;
+    return digest(`${code}\0${status}`);
   }
+}
+
+/**
+ * Returns where a chain of links ends on Windows, even if nothing is there. Elsewhere, resolving
+ * "missing/../name" as text can name a file that the system never reaches.
+ */
+async function followLinks(path: string, signal?: AbortSignal): Promise<string> {
+  const seen = new Set<string>();
+  let current = path;
+  while (!seen.has(current)) {
+    signal?.throwIfAborted();
+    seen.add(current);
+    try {
+      current = resolve(dirname(current), await readlink(current));
+    } catch (error) {
+      // EINVAL means that the path is not a link.
+      if (isMissingFile(error)) break;
+      if (error instanceof Error && "code" in error && error.code === "EINVAL") break;
+      throw error;
+    }
+  }
+  return current;
+}
+
+/**
+ * Returns whether a regular file takes the place of a directory or one of its parents. Windows
+ * reports ENOENT for a path below a regular file, where POSIX reports ENOTDIR.
+ */
+async function isBlockedByFile(
+  directory: string,
+  signal?: AbortSignal,
+  seen = new Set<string>(),
+): Promise<boolean> {
+  for (let current = directory; current !== dirname(current); current = dirname(current)) {
+    // Links can lead back to a directory that was already checked.
+    if (seen.has(current)) return false;
+    seen.add(current);
+    try {
+      return !(await stat(current)).isDirectory();
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    if (process.platform !== "win32") continue;
+    // A link that leads nowhere is also missing, but its target can be blocked.
+    const end = await followLinks(current, signal);
+    if (end !== current) return isBlockedByFile(end, signal, seen);
+  }
+  return false;
 }
 
 function fileMetadata(stats: BigIntStats): string {

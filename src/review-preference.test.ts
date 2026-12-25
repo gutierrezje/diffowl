@@ -1,23 +1,38 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
 import {
+  loadPublishPreferences,
   loadReviewPreferences,
   resetReviewBackendModel,
   resetReviewBackendPreference,
   resetReviewBackendReasoning,
+  savePublishPreferences,
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
+  saveReviewers,
 } from "./review-preference.js";
 
 const originalCwd = process.cwd();
 const tempDirs: string[] = [];
+const identity = ["-c", "user.name=DiffOwl Test", "-c", "user.email=test@example.test"];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   process.chdir(originalCwd);
   resetSharedDiffOwlDirForTests();
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
@@ -25,101 +40,215 @@ afterEach(async () => {
 });
 
 describe("review preferences", () => {
-  it("loads a legacy model-only preference as an explicit OpenCode selection", async () => {
-    const repo = await createRepo("diffowl-review-preference-legacy-");
-    await writeFile(join(repo, ".diffowl/preferences.yml"), "model: provider/legacy\n", "utf8");
+  it("moves the files DiffOwl 0.6 wrote into Git's directory and keeps every choice", async () => {
+    const repo = await createRepo("diffowl-review-preference-import-");
+    const local = join(repo, ".diffowl/preferences.yml");
+    const reviewers = join(repo, ".git/diffowl/reviewers.yml");
+    await writeFile(
+      local,
+      "backend: codex\nmodels:\n  - backend: codex\n    model: gpt-5.4\n    reasoning:\n      variant: high\n",
+    );
+    await mkdir(dirname(reviewers));
+    await writeFile(
+      reviewers,
+      "- backend: codex\n  model: sol\n- backend: claude\n  model: opus\n",
+    );
     process.chdir(repo);
+    const expected = {
+      selectedBackend: "codex",
+      models: [{ backend: "codex", model: "gpt-5.4", reasoning: { variant: "high" } }],
+      reviewers: [
+        { backend: "codex", model: "sol" },
+        { backend: "claude", model: "opus" },
+      ],
+    };
 
-    await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "legacy",
-      selectedBackend: "opencode",
-      models: [{ backend: "opencode", model: "provider/legacy" }],
-    });
-  });
-
-  it.each([
-    {
-      operation: "saving a backend",
-      mutate: () => saveReviewBackendPreference("codex"),
-      expected: {
-        kind: "current",
-        selectedBackend: "codex",
-        models: [{ backend: "opencode", model: "provider/legacy" }],
-      },
-      serialized: "backend: codex\nmodels:\n  - backend: opencode\n    model: provider/legacy\n",
-    },
-    {
-      operation: "saving another backend model",
-      mutate: () => saveReviewBackendModel("codex", "gpt-5.4"),
-      expected: {
-        kind: "current",
-        models: [
-          { backend: "opencode", model: "provider/legacy" },
-          { backend: "codex", model: "gpt-5.4" },
-        ],
-      },
-      serialized:
-        "models:\n  - backend: opencode\n    model: provider/legacy\n  - backend: codex\n    model: gpt-5.4\n",
-    },
-    {
-      operation: "saving reasoning",
-      mutate: () => saveReviewBackendReasoning("opencode", "thinking"),
-      expected: {
-        kind: "current",
-        models: [
-          {
-            backend: "opencode",
-            model: "provider/legacy",
-            reasoning: { variant: "thinking" },
-          },
-        ],
-      },
-      serialized:
-        "models:\n  - backend: opencode\n    model: provider/legacy\n    reasoning:\n      variant: thinking\n",
-    },
-  ])("migrates a legacy preference when $operation", async ({ mutate, expected, serialized }) => {
-    const repo = await createRepo("diffowl-review-preference-migrate-");
-    const path = join(repo, ".diffowl/preferences.yml");
-    await writeFile(path, "model: provider/legacy\n", "utf8");
-    process.chdir(repo);
-
-    await mutate();
+    // Concurrent hook and terminal reviews can both be the first to load after an upgrade.
+    await expect(Promise.all([loadReviewPreferences(), loadReviewPreferences()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
 
     await expect(loadReviewPreferences()).resolves.toEqual(expected);
-    await expect(readFile(path, "utf8")).resolves.toBe(serialized);
+    expect(existsSync(local)).toBe(false);
+    expect(existsSync(reviewers)).toBe(false);
   });
 
-  it.each([
-    { operation: "resetting the backend", mutate: () => resetReviewBackendPreference() },
-    { operation: "resetting another model", mutate: () => resetReviewBackendModel("codex") },
-    { operation: "resetting reasoning", mutate: () => resetReviewBackendReasoning("opencode") },
-  ])("migrates a legacy preference when $operation", async ({ mutate }) => {
-    const repo = await createRepo("diffowl-review-preference-migrate-reset-");
-    const path = join(repo, ".diffowl/preferences.yml");
-    await writeFile(path, "model: provider/legacy\n", "utf8");
+  it("keeps publishing choices apart from review choices", async () => {
+    const repo = await createRepo("diffowl-publish-preference-");
+    process.chdir(repo);
+    await expect(loadPublishPreferences()).resolves.toEqual({
+      auto: false,
+      includeFindings: false,
+    });
+
+    await savePublishPreferences({ auto: true });
+    await savePublishPreferences({ includeFindings: true });
+    await saveReviewBackendPreference("codex");
+    await resetReviewBackendPreference();
+    await expect(loadPublishPreferences()).resolves.toEqual({ auto: true, includeFindings: true });
+
+    // DiffOwl 0.7.0 rejects a file with this section, so turning both off removes it.
+    await savePublishPreferences({ auto: false, includeFindings: false });
+    await expect(
+      readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8"),
+    ).resolves.not.toContain("publish");
+  });
+
+  it("still loads review choices when the publishing section is invalid", async () => {
+    const repo = await createRepo("diffowl-publish-preference-invalid-");
+    process.chdir(repo);
+    await saveReviewBackendPreference("codex");
+    const path = join(repo, ".git/diffowl/preferences.yml");
+    await writeFile(path, `${await readFile(path, "utf8")}publish:\n  auto: sometimes\n`);
+    await expect(loadReviewPreferences()).resolves.toMatchObject({ selectedBackend: "codex" });
+    await expect(loadPublishPreferences()).resolves.toMatchObject({ auto: false });
+  });
+
+  it("imports a model-only file as an explicit OpenCode selection", async () => {
+    const repo = await createRepo("diffowl-review-preference-model-only-");
+    await writeFile(join(repo, ".diffowl/preferences.yml"), "model: provider/legacy\n");
     process.chdir(repo);
 
-    await mutate();
+    await saveReviewBackendModel("codex", "gpt-5.4");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
-      models: [{ backend: "opencode", model: "provider/legacy" }],
+      selectedBackend: "opencode",
+      models: [
+        { backend: "opencode", model: "provider/legacy" },
+        { backend: "codex", model: "gpt-5.4" },
+      ],
+      reviewers: [],
     });
-    await expect(readFile(path, "utf8")).resolves.toBe(
-      "models:\n  - backend: opencode\n    model: provider/legacy\n",
-    );
   });
 
-  it("removes the preference file when resetting the only legacy model", async () => {
-    const repo = await createRepo("diffowl-review-preference-migrate-empty-");
-    const path = join(repo, ".diffowl/preferences.yml");
-    await writeFile(path, "model: provider/legacy\n", "utf8");
+  it.each([".diffowl/preferences.yml", ".diffowl/Preferences.yml"])(
+    "ignores %s when a branch tracks it, even from a linked worktree's hook",
+    async (planted) => {
+      const repo = await createRepo("diffowl-review-preference-planted-");
+      const worktree = await addWorktree(repo);
+      await writeFile(join(repo, planted), "model: planted/model\n");
+      await execa("git", ["add", "--force", planted], { cwd: repo });
+      process.chdir(worktree);
+      // Git binds a linked worktree's hooks to that worktree, where the file is not tracked.
+      vi.stubEnv("GIT_DIR", join(repo, ".git/worktrees", basename(worktree)));
+
+      await expect(loadReviewPreferences()).resolves.toEqual({ models: [], reviewers: [] });
+      await saveReviewBackendPreference("claude");
+      await expect(loadReviewPreferences()).resolves.toMatchObject({ selectedBackend: "claude" });
+      await expect(readFile(join(repo, planted), "utf8")).resolves.toBe("model: planted/model\n");
+    },
+  );
+
+  it("keeps saved choices when a checkout writes and removes the earlier file", async () => {
+    const repo = await createRepo("diffowl-review-preference-checkout-");
     process.chdir(repo);
+    await saveReviewBackendPreference("claude");
+    await saveReviewers([{ backend: "claude", model: "opus" }]);
+    const saved = await loadReviewPreferences();
+    const commit = async (...args: string[]) => {
+      await execa("git", ["add", "--force", ...args], { cwd: repo });
+      await execa("git", [...identity, "commit", "-m", "change"], { cwd: repo });
+    };
+    await commit(".diffowl.yml");
+    await execa("git", ["checkout", "-b", "planted"], { cwd: repo });
+    await writeFile(join(repo, ".diffowl/preferences.yml"), "backend: cursor\n");
+    await commit(".diffowl/preferences.yml");
+
+    await expect(loadReviewPreferences()).resolves.toEqual(saved);
+    await execa("git", ["checkout", "main"], { cwd: repo });
+    await expect(loadReviewPreferences()).resolves.toEqual(saved);
+  });
+
+  it("leaves another repository's file alone when .diffowl links to it", async () => {
+    const other = await createRepo("diffowl-review-preference-link-target-");
+    const theirs = join(other, ".diffowl/preferences.yml");
+    await writeFile(theirs, "model: other/model\n");
+    const repo = await createRepo("diffowl-review-preference-link-");
+    await rm(join(repo, ".diffowl"), { recursive: true });
+    await symlink(join(other, ".diffowl"), join(repo, ".diffowl"), "junction");
+    process.chdir(repo);
+
+    await expect(loadReviewPreferences()).resolves.toEqual({ models: [], reviewers: [] });
+    await expect(readFile(theirs, "utf8")).resolves.toBe("model: other/model\n");
+  });
+
+  it("reports a Git failure instead of saving where a working Git would not look", async () => {
+    const repo = await createRepo("diffowl-review-preference-broken-git-");
+    process.chdir(repo);
+    await writeFile(join(repo, ".git/config"), "[broken\n");
+
+    await expect(saveReviewBackendPreference("codex")).rejects.toThrow("bad config");
+    expect(existsSync(join(repo, ".diffowl/preferences.yml"))).toBe(false);
+  });
+
+  it("does not bring back an earlier file after every choice is reset", async () => {
+    const repo = await createRepo("diffowl-review-preference-reset-all-");
+    process.chdir(repo);
+    await saveReviewBackendModel("opencode", "provider/local");
+    await writeFile(join(repo, ".diffowl/preferences.yml"), "model: provider/legacy\n");
 
     await resetReviewBackendModel("opencode");
 
-    await expect(loadReviewPreferences()).resolves.toEqual({ kind: "none", models: [] });
-    await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(loadReviewPreferences()).resolves.toEqual({ models: [], reviewers: [] });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still reads the earlier files when a sandbox makes Git's directory read-only",
+    async () => {
+      const repo = await createRepo("diffowl-review-preference-read-only-");
+      const local = join(repo, ".diffowl/preferences.yml");
+      await writeFile(local, "model: provider/legacy\n");
+      process.chdir(repo);
+      await chmod(join(repo, ".git"), 0o500);
+      try {
+        await expect(loadReviewPreferences()).resolves.toMatchObject({
+          models: [{ backend: "opencode", model: "provider/legacy" }],
+        });
+        expect(existsSync(local)).toBe(true);
+        await expect(saveReviewBackendPreference("codex")).rejects.toThrow();
+      } finally {
+        await chmod(join(repo, ".git"), 0o700);
+      }
+    },
+  );
+
+  it("keeps choices made before the project became a Git repository", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "diffowl-review-preference-no-git-")));
+    tempDirs.push(root);
+    await writeFile(join(root, ".diffowl.yml"), "rules: []\n");
+    process.chdir(root);
+    await saveReviewBackendPreference("codex");
+    await saveReviewers([{ backend: "claude", model: "opus" }]);
+    await execa("git", ["init"], { cwd: root });
+    resetSharedDiffOwlDirForTests();
+
+    await expect(loadReviewPreferences()).resolves.toEqual({
+      selectedBackend: "codex",
+      models: [],
+      reviewers: [{ backend: "claude", model: "opus" }],
+    });
+    expect(existsSync(join(root, ".git/diffowl/preferences.yml"))).toBe(true);
+  });
+
+  it("changes manual choices and the reviewer list without touching each other", async () => {
+    const repo = await createRepo("diffowl-review-preference-reviewers-");
+    process.chdir(repo);
+    await saveReviewBackendModel("codex", "gpt-5.4");
+    const path = await saveReviewBackendPreference("codex");
+    const manual = await readFile(path, "utf8");
+    const reviewers = [
+      { backend: "codex" as const, model: "sol" },
+      { backend: "codex" as const, model: "luna" },
+    ];
+
+    await saveReviewers(reviewers);
+    await resetReviewBackendPreference();
+    await saveReviewBackendPreference("codex");
+    await expect(loadReviewPreferences()).resolves.toMatchObject({ reviewers });
+    await saveReviewers([]);
+
+    await expect(readFile(path, "utf8")).resolves.toBe(manual);
   });
 
   it("stores discriminated model choices for both backends without overwriting either", async () => {
@@ -131,12 +260,12 @@ describe("review preferences", () => {
     const preferencePath = await saveReviewBackendPreference("codex");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       selectedBackend: "codex",
       models: [
         { backend: "opencode", model: "provider/local" },
         { backend: "codex", model: "gpt-5.4" },
       ],
+      reviewers: [],
     });
     await expect(readFile(preferencePath, "utf8")).resolves.toBe(
       [
@@ -162,7 +291,6 @@ describe("review preferences", () => {
     await saveReviewBackendPreference("claude");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       selectedBackend: "claude",
       models: [
         { backend: "opencode", model: "provider/local" },
@@ -170,6 +298,7 @@ describe("review preferences", () => {
         { backend: "cursor", model: "composer-2.5" },
         { backend: "claude", model: "claude-sonnet-4-5-20250929" },
       ],
+      reviewers: [],
     });
   });
 
@@ -183,11 +312,11 @@ describe("review preferences", () => {
     await resetReviewBackendPreference();
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       models: [
         { backend: "opencode", model: "provider/local" },
         { backend: "codex", model: "gpt-5.4" },
       ],
+      reviewers: [],
     });
   });
 
@@ -199,7 +328,6 @@ describe("review preferences", () => {
     await saveReviewBackendReasoning("opencode", "thinking");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       models: [
         {
           backend: "opencode",
@@ -207,16 +335,17 @@ describe("review preferences", () => {
           reasoning: { variant: "thinking" },
         },
       ],
+      reviewers: [],
     });
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toContain(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toContain(
       "reasoning:\n      variant: thinking",
     );
 
     await resetReviewBackendReasoning("opencode");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       models: [{ backend: "opencode", model: "provider/local" }],
+      reviewers: [],
     });
   });
 
@@ -247,8 +376,8 @@ describe("review preferences", () => {
     await saveReviewBackendModel("opencode", "provider/new");
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       models: [{ backend: "opencode", model: "provider/new" }],
+      reviewers: [],
     });
   });
 
@@ -273,23 +402,7 @@ describe("review preferences", () => {
 
   it("shares backend and model preferences between linked worktrees", async () => {
     const repo = await createRepo("diffowl-review-preference-worktree-");
-    await execa("git", ["add", ".diffowl.yml"], { cwd: repo });
-    await execa(
-      "git",
-      [
-        "-c",
-        "user.name=DiffOwl Test",
-        "-c",
-        "user.email=test@example.test",
-        "commit",
-        "-m",
-        "init",
-      ],
-      { cwd: repo },
-    );
-    const worktree = join(dirname(repo), `${basename(repo)}-worktree`);
-    await execa("git", ["worktree", "add", "--detach", worktree, "HEAD"], { cwd: repo });
-    tempDirs.push(worktree);
+    const worktree = await addWorktree(repo);
 
     process.chdir(worktree);
     await saveReviewBackendModel("codex", "gpt-5.4");
@@ -298,11 +411,11 @@ describe("review preferences", () => {
     process.chdir(repo);
 
     await expect(loadReviewPreferences()).resolves.toEqual({
-      kind: "current",
       selectedBackend: "codex",
       models: [{ backend: "codex", model: "gpt-5.4" }],
+      reviewers: [],
     });
-    await expect(readFile(join(repo, ".diffowl/preferences.yml"), "utf8")).resolves.toContain(
+    await expect(readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8")).resolves.toContain(
       "backend: codex",
     );
   });
@@ -310,15 +423,16 @@ describe("review preferences", () => {
   it("rejects unknown keys and duplicate backend model selections", async () => {
     const repo = await createRepo("diffowl-review-preference-strict-");
     process.chdir(repo);
+    await mkdir(join(repo, ".git/diffowl"));
     await writeFile(
-      join(repo, ".diffowl/preferences.yml"),
+      join(repo, ".git/diffowl/preferences.yml"),
       "model: provider/local\nunknown: true\n",
       "utf8",
     );
     await expect(loadReviewPreferences()).rejects.toThrow("Unrecognized key");
 
     await writeFile(
-      join(repo, ".diffowl/preferences.yml"),
+      join(repo, ".git/diffowl/preferences.yml"),
       [
         "models:",
         "  - backend: codex",
@@ -340,4 +454,13 @@ async function createRepo(prefix: string): Promise<string> {
   await writeFile(join(repo, ".diffowl.yml"), "rules: []\n", "utf8");
   await mkdir(join(repo, ".diffowl"), { recursive: true });
   return repo;
+}
+
+async function addWorktree(repo: string): Promise<string> {
+  await execa("git", ["add", ".diffowl.yml"], { cwd: repo });
+  await execa("git", [...identity, "commit", "-m", "init"], { cwd: repo });
+  const worktree = join(dirname(repo), `${basename(repo)}-worktree`);
+  tempDirs.push(worktree);
+  await execa("git", ["worktree", "add", "--detach", worktree, "HEAD"], { cwd: repo });
+  return worktree;
 }
