@@ -7,6 +7,21 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
+  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
+  temporary directory without agent configuration, and on Windows the default temporary
+  directory is inside your home directory. See the
+  [setup guide](docs/how-to.md#antigravity).
+
+### Fixed
+
+- Cancelling a commit or branch review while its temporary checkout is being created no
+  longer leaves a locked entry in `git worktree list`.
+- `diffowl backend` now says when it could not stop a process that `agy` started during the
+  version check, and exits with status 1. It previously reported Antigravity as unavailable.
+
 ## [0.7.0] - 2026-12-24
 
 DiffOwl can now show its review on your GitHub pull request. It also supports

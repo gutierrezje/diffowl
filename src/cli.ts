@@ -690,6 +690,7 @@ program
           process.exit(130);
         }
         process.exitCode = interruptExitCode ?? 130;
+        exitOnceWritten();
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -719,6 +720,17 @@ program
       process.exit(1);
     }
   });
+
+/**
+ * Exits soon after the output is written. A file lookup on an unreachable network drive cannot be
+ * cancelled, and would otherwise hold the process open for many seconds.
+ */
+function exitOnceWritten(): void {
+  const exitWithin = (ms: number) => setTimeout(() => process.exit(), ms).unref();
+  // A reader that stopped reading must not hold it open either.
+  exitWithin(REVIEW_INTERRUPT_FORCE_EXIT_MS);
+  process.stdout.write("", () => process.stderr.write("", () => exitWithin(1_000)));
+}
 
 function formatReviewProgress(event: ReviewProgressEvent): string {
   switch (event.type) {
@@ -1092,14 +1104,18 @@ program
     console.log(`${chalk.bold("Current backend:")} ${formatReviewBackend(backend)}`);
     console.log(`Preference source: ${source}`);
     console.log(`Model: ${model ?? "not selected"}`);
-    for (const { backend: runtimeBackend, version } of runtimes) {
+    for (const { backend: runtimeBackend, version, error } of runtimes) {
+      const status = version !== null ? `available (${version})` : "unavailable";
       console.log(
-        `${formatReviewBackend(runtimeBackend)} runtime: ${
-          version !== null ? `available (${version})` : "unavailable"
-        }`,
+        `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,
       );
+      if (error) {
+        console.error(chalk.red(`  ${error.message}`));
+        process.exitCode = 1;
+      }
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
+    exitOnceWritten();
   });
 
 const cursorCmd = program
