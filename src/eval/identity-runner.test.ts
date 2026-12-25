@@ -2,13 +2,14 @@ import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ReviewResult } from "../review/types.js";
 import type { ReviewFinding } from "../review/types.js";
 import type { EvalCase } from "./case-types.js";
 import { loadEvalCase } from "./corpus.js";
 import type { EvalIdentityStepContext } from "./identity-runner.js";
 import { runEvalIdentityTrial } from "./identity-runner.js";
+import type { EvalIdentityStepResult, EvalTrialResult } from "./runner-types.js";
 import { buildDiffowlGetFindingsForStep } from "./runner.js";
 
 let tempDirs: string[] = [];
@@ -71,120 +72,84 @@ function pipelineStep(
 }
 
 describe("runEvalIdentityTrial", () => {
-  it("persists the same fingerprint across steps as existing with a stable durable id", async () => {
+  describe("across two steps", () => {
+    let trial: EvalTrialResult;
+    let first: EvalIdentityStepResult;
+    let second: EvalIdentityStepResult;
+    const changedByStep: string[] = [];
     let stateDbSeen = false;
 
-    const evalCase = await createTwoStepCase();
-    const result = await runEvalIdentityTrial(
-      evalCase,
-      {},
-      {
-        getFindingsForStep: pipelineStep(
-          [[{ ...repeatedFinding, line: 4 }], [{ ...repeatedFinding, line: 18 }]],
-          async (ctx) => {
-            if (ctx.stepIndex === 1) {
-              await access(join(ctx.diffOwlDir, "state.db"));
-              stateDbSeen = true;
-            }
-          },
-        ),
-      },
-    );
+    // Each trial creates a repository and runs two reviews, so these tests share one.
+    beforeAll(async () => {
+      trial = await runEvalIdentityTrial(
+        await createTwoStepCase(),
+        {},
+        {
+          getFindingsForStep: pipelineStep(
+            [
+              [repeatedFinding, { ...repeatedFinding, line: 5 }],
+              // The repeated finding moves, so an ID reused by position would be wrong.
+              [otherFinding, { ...repeatedFinding, line: 18 }],
+            ],
+            async (ctx) => {
+              const { stdout } = await execa("git", ["diff", "--name-only", "HEAD~1", "HEAD"], {
+                cwd: ctx.workDir,
+              });
+              changedByStep.push(stdout);
+              if (ctx.stepIndex === 1) {
+                await access(join(ctx.diffOwlDir, "state.db"));
+                stateDbSeen = true;
+              }
+            },
+          ),
+        },
+      );
+      expect(trial.error).toBeUndefined();
+      expect(trial.identitySteps).toHaveLength(2);
+      first = trial.identitySteps![0]!;
+      second = trial.identitySteps![1]!;
+    }, 30_000);
 
-    expect(result.error).toBeUndefined();
-    expect(result.identitySteps).toHaveLength(2);
-    expect(result.identitySteps![0]?.classifications).toEqual(["new"]);
-    expect(result.identitySteps![1]?.classifications).toEqual(["existing"]);
-    expect(result.identitySteps![0]?.durableIds[0]).toBeDefined();
-    expect(result.identitySteps![1]?.durableIds[0]).toBe(result.identitySteps![0]?.durableIds[0]);
-    expect(result.identitySteps![0]?.fingerprints[0]).toBe(
-      result.identitySteps![1]?.fingerprints[0],
-    );
-    expect(result.findings[0]?.durable?.classification).toBe("existing");
-    expect(stateDbSeen).toBe(true);
-  });
+    it("persists the same fingerprint across steps as existing with a stable durable id", () => {
+      expect(first.classifications).toEqual(["new"]);
+      expect(second.classifications[1]).toBe("existing");
+      expect(first.durableIds[0]).toBeTruthy();
+      expect(second.durableIds[1]).toBe(first.durableIds[0]);
+      expect(second.fingerprints[1]).toBe(first.fingerprints[0]);
+      expect(trial.findings[1]?.durable?.classification).toBe("existing");
+      expect(stateDbSeen).toBe(true);
+    });
 
-  it("reviews only fixture changes in every step", async () => {
-    const evalCase = await createTwoStepCase();
-    const changedByStep: string[] = [];
-    const result = await runEvalIdentityTrial(
-      evalCase,
-      {},
-      {
-        getFindingsForStep: pipelineStep([[repeatedFinding], [repeatedFinding]], async (ctx) => {
-          const { stdout } = await execa("git", ["diff", "--name-only", "HEAD~1", "HEAD"], {
-            cwd: ctx.workDir,
-          });
-          changedByStep.push(stdout);
-        }),
-      },
-    );
+    it("reviews only fixture changes in every step", () => {
+      expect(changedByStep).toEqual(["src/repeated.ts", "src/repeated.ts"]);
+    });
 
-    expect(result.error).toBeUndefined();
-    expect(changedByStep).toEqual(["src/repeated.ts", "src/repeated.ts"]);
-  });
+    it("assigns distinct durable ids for different findings across steps", () => {
+      expect(second.classifications[0]).toBe("new");
+      expect(second.durableIds[0]).toBeTruthy();
+      expect(second.durableIds[0]).not.toBe(first.durableIds[0]);
+    });
 
-  it("assigns distinct durable ids for different findings across steps", async () => {
-    const evalCase = await createTwoStepCase();
-    const result = await runEvalIdentityTrial(
-      evalCase,
-      {},
-      {
-        getFindingsForStep: pipelineStep([[repeatedFinding], [otherFinding]]),
-      },
-    );
+    it("collapses colliding fingerprints the way a real review does", () => {
+      // The persist path deduplicates by fingerprint, so the graded step sees one
+      // finding — the same count a user would see in the report.
+      expect(first.findings).toHaveLength(1);
+      expect(first.fingerprints).toHaveLength(1);
+      expect(first.durableIds).toHaveLength(1);
+      expect(first.classifications).toHaveLength(1);
+      expect(first.findings[0]?.durable?.id).toBe(first.durableIds[0]);
 
-    expect(result.error).toBeUndefined();
-    expect(result.identitySteps).toHaveLength(2);
-    expect(result.identitySteps![0]?.classifications).toEqual(["new"]);
-    expect(result.identitySteps![1]?.classifications).toEqual(["new"]);
-    expect(result.identitySteps![0]?.durableIds[0]).not.toBe(
-      result.identitySteps![1]?.durableIds[0],
-    );
-  });
+      // The pre-dedup snapshot keeps both reported findings even though persistence
+      // merged them, so the scorer can tell "merged by persistence" apart from "the
+      // model never reported it".
+      expect(first.preDedupFindings?.map(({ line }) => line)).toEqual([4, 5]);
+    });
 
-  it("collapses colliding fingerprints the way a real review does", async () => {
-    const evalCase = await createTwoStepCase();
-    const duplicateA = { ...repeatedFinding, line: 4 };
-    const duplicateB = { ...repeatedFinding, line: 5 };
-    const result = await runEvalIdentityTrial(
-      evalCase,
-      {},
-      {
-        getFindingsForStep: pipelineStep([[duplicateA, duplicateB]]),
-      },
-    );
-
-    expect(result.error).toBeUndefined();
-    const first = result.identitySteps![0]!;
-    // The persist path deduplicates by fingerprint, so the graded step sees one
-    // finding — the same count a user would see in the report.
-    expect(first.findings).toHaveLength(1);
-    expect(first.fingerprints).toHaveLength(1);
-    expect(first.durableIds).toHaveLength(1);
-    expect(first.classifications).toHaveLength(1);
-    expect(first.findings[0]?.durable?.id).toBe(first.durableIds[0]);
-
-    // The pre-dedup snapshot keeps both reported findings even though persistence
-    // merged them, so the scorer can tell "merged by persistence" apart from "the
-    // model never reported it".
-    expect(first.preDedupFindings).toHaveLength(2);
-  });
-
-  it("carries the pre-dedup snapshot when reported findings have distinct fingerprints", async () => {
-    const evalCase = await createTwoStepCase();
-    const result = await runEvalIdentityTrial(
-      evalCase,
-      {},
-      {
-        getFindingsForStep: pipelineStep([[repeatedFinding, otherFinding]]),
-      },
-    );
-
-    expect(result.error).toBeUndefined();
-    // Nothing merged: the snapshot and the surviving findings are the same size.
-    expect(result.identitySteps![0]?.findings).toHaveLength(2);
-    expect(result.identitySteps![0]?.preDedupFindings).toHaveLength(2);
+    it("carries the pre-dedup snapshot when reported findings have distinct fingerprints", () => {
+      // Nothing merged: the snapshot and the surviving findings are the same size.
+      expect(second.findings).toHaveLength(2);
+      expect(second.preDedupFindings?.map(({ line }) => line)).toEqual([6, 18]);
+    });
   });
 
   it("rejects multi-step cases with staged target", async () => {
