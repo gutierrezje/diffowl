@@ -1440,6 +1440,186 @@ describe("diffowl CLI", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "persists and shows the cause when a shallow review receives a truncated diff",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-partial-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
+      await mkdir(join(repo, "src"));
+      const source = (value: number) =>
+        Array.from(
+          { length: 450 },
+          (_, index) => `export const declaration${String(index).padStart(3, "0")} = ${value};`,
+        ).join("\n") + "\n";
+      await writeFile(join(repo, "src/large.ts"), source(0), "utf8");
+      await commitAll(repo, "base");
+      await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+      await writeFile(join(repo, "src/large.ts"), source(1), "utf8");
+      await commitAll(repo, "large change");
+      const executable = await createMockCodexExecutable("diffowl-cli-codex-partial-wrapper-");
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: executable,
+        MOCK_APP_SERVER_MODE: "output-schema-default",
+        MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+      };
+      const runReview = (...args: string[]) =>
+        execa(process.execPath, [cliPath, "review", ...args], {
+          cwd: repo,
+          env,
+          reject: false,
+        });
+      const args = [
+        "--base",
+        "main",
+        "--depth",
+        "shallow",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+      ];
+
+      const json = await runReview(...args, "--format", "json");
+      expect(json.exitCode, json.stderr).toBe(0);
+      const document = z
+        .object({
+          review: z.object({ status: z.string(), target: z.object({ kind: z.string() }) }),
+          findings: z.array(z.json()),
+          diagnostics: z.array(z.string()),
+        })
+        .parse(JSON.parse(json.stdout));
+      expect(document.review).toMatchObject({ status: "resolved", target: { kind: "base" } });
+      const incomplete = document.diagnostics.filter((diagnostic) =>
+        diagnostic.startsWith("Review input is incomplete:"),
+      );
+      expect(incomplete).toHaveLength(1);
+      expect(incomplete[0]).toContain("render-diff-truncated=1");
+      expect(document.findings).toEqual([]);
+
+      const text = await runReview(...args);
+      expect(text.exitCode, text.stderr).toBe(0);
+      expect(text.stdout).toContain("Review scope: branch changes relative to main");
+      expect(text.stdout).toContain("Actionable findings: 0.");
+      expect(text.stdout).toContain(incomplete[0]!);
+
+      const hook = await runReview("--hook", ...args);
+      expect(hook.exitCode, hook.stderr).toBe(0);
+      expect(hook.stdout).toContain("Review scope: branch changes relative to main");
+      expect(hook.stdout).toContain("Actionable findings: 0.");
+      expect(hook.stdout).toContain("render-diff-truncated=1");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reports deferred and dismissed findings separately and keeps their bodies hidden",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-lifecycle-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
+      await writeFile(join(repo, "src.ts"), "export const value = 1;\n", "utf8");
+      await commitAll(repo, "base");
+      await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+      await writeFile(join(repo, "src.ts"), "export const value = 2;\n", "utf8");
+      await commitAll(repo, "change");
+      const executable = await createMockCodexExecutable("diffowl-cli-codex-lifecycle-wrapper-");
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: executable,
+        MOCK_APP_SERVER_MODE: "spike-marker",
+        MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+        MOCK_APP_SERVER_EVIDENCE: "export const value = 2;",
+      };
+      const run = (...args: string[]) =>
+        execa(process.execPath, [cliPath, ...args], { cwd: repo, env, reject: false });
+      const review = (...args: string[]) =>
+        run("review", "--base", "main", "--backend", "codex", "--model", "gpt-5-codex", ...args);
+
+      const first = await review("--format", "json");
+      expect(first.exitCode, first.stderr).toBe(0);
+      const firstFinding = z
+        .object({ findings: z.array(z.object({ id: z.string().nullable() })) })
+        .parse(JSON.parse(first.stdout)).findings[0];
+      const findingId = firstFinding?.id;
+      if (!findingId) {
+        throw new Error(
+          `Expected a durable finding ID: ${JSON.stringify(JSON.parse(first.stdout).findings)}`,
+        );
+      }
+      expect(findingId.startsWith("fnd_")).toBe(true);
+      const deferred = await run(
+        "findings",
+        "defer",
+        findingId,
+        "--reason",
+        "Needs a product decision.",
+        "--actor",
+        "agent",
+      );
+      expect(deferred.exitCode, deferred.stderr).toBe(0);
+
+      const deferredReview = await review();
+      expect(deferredReview.exitCode, deferredReview.stderr).toBe(0);
+      expect(deferredReview.stdout).toContain("Hidden findings: 1 deferred, 0 dismissed.");
+      expect(deferredReview.stdout).not.toContain("A useful finding.");
+      const verboseReview = await review("--verbose");
+      expect(verboseReview.exitCode, verboseReview.stderr).toBe(0);
+      expect(verboseReview.stdout).toContain("A useful finding.");
+      const readiness = await run("readiness", "--base", "main", "--format", "json");
+      expect(readiness.exitCode).toBe(1);
+      expect(JSON.parse(readiness.stdout)).toMatchObject({
+        blockers: { deferred: 1 },
+        blocking_findings: [{ id: findingId, status: "deferred" }],
+      });
+      await writeFile(join(repo, "src.ts"), "export const value = 2;\nexport const extra = 1;\n");
+      await execa("git", ["add", "src.ts"], { cwd: repo });
+      const staged = await run(
+        "review",
+        "--staged",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+      );
+      expect(staged.exitCode, staged.stderr).toBe(0);
+      expect(staged.stdout).toContain(`diffowl findings show ${findingId}`);
+      expect(staged.stdout).not.toContain("A useful finding.");
+      expect(staged.stdout).not.toContain("diffowl readiness");
+      const detail = await run("findings", "show", findingId, "--format", "json");
+      expect(detail.exitCode, detail.stderr).toBe(0);
+      expect(detail.stdout).toContain("A useful finding.");
+
+      const reopened = await run(
+        "findings",
+        "reopen",
+        findingId,
+        "--reason",
+        "The decision is made.",
+        "--actor",
+        "agent",
+      );
+      expect(reopened.exitCode, reopened.stderr).toBe(0);
+      const dismissed = await run(
+        "findings",
+        "dismiss",
+        findingId,
+        "--reason",
+        "Not actionable.",
+        "--actor",
+        "agent",
+      );
+      expect(dismissed.exitCode, dismissed.stderr).toBe(0);
+      const dismissedReview = await review("--format", "json");
+      expect(dismissedReview.exitCode, dismissedReview.stderr).toBe(0);
+      expect(JSON.parse(dismissedReview.stdout)).toMatchObject({
+        review: { status: "resolved" },
+        suppressed: { lifecycle: { deferred: 0, dismissed: 1 } },
+        diagnostics: expect.arrayContaining([
+          expect.stringContaining("Hidden findings: 0 deferred, 1 dismissed"),
+        ]),
+      });
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "runs the selected Codex adapter and reports its effective model",
     async () => {
       const repo = await createRepo("diffowl-cli-review-codex-");
@@ -1535,6 +1715,9 @@ describe("diffowl CLI", () => {
           },
         },
       );
+      expect(text.stdout).toContain("Review scope: last commit");
+      expect(text.stdout).toContain("Actionable findings: 0.");
+      expect(text.stdout).not.toContain("Review input is incomplete:");
       expect(text.stdout).toContain(
         "- warning outside.ts:1 Outside finding\n   high confidence\n   Should be filtered.",
       );
@@ -2004,7 +2187,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       );
 
       expect(result.stderr).toContain('Codex does not advertise model "gpt-6-luna"');
-      expect(result.stdout).toContain("No issues found. Clean commit!");
+      expect(result.stdout).toContain("Review scope: staged changes\nActionable findings: 0.");
     },
     30_000,
   );

@@ -444,6 +444,42 @@ describe("runReviewPipeline", () => {
     expect(outcome.kind === "completed" ? outcome.report.outsideChangedFiles : []).toEqual([stale]);
   });
 
+  it("persists an input-coverage diagnostic for a truncated required diff", async () => {
+    const snapshot = Object.assign(
+      makeSnapshot([codeFile()], { kind: "base", ref: "origin/main" }),
+      { targetCommit: "captured-head" },
+    );
+    snapshot.source = { ...snapshot.source, kind: "git-commit", sha: snapshot.targetCommit };
+    const deps = makeDeps(snapshot);
+    deps.captureReviewOperation = defaultReviewPipelineDeps.captureReviewOperation;
+    vi.mocked(deps.renderReviewContextDocument).mockReturnValue({
+      text: "context",
+      degradations: [{ code: "render-diff-truncated", count: 1 }],
+    });
+    vi.mocked(deps.persistCanonicalReview).mockImplementation(async (_dir, input) => ({
+      ...persisted,
+      diagnostics: input.diagnostics,
+    }));
+
+    const outcome = await runReviewPipeline(skipInput(deps.executor), deps);
+
+    expect(outcome.kind).toBe("completed");
+    expect(deps.persistCanonicalReview).toHaveBeenCalledWith(
+      "/repo/.diffowl",
+      expect.objectContaining({
+        diagnostics: [
+          expect.stringContaining("Review input is incomplete: render-diff-truncated=1"),
+        ],
+        coverage: { inputVerified: false, policySha256: expect.any(String) },
+      }),
+    );
+    if (outcome.kind === "completed") {
+      expect(outcome.report.diagnostics).toEqual([
+        expect.stringContaining("Review input is incomplete: render-diff-truncated=1"),
+      ]);
+    }
+  });
+
   it("preserves the selected executor's assignment and runtime provenance", async () => {
     const deps = makeDeps(makeSnapshot([codeFile()]));
     const selectedExecutor: AssignedReviewExecutor = {

@@ -31,6 +31,7 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Reviews now report incomplete input and its cause in diagnostics, and their text output names the reviewed scope and actionable finding count. Deferred and dismissed findings are counted separately.
 - Cancelling a commit or branch review while its temporary checkout is being created no
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the

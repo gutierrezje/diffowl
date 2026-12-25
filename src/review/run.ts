@@ -312,6 +312,14 @@ async function runReviewInCheckout(
   }
 
   const diagnostics = [...(input.initialDiagnostics ?? []), ...(report.diagnostics ?? [])];
+  const blockingDegradations = blockingContextDegradations(
+    operation.contextManifest.degradationCounts,
+  );
+  if (blockingDegradations.length > 0) {
+    const causes = blockingDegradations.map(({ code, count }) => `${code}=${count}`).join(", ");
+    const diagnostic = `Review input is incomplete: ${causes}. Findings cover only the available input.`;
+    if (!diagnostics.includes(diagnostic)) diagnostics.push(diagnostic);
+  }
   const confidenceFilter = deps.filterFindingsByConfidence(
     report.findings,
     input.config.min_confidence,
@@ -373,7 +381,7 @@ async function runReviewInCheckout(
         checkoutAfter.head === snapshot.targetCommit &&
         snapshot.source.kind === "git-commit" &&
         snapshot.source.sha === snapshot.targetCommit &&
-        blockingContextDegradations(operation.contextManifest.degradationCounts).length === 0,
+        blockingDegradations.length === 0,
     };
   }
 
