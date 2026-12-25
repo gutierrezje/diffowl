@@ -30,7 +30,13 @@ import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
 import { matchRewrittenHistory } from "./rewritten-history.js";
 import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
-import type { ReviewExecutionPhase } from "./execution-telemetry.js";
+import {
+  chooseReadinessFailure,
+  describeReadinessFailure,
+  executionFailure,
+  failureForHook,
+  type ReadinessFailure,
+} from "./readiness-failure.js";
 
 export interface ReadinessOptions {
   projectRoot: string;
@@ -89,29 +95,6 @@ export interface ReadinessResult {
   pre_existing_findings?: PreExistingFinding[];
   failure: ReadinessFailure | null;
   diagnostic: string | null;
-}
-
-export interface ReadinessFailure {
-  source: "execution" | "hook-queue";
-  kind: "failed-execution" | "abandoned-runner" | "missing-publication" | "failed-hook";
-  execution_id: string | null;
-  target: {
-    kind: "base" | "commit" | "last-commit" | "staged" | "hook";
-    base_commit: string | null;
-    merge_base_commit: string | null;
-    head_commit: string;
-  };
-  terminal_outcome:
-    | "running"
-    | "completed"
-    | "failed"
-    | "timed-out"
-    | "cancelled"
-    | "interrupted"
-    | null;
-  timestamp: string | null;
-  last_phase: ReviewExecutionPhase | null;
-  exit_code: number | null;
 }
 
 /** What the readiness snapshot holds about the branch beyond its blockers. */
@@ -420,10 +403,7 @@ async function inspectReadiness(options: ReadinessOptions) {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
         else {
-          failure = chooseReadinessFailure(
-            failure,
-            executionFailure(execution, "abandoned-runner", commit),
-          );
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
         }
       } else {
         const replaced = superseded(
@@ -433,18 +413,12 @@ async function inspectReadiness(options: ReadinessOptions) {
         );
         if (replaced) continue;
         if (execution.outcome !== "completed") {
-          failure = chooseReadinessFailure(
-            failure,
-            executionFailure(execution, "failed-execution", commit),
-          );
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
           continue;
         }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
         if (publication === undefined || publication.published !== 1) {
-          failure = chooseReadinessFailure(
-            failure,
-            executionFailure(execution, "missing-publication", commit),
-          );
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
@@ -542,103 +516,6 @@ async function inspectReadiness(options: ReadinessOptions) {
   } catch (error) {
     result.diagnostic = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
     return { result: withReason(result, "operational-error"), candidates, branch: null };
-  }
-}
-
-type ReadinessExecution = ReturnType<typeof readReadinessEvidence>["executions"][number];
-
-function executionFailure(
-  execution: ReadinessExecution,
-  kind: Exclude<ReadinessFailure["kind"], "failed-hook">,
-  commit: string,
-): ReadinessFailure {
-  return {
-    source: "execution",
-    kind,
-    execution_id: boundedExecutionId(execution.id),
-    target: {
-      kind: execution.input.targetKind,
-      base_commit: boundedCommitId(execution.input.baseCommit),
-      merge_base_commit: boundedCommitId(execution.input.mergeBaseCommit),
-      head_commit: commit,
-    },
-    terminal_outcome: execution.outcome,
-    timestamp: normalizeFailureTimestamp(execution.updatedAt),
-    last_phase: execution.telemetry?.terminal?.phase ?? execution.telemetry?.activePhase ?? null,
-    exit_code: null,
-  };
-}
-
-function failureForHook(commit: string, timestamp: string, exitCode: number): ReadinessFailure {
-  return {
-    source: "hook-queue",
-    kind: "failed-hook",
-    execution_id: null,
-    target: {
-      kind: "hook",
-      base_commit: null,
-      merge_base_commit: null,
-      head_commit: commit,
-    },
-    terminal_outcome: null,
-    timestamp: normalizeFailureTimestamp(timestamp),
-    last_phase: null,
-    exit_code: exitCode,
-  };
-}
-
-function chooseReadinessFailure(
-  current: ReadinessFailure | null,
-  candidate: ReadinessFailure,
-): ReadinessFailure {
-  if (current === null) return candidate;
-  if (
-    current.target.head_commit === candidate.target.head_commit &&
-    current.source !== candidate.source
-  )
-    return current.source === "execution" ? current : candidate;
-  const currentTimestamp = current.timestamp ?? "";
-  const candidateTimestamp = candidate.timestamp ?? "";
-  if (candidateTimestamp !== currentTimestamp) {
-    return candidateTimestamp > currentTimestamp ? candidate : current;
-  }
-  if (current.source !== candidate.source)
-    return current.source === "execution" ? current : candidate;
-  return candidate.target.head_commit < current.target.head_commit ? candidate : current;
-}
-
-function normalizeFailureTimestamp(value: string | null): string | null {
-  if (value === null) return null;
-  const milliseconds = Date.parse(value);
-  return Number.isFinite(milliseconds) ? new Date(milliseconds).toISOString() : null;
-}
-
-function boundedExecutionId(value: string): string | null {
-  return /^exe_[a-zA-Z0-9_-]{1,124}$/.test(value) ? value : null;
-}
-
-function boundedCommitId(value: string | null): string | null {
-  return value !== null && /^[0-9a-f]{40,64}$/.test(value) ? value : null;
-}
-
-function describeReadinessFailure(failure: ReadinessFailure): string {
-  const time = failure.timestamp ?? "unknown time";
-  const phase = failure.last_phase ?? "unknown phase";
-  const executionId = failure.execution_id ?? "unknown execution";
-  const base =
-    failure.target.kind === "base" && failure.target.base_commit !== null
-      ? ` from base ${failure.target.base_commit} (merge base ${failure.target.merge_base_commit ?? "unknown"})`
-      : "";
-  const target = `${failure.target.kind} target ${failure.target.head_commit}${base}`;
-  switch (failure.kind) {
-    case "failed-execution":
-      return `Review execution ${executionId} for ${target} ended with ${failure.terminal_outcome ?? "unknown outcome"} at ${time}; last phase: ${phase}.`;
-    case "abandoned-runner":
-      return `Review execution ${executionId} for ${target} was last reported running at ${time}; last phase: ${phase}. No live owner or terminal result is recorded.`;
-    case "missing-publication":
-      return `Review execution ${executionId} for ${target} completed at ${time}; last phase: ${phase}. No published review is recorded.`;
-    case "failed-hook":
-      return `Hook queue item for commit ${failure.target.head_commit} failed at ${time} with exit code ${failure.exit_code ?? "unknown"}. No execution ID or phase is available.`;
   }
 }
 

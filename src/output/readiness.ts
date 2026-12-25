@@ -54,11 +54,11 @@ function inspectFailureNextStep(failure: ReadinessResult["failure"]): string {
     case "failed-execution":
       return "Match the execution ID and last phase above to runner output. Repair the cause, retry the target if needed, then query again.";
     case "abandoned-runner":
-      return "No live owner or terminal result is recorded. Confirm the runner stays stopped, retry the target if needed, then query again.";
+      return "Confirm the runner stopped, retry the target if needed, then query again.";
     case "missing-publication":
       return "Inspect publication for the completed execution above. If no review was saved, retry its target and query again.";
     case "failed-hook":
-      return "Check diffowl hook status --format json for queue state and .diffowl/hook.log for output; status does not show the cause yet (see #247). Retry the commit if needed, then query again.";
+      return "Check diffowl hook status --format json for queue state and .diffowl/hook.log for output. Hook status does not show the cause yet (see #247). Retry the commit if needed, then query again.";
     case undefined:
       return "Inspect the failure evidence above, repair its cause, retry the target if needed, then query again.";
   }
