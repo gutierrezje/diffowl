@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { describe, expect, it, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
+import { duringFinalCheck } from "../codex/repository-guard.test-support.js";
 import type { DiffOwlConfig } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import {
@@ -100,6 +101,62 @@ describe("createCursorReviewExecutor", () => {
       expect(settled).toBe(true);
     } finally {
       spy.mockRestore();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a finished review when the final repository check outlasts the cleanup allowance", async () => {
+    const directory = await createRepository("slow-check");
+    const limits = holdTimeLimits();
+    // The cleanup allowance must not run yet. If it does, this ends it and stops the check.
+    duringFinalCheck(() => void limits.expire(CLEANUP_LIMIT_MS));
+    try {
+      await expect(
+        createFixtureExecutor("success").execute({
+          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        }),
+      ).resolves.toMatchObject({ review: { report: { findings: [] } } });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a finished review when the final repository check is running at the review deadline", async () => {
+    const directory = await createRepository("late-check");
+    const limits = holdTimeLimits();
+    duringFinalCheck(() => limits.expire(REVIEW_LIMIT_MS));
+    try {
+      await expect(
+        createFixtureExecutor("success").execute({
+          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        }),
+      ).resolves.toMatchObject({ review: { report: { findings: [] } } });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const directory = await createRepository("late-cancel");
+    const controller = new AbortController();
+    const limits = holdTimeLimits();
+    duringFinalCheck(async () => {
+      await limits.expire(REVIEW_LIMIT_MS);
+      controller.abort();
+    });
+    try {
+      await expect(
+        createFixtureExecutor("success").execute({
+          review: {
+            target: { kind: "staged" },
+            directory,
+            config,
+            depth: "default",
+            signal: controller.signal,
+          },
+        }),
+      ).rejects.toBeInstanceOf(ReviewCancelledError);
+    } finally {
       await rm(directory, { recursive: true, force: true });
     }
   });

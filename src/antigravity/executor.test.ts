@@ -1,10 +1,12 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
+import { duringFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { openStagedIndex } from "../git/diff.js";
 import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
@@ -517,24 +519,36 @@ describe("Antigravity review executor", () => {
     "allows a successful final repository check to use the review deadline",
     async () => {
       const setup = await repository();
-      const capture = repositoryGuard.captureRepositoryState;
-      let snapshots = 0;
-      const spy = vi
-        .spyOn(repositoryGuard, "captureRepositoryState")
-        .mockImplementation(async (...args) => {
-          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
-          return capture(...args);
-        });
-      try {
-        await expect(run(setup, "success")).resolves.toMatchObject({
-          review: { report: { summary: "Synthetic review" } },
-        });
-      } finally {
-        spy.mockRestore();
-      }
+      // Longer than the fixed 5 second cleanup allowance.
+      duringFinalCheck(() => delay(5_250));
+      await expect(run(setup, "success")).resolves.toMatchObject({
+        review: { report: { summary: "Synthetic review" } },
+      });
     },
     LONG_TEST_MS,
   );
+
+  it("allows a successful final repository check to finish just after the review deadline", async () => {
+    const setup = await repository();
+    const limits = holdTimeLimits();
+    duringFinalCheck(() => limits.expire(REVIEW_LIMIT_MS));
+    await expect(run(setup, "success")).resolves.toMatchObject({
+      review: { report: { summary: "Synthetic review" } },
+    });
+  });
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const setup = await repository();
+    const controller = new AbortController();
+    const limits = holdTimeLimits();
+    duringFinalCheck(async () => {
+      await limits.expire(REVIEW_LIMIT_MS);
+      controller.abort();
+    });
+    await expect(run(setup, "success", {}, { signal: controller.signal })).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
+  });
 
   it("checks for changes when cancelled during the final snapshot", async () => {
     const setup = await repository();

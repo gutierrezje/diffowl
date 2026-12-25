@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { duringFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewOptions } from "../review/types.js";
@@ -142,6 +143,47 @@ describe("Claude review executor", () => {
     const promise = execute(directory, "cleanup-failure");
     await expect(promise).rejects.toThrow("invalid protocol");
     await expect(promise).rejects.toThrow("Repository check failed");
+  });
+
+  it("keeps a finished review when the final repository check outlasts the cleanup allowance", async () => {
+    const directory = await repository();
+    const limits = holdTimeLimits();
+    // The cleanup allowance must not run yet. If it does, this ends it and stops the check.
+    duringFinalCheck(() => void limits.expire(CLEANUP_LIMIT_MS));
+    await expect(execute(directory, "success")).resolves.toMatchObject({
+      review: { sessionId: "claude-fixture-session" },
+    });
+  });
+
+  it("keeps a finished review when the final repository check is running at the review deadline", async () => {
+    const directory = await repository();
+    const limits = holdTimeLimits();
+    duringFinalCheck(() => limits.expire(REVIEW_LIMIT_MS));
+    await expect(execute(directory, "success")).resolves.toMatchObject({
+      review: { sessionId: "claude-fixture-session" },
+    });
+  });
+
+  it("reports cancellation during the final repository check", async () => {
+    const directory = await repository();
+    const controller = new AbortController();
+    duringFinalCheck(() => controller.abort());
+    await expect(execute(directory, "success", {}, controller.signal)).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
+  });
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const directory = await repository();
+    const controller = new AbortController();
+    const limits = holdTimeLimits();
+    duringFinalCheck(async () => {
+      await limits.expire(REVIEW_LIMIT_MS);
+      controller.abort();
+    });
+    await expect(execute(directory, "success", {}, controller.signal)).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
   });
 
   it("stops a hung CLI at the review deadline", async () => {

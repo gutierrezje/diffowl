@@ -1,22 +1,9 @@
-import type { EvalCaseMetrics } from "./metrics-types.js";
 import type {
   EvalCaseModeResultV1,
   EvalCaseResultV1,
   EvalResultsDocumentV1,
 } from "./report-types.js";
 import type { EvalGateResult, EvalGateThresholds } from "./gates-types.js";
-
-function primaryMetrics(doc: EvalResultsDocumentV1): EvalCaseMetrics[] {
-  if (doc.manifest.mode === "baseline") {
-    return doc.cases
-      .map((entry) => entry.baseline?.metrics)
-      .filter((metrics): metrics is EvalCaseMetrics => metrics !== undefined);
-  }
-
-  return doc.cases
-    .map((entry) => entry.diffowl?.metrics)
-    .filter((metrics): metrics is EvalCaseMetrics => metrics !== undefined);
-}
 
 function corpusMetrics(doc: EvalResultsDocumentV1) {
   if (doc.manifest.mode === "baseline") {
@@ -74,6 +61,18 @@ export function evaluateEvalGates(
   const failures: string[] = [];
   const aggregate = corpusMetrics(doc);
 
+  // The metrics leave failed trials out, so without this a mostly failed run could pass.
+  const failedCaseIds = doc.cases.flatMap((entry) => {
+    const trials = [...(entry.diffowl?.run.trials ?? []), ...(entry.baseline?.run.trials ?? [])];
+    return trials.filter((trial) => trial.error).map(() => entry.id);
+  });
+  if (failedCaseIds.length > 0) {
+    const noun = failedCaseIds.length === 1 ? "trial" : "trials";
+    failures.push(
+      `${failedCaseIds.length} ${noun} failed to run: ${[...new Set(failedCaseIds)].join(", ")}`,
+    );
+  }
+
   if (thresholds.min_precision !== undefined) {
     const precision = aggregate?.precision?.mean ?? null;
     if (precision === null || precision < thresholds.min_precision) {
@@ -100,15 +99,7 @@ export function evaluateEvalGates(
   }
 
   if (thresholds.min_empty_on_clean_rate !== undefined) {
-    const cleanCases = primaryMetrics(doc).filter((metrics) => metrics.category === "clean");
-    const emptyRates = cleanCases
-      .map((metrics) => metrics.emptyOnCleanRate)
-      .filter((rate): rate is number => rate !== null);
-    const emptyOnCleanRate =
-      emptyRates.length === 0
-        ? null
-        : emptyRates.reduce((sum, value) => sum + value, 0) / emptyRates.length;
-
+    const emptyOnCleanRate = aggregate?.emptyOnCleanRate ?? null;
     if (emptyOnCleanRate === null || emptyOnCleanRate < thresholds.min_empty_on_clean_rate) {
       failures.push(
         `empty-on-clean rate ${emptyOnCleanRate ?? "n/a"} is below minimum ${thresholds.min_empty_on_clean_rate}`,

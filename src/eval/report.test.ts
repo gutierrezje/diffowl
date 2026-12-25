@@ -254,6 +254,47 @@ describe("buildEvalReport", () => {
     },
   );
 
+  it("compares the modes only on cases that both completed", async () => {
+    const corpus = await loadEvalCorpus(corpusDir);
+    const bug = corpus.cases.find((entry) => entry.id === "missing-validation")!;
+    const clean = corpus.cases.find((entry) => entry.id === "harmless-trim")!;
+    const run = (
+      caseId: string,
+      mode: EvalCaseRunResult["mode"],
+      error?: string,
+    ): EvalCaseRunResult => ({
+      caseId,
+      mode,
+      trials: [{ ...makeTrial(caseId, [], 0, { mode }), ...(error ? { error } : null) }],
+    });
+    const document = await buildEvalReport({
+      corpus,
+      config: baseConfig,
+      options: {},
+      mode: "both",
+      trials: 1,
+      startedAt: "2026-06-29T00:00:00.000Z",
+      finishedAt: "2026-06-29T00:01:00.000Z",
+      versions: { diffowlVersion: "0.3.1", nodeVersion: "v22.14.0", backendVersion: null },
+      caseRuns: [
+        // Only DiffOwl completed this case, and it missed the finding.
+        {
+          evalCase: bug,
+          diffowl: run(bug.id, "diffowl"),
+          baseline: run(bug.id, "baseline", "timed out"),
+        },
+        {
+          evalCase: clean,
+          diffowl: run(clean.id, "diffowl"),
+          baseline: run(clean.id, "baseline"),
+        },
+      ],
+    });
+
+    expect(document.aggregate.diffowl?.recall?.mean).toBe(0.5);
+    expect(renderEvalSummary(document)).toContain("| Recall | 1.000 | 1.000 | 0.000 |");
+  });
+
   it("includes identity score in JSON when case tags declare an identity kind", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
     const evalCase = corpus.cases.find((entry) => entry.id === "harmless-trim");

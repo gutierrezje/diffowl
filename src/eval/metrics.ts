@@ -113,6 +113,11 @@ function aggregateStatSummaries(values: Array<StatSummary | null>): StatSummary 
   return computeStatSummary(means);
 }
 
+/** Averages the cases that have a value. A case has none when all its trials failed to run. */
+export function averageRate(rates: Array<number | null>): number | null {
+  return computeStatSummary(rates.filter((rate): rate is number => rate !== null))?.mean ?? null;
+}
+
 function computeLatencyMetrics(durationValues: number[]): EvalLatencyMetrics {
   return {
     p50: percentile(durationValues, 50),
@@ -164,14 +169,12 @@ export function computeCaseMetrics(
 
   const repeatedFpRate =
     caseScore.trials.length === 0
-      ? 0
+      ? null
       : caseScore.repeatedFalsePositives.length / caseScore.trials.length;
 
   const emptyOnCleanRate =
-    caseScore.category === "clean"
-      ? trialMetrics.length === 0
-        ? 0
-        : trialMetrics.filter((trial) => trial.emptyOnClean).length / trialMetrics.length
+    caseScore.category === "clean" && trialMetrics.length > 0
+      ? trialMetrics.filter((trial) => trial.emptyOnClean).length / trialMetrics.length
       : null;
 
   return {
@@ -200,17 +203,8 @@ function aggregateCategoryMetrics(
     precision: aggregateStatSummaries(caseMetrics.map((entry) => entry.precision)),
     recall: aggregateStatSummaries(caseMetrics.map((entry) => entry.recall)),
     fBeta: aggregateStatSummaries(caseMetrics.map((entry) => entry.fBeta)),
-    repeatedFpRate:
-      caseMetrics.length === 0
-        ? null
-        : caseMetrics.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / caseMetrics.length,
-    emptyOnCleanRate:
-      category === "clean"
-        ? caseMetrics.length === 0
-          ? null
-          : caseMetrics.reduce((sum, entry) => sum + (entry.emptyOnCleanRate ?? 0), 0) /
-            caseMetrics.length
-        : null,
+    repeatedFpRate: averageRate(caseMetrics.map((entry) => entry.repeatedFpRate)),
+    emptyOnCleanRate: averageRate(caseMetrics.map((entry) => entry.emptyOnCleanRate)),
   };
 }
 
@@ -225,20 +219,8 @@ export function computeCorpusMetrics(caseMetrics: EvalCaseMetrics[]): EvalCorpus
     precision: aggregateStatSummaries(caseMetrics.map((entry) => entry.precision)),
     recall: aggregateStatSummaries(caseMetrics.map((entry) => entry.recall)),
     fBeta: aggregateStatSummaries(caseMetrics.map((entry) => entry.fBeta)),
-    repeatedFpRate:
-      caseMetrics.length === 0
-        ? null
-        : caseMetrics.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / caseMetrics.length,
-    emptyOnCleanRate: (() => {
-      const cleanCases = caseMetrics.filter((entry) => entry.category === "clean");
-      if (cleanCases.length === 0) {
-        return null;
-      }
-      return (
-        cleanCases.reduce((sum, entry) => sum + (entry.emptyOnCleanRate ?? 0), 0) /
-        cleanCases.length
-      );
-    })(),
+    repeatedFpRate: averageRate(caseMetrics.map((entry) => entry.repeatedFpRate)),
+    emptyOnCleanRate: averageRate(caseMetrics.map((entry) => entry.emptyOnCleanRate)),
     latencyMs: computeLatencyMetrics(allTrials.map((trial) => trial.durationMs)),
     usage: computeUsageMetrics(allTrials),
     byCategory: categories

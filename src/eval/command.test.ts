@@ -11,6 +11,7 @@ import {
   selectEvalCases,
   type EvalCommandDependencies,
   type EvalCommandSpinner,
+  type RawEvalCliOptions,
 } from "./command.js";
 import {
   parseEvalOutputFormat,
@@ -142,6 +143,12 @@ describe("eval command parsing", () => {
 });
 
 describe("selectEvalCases", () => {
+  it("refuses to run a suite that has no cases yet", () => {
+    expect(() => selectEvalCases({ dir: "history", version: "empty", cases: [] }, [])).toThrow(
+      /No eval cases found under history/,
+    );
+  });
+
   it("returns all cases when no ids are provided", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
     expect(selectEvalCases(corpus, [])).toHaveLength(corpus.cases.length);
@@ -390,6 +397,121 @@ describe("runEvalCommand", () => {
     expect(stdout.join("")).toContain("Gates failed");
     expect(stdout.join("")).toContain("recall on must_detect cases");
     expect(stderr.join("")).not.toContain("recall on must_detect cases");
+  });
+
+  it("leaves failed trials out of the metrics and fails the gates", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "diffowl-eval-errors-"));
+    const gatePath = join(outDir, "gate.json");
+    await writeFile(gatePath, JSON.stringify({ min_precision: 0.7 }), "utf8");
+    const stdout: string[] = [];
+    const corpus = await loadEvalCorpus(corpusDir);
+    const failed = (caseId: string, trial: number) => ({
+      ...makeTrial(caseId, [], trial),
+      error: "quota exceeded",
+    });
+
+    const exitCode = await runEvalCommand(
+      {
+        corpus: corpusDir,
+        case: ["harmless-trim", "repeated-clean", "missing-validation"],
+        trials: "2",
+        gate: gatePath,
+        format: "json",
+      },
+      {
+        cwd: () => "/repo",
+        now: () => new Date("2026-06-29T12:00:00.000Z"),
+        loadCorpus: async () => corpus,
+        loadConfig: async () => baseConfig,
+        runCase: async (evalCase) => {
+          // One clean case never runs, the other reports a finding, and the bug is found once.
+          const finding =
+            evalCase.id === "missing-validation"
+              ? makeFinding("src/user.ts", 3, "Accepts an empty id")
+              : makeFinding("README.md", 1, "Noise");
+          const first =
+            evalCase.id === "harmless-trim"
+              ? failed(evalCase.id, 0)
+              : makeTrial(evalCase.id, [finding], 0);
+          return { caseId: evalCase.id, mode: "diffowl", trials: [first, failed(evalCase.id, 1)] };
+        },
+        readDiffOwlVersion: async () => "0.3.1",
+        getBackendVersion: async () => null,
+        stdoutWrite: (chunk) => stdout.push(chunk),
+        stderrWrite: () => {},
+        createSpinner: noopSpinner,
+      },
+    );
+
+    const document = parseEvalResultsDocument(parseEvalJson(stdout.join("")));
+    const metrics = (id: string) =>
+      document.cases.find((entry) => entry.id === id)?.diffowl?.metrics;
+    expect(metrics("missing-validation")?.recall?.values).toEqual([1]);
+    expect(metrics("harmless-trim")).toMatchObject({
+      precision: null,
+      repeatedFpRate: null,
+      emptyOnCleanRate: null,
+    });
+    expect(document.aggregate.diffowl).toMatchObject({
+      precision: { values: [1, 0] },
+      emptyOnCleanRate: 0,
+    });
+    expect(document.gates?.failures).toContain(
+      "4 trials failed to run: harmless-trim, missing-validation, repeated-clean",
+    );
+    expect(exitCode).toBe(1);
+  });
+
+  const preflightCases: Array<{ name: string; options: RawEvalCliOptions; message: string }> = [
+    { name: "a missing gate file", options: { gate: "missing.json" }, message: "ENOENT" },
+    { name: "an invalid gate file", options: { gate: "bad.json" }, message: "min_precision" },
+    { name: "a missing reference", options: { compare: "missing.json" }, message: "ENOENT" },
+    {
+      name: "a reference for other cases",
+      options: { compare: "reference.json", case: ["missing-validation"] },
+      message: "Case count mismatch",
+    },
+    {
+      name: "a reference for another corpus",
+      options: { compare: "old-corpus.json" },
+      message: "Corpus version mismatch",
+    },
+    {
+      name: "a comparison without DiffOwl results",
+      options: { compare: "reference.json", mode: "baseline" },
+      message: "--mode baseline",
+    },
+  ];
+  it.each(preflightCases)("rejects $name before any review runs", async ({ options, message }) => {
+    const dir = await mkdtemp(join(tmpdir(), "diffowl-eval-preflight-"));
+    const reference = await buildV1BaselineDocument();
+    const old = { ...reference, manifest: { ...reference.manifest, corpus_version: "old" } };
+    await writeFile(join(dir, "bad.json"), JSON.stringify({ min_precision: "high" }), "utf8");
+    await writeFile(join(dir, "reference.json"), JSON.stringify(reference), "utf8");
+    await writeFile(join(dir, "old-corpus.json"), JSON.stringify(old), "utf8");
+    const corpus = await loadEvalCorpus(corpusDir);
+    const runCase = vi.fn(async (evalCase: { id: string }) => makeRun(evalCase.id, []));
+    const fail = vi.fn();
+    const rawOptions: RawEvalCliOptions = { ...options, corpus: corpusDir, out: dir };
+    if (options.gate) rawOptions.gate = join(dir, options.gate);
+    if (options.compare) rawOptions.compare = join(dir, options.compare);
+
+    const exitCode = await runEvalCommand(rawOptions, {
+      cwd: () => "/repo",
+      now: () => new Date("2026-06-29T12:00:00.000Z"),
+      loadCorpus: async () => corpus,
+      loadConfig: async () => baseConfig,
+      runCase,
+      readDiffOwlVersion: async () => "0.3.1",
+      getBackendVersion: async () => null,
+      stdoutWrite: () => {},
+      stderrWrite: () => {},
+      createSpinner: () => ({ ...noopSpinner(), fail }),
+    });
+
+    expect(exitCode).toBe(1);
+    expect(fail).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(runCase).not.toHaveBeenCalled();
   });
 
   it("reports regressions without failing unless --fail-on-regression is set", async () => {

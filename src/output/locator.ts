@@ -32,6 +32,8 @@ export function resolveFindingIdFromCandidates(
   candidates: FindingRecord[],
 ): string {
   const trimmed = locator.trim();
+  // Every ID starts with an empty string, so a blank locator would match a lone finding.
+  if (!trimmed) throw new LocatorNotFoundError("Finding locator is blank.");
   const exact = candidates.find((finding) => finding.id === trimmed);
   if (exact) {
     return exact.id;

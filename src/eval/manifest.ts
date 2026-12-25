@@ -33,9 +33,12 @@ export async function buildEvalManifestCaseHashes(cases: EvalCase[]): Promise<Ev
   const hashes: EvalManifestCase[] = [];
 
   for (const evalCase of cases) {
-    const caseHashes = await hashCase(evalCase.dir);
+    const caseHashes = await hashCase(evalCase);
     hashes.push({
       id: evalCase.id,
+      ...(evalCase.source.kind === "history" && {
+        source: { kind: "history", commit: evalCase.source.commit },
+      }),
       case_json_hash: caseHashes.caseJsonHash,
       patch_hash: caseHashes.patchHash,
     });

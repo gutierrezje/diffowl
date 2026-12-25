@@ -24,11 +24,12 @@ import {
 } from "./repositories/review-executions.js";
 import { insertReviewOperation } from "./repositories/review-operations.js";
 import { insertReviewCoverage } from "./repositories/coverage.js";
-import type {
-  FindingCandidate,
-  ReconcileReviewFindingsResult,
-  ReviewExecutionRecord,
-  ReviewRecord,
+import {
+  SEVERITY_RANK,
+  type FindingCandidate,
+  type ReconcileReviewFindingsResult,
+  type ReviewExecutionRecord,
+  type ReviewRecord,
 } from "./types.js";
 
 interface PersistReviewOutputInput {
@@ -93,24 +94,18 @@ export function computeDiffHash(raw: string): string {
   return createHash("sha256").update(raw, "utf8").digest("hex");
 }
 
+/** Merges findings that quote the same code, keeping the most severe so none can hide it. */
 export function deduplicateReviewFindings(findings: ReviewFinding[]): ReviewFinding[] {
-  const seen = new Set<string>();
-  const deduped: ReviewFinding[] = [];
-
+  // Replacing a Map value keeps its position, so the report order does not change.
+  const kept = new Map<string | symbol, ReviewFinding>();
   for (const finding of findings) {
-    const fingerprint = computeFindingFingerprint(toFindingCandidate(finding));
-    if (fingerprint === null) {
-      deduped.push(finding);
-      continue;
+    const key = computeFindingFingerprint(toFindingCandidate(finding)) ?? Symbol("untracked");
+    const current = kept.get(key);
+    if (!current || SEVERITY_RANK[finding.severity] > SEVERITY_RANK[current.severity]) {
+      kept.set(key, finding);
     }
-    if (seen.has(fingerprint)) {
-      continue;
-    }
-    seen.add(fingerprint);
-    deduped.push(finding);
   }
-
-  return deduped;
+  return [...kept.values()];
 }
 
 export function toFindingCandidate(
@@ -304,17 +299,8 @@ async function persistReviewOutput(
 
       const identifiable: ReviewFinding[] = [];
       const untracked: ReviewFinding[] = [];
-      const symbolsByFingerprint = new Map<string, string | null>();
-      for (const [index, finding] of input.findings.entries()) {
-        if (computeFindingFingerprint(toFindingCandidate(finding)) === null) {
-          untracked.push(finding);
-        } else {
-          identifiable.push(finding);
-          const fingerprint = computeFindingFingerprint(toFindingCandidate(finding));
-          if (fingerprint && !symbolsByFingerprint.has(fingerprint)) {
-            symbolsByFingerprint.set(fingerprint, input.symbolKeys?.[index] ?? null);
-          }
-        }
+      for (const finding of input.findings) {
+        (isUntrackedFinding(finding) ? untracked : identifiable).push(finding);
       }
 
       const uniqueIdentifiable = deduplicateReviewFindings(identifiable);
@@ -322,13 +308,9 @@ async function persistReviewOutput(
       const reconcile = reconcileReviewFindings(
         state.db,
         review.id,
-        uniqueIdentifiable.map((finding) => {
-          const fingerprint = computeFindingFingerprint(toFindingCandidate(finding));
-          return toFindingCandidate(
-            finding,
-            fingerprint ? (symbolsByFingerprint.get(fingerprint) ?? null) : null,
-          );
-        }),
+        uniqueIdentifiable.map((finding) =>
+          toFindingCandidate(finding, input.symbolKeys?.[input.findings.indexOf(finding)] ?? null),
+        ),
       );
       const diagnostics = [...input.diagnostics];
       const lifecycleSummary = formatLifecycleSuppressedSummary(reconcile.suppressedCounts);
