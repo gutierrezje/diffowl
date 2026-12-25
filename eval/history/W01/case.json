@@ -1,0 +1,17 @@
+{
+  "id": "W01",
+  "category": "bug",
+  "language": "typescript",
+  "description": "If the parent disconnects during cleanup after a policy rejection, the Cursor worker can cancel the same run twice, even after disposal starts.",
+  "source": {
+    "kind": "history",
+    "commit": "6c0a6858eb66496474c4d01245cb31838237fd54"
+  },
+  "tags": ["holdout"],
+  "expected": [
+    {
+      "file": "src/cursor/worker.ts",
+      "line": 142
+    }
+  ]
+}

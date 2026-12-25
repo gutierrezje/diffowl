@@ -1,0 +1,17 @@
+{
+  "id": "B18",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The corpus loader accepts an empty base directory even though a patch fixture requires a nonempty base.",
+  "source": {
+    "kind": "history",
+    "commit": "1dd90efe6155f6cbea2cada2dd1977ef6ec5a0a1"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/eval/corpus.ts",
+      "line": 164
+    }
+  ]
+}

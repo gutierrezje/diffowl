@@ -1,0 +1,17 @@
+{
+  "id": "B12",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The completion check counts braces inside JSON strings, so a lone opening brace in quoted evidence can make a complete review look unfinished.",
+  "source": {
+    "kind": "history",
+    "commit": "69f3af1de2fc7e989f98fc7db9b8a7f47883faa4"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/opencode/client.ts",
+      "line": 474
+    }
+  ]
+}

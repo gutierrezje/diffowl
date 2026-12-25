@@ -1,7 +1,8 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseEvalCaseJson, validateEvalCaseSemantics } from "./case-types.js";
 import {
   applyCasePatch,
   applyCaseStep,
@@ -16,7 +17,7 @@ import {
 } from "./corpus.js";
 import { applyMaterializedEvalCaseStep, materializeEvalCaseRepo } from "./repo.js";
 import { assertCorpusMatchesManifest, loadCorpusManifest } from "./corpus-manifest.js";
-import type { EvalJsonObject, EvalJsonValue } from "./json-types.js";
+import { parseEvalJson, type EvalJsonObject, type EvalJsonValue } from "./json-types.js";
 
 const corpusDir = join(import.meta.dirname, "../../eval/corpus");
 const committedCaseIds = [
@@ -272,7 +273,42 @@ describe("corpus manifest", () => {
     const manifest = await loadCorpusManifest(
       join(import.meta.dirname, "../../eval/history-manifest.json"),
     );
-    await assertCorpusMatchesManifest(historyDir, manifest);
+    // CI checks out a shallow clone. Check the labels and bytes here without
+    // resolving commits. history.test.ts exercises Git resolution in full repos.
+    expect(await hashCorpus(historyDir)).toBe(manifest.version);
+    const entries = await readdir(historyDir, { withFileTypes: true });
+    const ids = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(ids).toEqual(manifest.cases);
+
+    const development = [
+      "B01",
+      "B02",
+      "B04",
+      "B05",
+      "B07",
+      "B09",
+      "B10",
+      "B11",
+      "B12",
+      "B13",
+      "B18",
+    ];
+    const holdouts = ["B16", "B17", "B19", "B23", "W01"];
+    expect(ids).toEqual([...development, ...holdouts].sort());
+    let findings = 0;
+    for (const id of ids) {
+      const text = await readFile(join(historyDir, id, "case.json"), "utf8");
+      const label = parseEvalCaseJson(parseEvalJson(text));
+      validateEvalCaseSemantics(label);
+      expect(label.id).toBe(id);
+      expect(label.source?.commit, id).toMatch(/^[a-f0-9]{40}$/);
+      expect(label.tags, id).toEqual([holdouts.includes(id) ? "holdout" : "development"]);
+      findings += label.expected.length;
+    }
+    expect(findings).toBe(19);
   });
 
   it("matches the pinned eval/corpus-manifest.json", async () => {

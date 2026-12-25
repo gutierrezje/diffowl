@@ -1,0 +1,21 @@
+{
+  "id": "B01",
+  "category": "bug",
+  "language": "typescript",
+  "description": "On Windows, a substring match in netstat can select a process on the wrong port. Startup can also proceed after the shutdown deadline while the old server still holds the port.",
+  "source": {
+    "kind": "history",
+    "commit": "cc63b74cd2def9bcfc2ff79c199f69f2c14dafe6"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/opencode/server.ts",
+      "line": 264
+    },
+    {
+      "file": "src/opencode/server.ts",
+      "line": 290
+    }
+  ]
+}

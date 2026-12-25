@@ -1,0 +1,17 @@
+{
+  "id": "B05",
+  "category": "bug",
+  "language": "typescript",
+  "description": "If the unhealthy listener exits between lookup and signal delivery, ESRCH aborts startup even when the port is free.",
+  "source": {
+    "kind": "history",
+    "commit": "b4e63cf15c0112026bdcbb91534d8c4ed0e7846b"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/opencode/server.ts",
+      "line": 246
+    }
+  ]
+}
