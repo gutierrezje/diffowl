@@ -1,31 +1,26 @@
-## Issue
+## Why
 
-Closes #
+<!-- What went wrong or was missing? What changes for users or the system?
+Link the issue here if there is one. -->
 
-## Outcome
+## How
 
-<!-- Describe the user-visible or system-level result, not a file list. -->
+<!-- Point reviewers to the core change first. Explain the key decision,
+the tradeoff, and what could go wrong. -->
 
-## Reviewer guide
+## Evidence
 
-<!-- Point reviewers to the core change first. Separate core logic from mechanical changes. -->
+<!-- Give exact commands, observed results, and any gaps. Link useful artifacts.
+Summarize the DiffOwl review and how you handled each finding. Include evidence
+for dismissals and link an issue for deferred work. -->
 
-- Start with:
-- Then check:
-- Risk:
+<!-- Include only the sections below that apply.
 
-## Verification
+## Release impact
 
-<!-- Include exact commands and observed results. Link durable artifacts when useful. -->
+Describe compatibility changes, new defaults, or upgrade steps.
 
-- [ ] Focused tests
-- [ ] Full lint, typecheck, and test suite when the change warrants it
-- [ ] DiffOwl full-branch review; every finding fixed or explicitly dispositioned
+## Follow-ups
 
-## Review dispositions
-
-<!-- Record what changed because of review and why any finding was dismissed or deferred. -->
-
-## Intentionally out of scope
-
-<!-- Name follow-ups so reviewers can judge this PR without reopening its boundary. -->
+Explain what remains outside this PR and link the relevant issues.
+-->
