@@ -317,6 +317,18 @@ it.runIf(process.platform === "win32")("starts only the native executable on Win
   }
 });
 
+it("does not pass on the other names Windows has for the user's profile", () => {
+  vi.stubEnv("HOMEDRIVE", "C:");
+  vi.stubEnv("HOMEPATH", "\\Users\\someone");
+  try {
+    const environment = antigravityEnvironment();
+    expect(environment).not.toHaveProperty("HOMEDRIVE");
+    expect(environment).not.toHaveProperty("HOMEPATH");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.runIf(process.platform === "win32")("passes on Windows variables whatever their case", () => {
   vi.stubEnv("PATH", undefined);
   vi.stubEnv("Path", "C:\\synthetic");

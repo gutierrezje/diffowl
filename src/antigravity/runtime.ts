@@ -111,8 +111,6 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
     "LANG",
     "TERM",
     "USERPROFILE",
-    "HOMEDRIVE",
-    "HOMEPATH",
     "PATHEXT",
     "SystemRoot",
     "WINDIR",
