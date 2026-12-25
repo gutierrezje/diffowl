@@ -1655,13 +1655,14 @@ serverCmd
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
+    const cliVersion = await getInstalledOpencodeVersion();
     if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
+      if (cliVersion) warnIfOpenCodeTooOld(cliVersion);
       return;
     }
 
     console.log(chalk.green(`✓ Server running on port ${config.server.port}`));
-    const cliVersion = await getInstalledOpencodeVersion();
     if (health.version) {
       console.log(`  Server version: ${health.version}`);
     }
