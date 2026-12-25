@@ -145,6 +145,7 @@ describe("Claude review executor", () => {
     { name: "is running at the review deadline", timeout: 3, closeMs: 5_000, checkMs: 3_100 },
   ])(
     "keeps a finished review when the final repository check $name",
+    { timeout: 20_000 },
     async ({ timeout, closeMs, checkMs }) => {
       const directory = await repository();
       const spy = slowFinalCheck(checkMs);
@@ -172,18 +173,22 @@ describe("Claude review executor", () => {
     }
   });
 
-  it("reports cancellation during the final repository check after the review deadline", async () => {
-    const directory = await repository();
-    const controller = new AbortController();
-    const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
-    try {
-      await expect(execute(directory, "success", {}, controller.signal, 3)).rejects.toBeInstanceOf(
-        ReviewCancelledError,
-      );
-    } finally {
-      spy.mockRestore();
-    }
-  });
+  it(
+    "reports cancellation during the final repository check after the review deadline",
+    { timeout: 20_000 },
+    async () => {
+      const directory = await repository();
+      const controller = new AbortController();
+      const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
+      try {
+        await expect(
+          execute(directory, "success", {}, controller.signal, 3),
+        ).rejects.toBeInstanceOf(ReviewCancelledError);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 
   it("uses one total deadline for a hung review", async () => {
     const directory = await repository();

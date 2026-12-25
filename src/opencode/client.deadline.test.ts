@@ -16,13 +16,14 @@ describe("OpenCode session permissions", () => {
     { server: { version: "1.2.27" }, message: "OpenCode 1.3.0 or later" },
     { server: { version: null }, message: "OpenCode 1.3.0 or later" },
     { server: { ignorePermissions: true }, message: "read-only permissions" },
-  ])("sends nothing to a server with $server", async ({ server, message }) => {
+    // On Windows, the first connection in this file also starts PowerShell, which can take 5 s.
+  ])("sends nothing to a server with $server", { timeout: 30_000 }, async ({ server, message }) => {
     const onPrompt = vi.fn((response: ServerResponse) => json(response, true));
     const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ...server });
     try {
       const config = DiffOwlConfigSchema.parse({
         server: { port: fixture.port, auto_start: false },
-        timeout: 5,
+        timeout: 20,
       });
       await expect(
         createOpenCodeReviewExecutor(assignment).execute({

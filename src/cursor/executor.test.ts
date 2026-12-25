@@ -107,49 +107,57 @@ describe("createCursorReviewExecutor", () => {
       closeTimeoutMs: 5_000,
       checkMs: 3_100,
     },
-  ])("keeps a finished review when the final repository check $name", async (limits) => {
-    const directory = await createRepository("slow-check");
-    const spy = slowFinalCheck(limits.checkMs);
-    try {
-      await expect(
-        createFixtureExecutor("success", undefined, {
-          closeTimeoutMs: limits.closeTimeoutMs,
-        }).execute({
-          review: {
-            target: { kind: "staged" },
-            directory,
-            config: { ...config, timeout: limits.timeout },
-            depth: "default",
-          },
-        }),
-      ).resolves.toMatchObject({ review: { report: { findings: [] } } });
-    } finally {
-      spy.mockRestore();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+  ])(
+    "keeps a finished review when the final repository check $name",
+    { timeout: 20_000 },
+    async (limits) => {
+      const directory = await createRepository("slow-check");
+      const spy = slowFinalCheck(limits.checkMs);
+      try {
+        await expect(
+          createFixtureExecutor("success", undefined, {
+            closeTimeoutMs: limits.closeTimeoutMs,
+          }).execute({
+            review: {
+              target: { kind: "staged" },
+              directory,
+              config: { ...config, timeout: limits.timeout },
+              depth: "default",
+            },
+          }),
+        ).resolves.toMatchObject({ review: { report: { findings: [] } } });
+      } finally {
+        spy.mockRestore();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
-  it("reports cancellation during the final repository check after the review deadline", async () => {
-    const directory = await createRepository("late-cancel");
-    const controller = new AbortController();
-    const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
-    try {
-      await expect(
-        createFixtureExecutor("success").execute({
-          review: {
-            target: { kind: "staged" },
-            directory,
-            config: { ...config, timeout: 3 },
-            depth: "default",
-            signal: controller.signal,
-          },
-        }),
-      ).rejects.toBeInstanceOf(ReviewCancelledError);
-    } finally {
-      spy.mockRestore();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+  it(
+    "reports cancellation during the final repository check after the review deadline",
+    { timeout: 20_000 },
+    async () => {
+      const directory = await createRepository("late-cancel");
+      const controller = new AbortController();
+      const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
+      try {
+        await expect(
+          createFixtureExecutor("success").execute({
+            review: {
+              target: { kind: "staged" },
+              directory,
+              config: { ...config, timeout: 3 },
+              depth: "default",
+              signal: controller.signal,
+            },
+          }),
+        ).rejects.toBeInstanceOf(ReviewCancelledError);
+      } finally {
+        spy.mockRestore();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("honors an already-aborted review before starting a worker", async () => {
     const controller = new AbortController();
