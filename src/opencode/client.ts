@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { createOpencodeClient } from "@opencode-ai/sdk";
+import { isDeepStrictEqual } from "node:util";
+import { createOpencodeClient, type SessionCreateData } from "@opencode-ai/sdk";
 import type { VerifiedTransport } from "./connection.js";
 import { z } from "zod";
 import { resolveReviewPrompts } from "../review/prompt.js";
@@ -11,10 +12,11 @@ import {
   type ReviewTextSource,
 } from "./settlement.js";
 import {
-  buildToolPolicy,
   extractPermissionRequestFromPayload,
   replyToPermissionRequest,
+  sessionPermissions,
   type PermissionRequest,
+  type SessionPermissionRule,
 } from "./tools.js";
 import { parseProviderPayload, type ProviderResponseInput } from "./provider-payload.js";
 import { isQuotaOrRateLimitError } from "./quota.js";
@@ -41,7 +43,7 @@ import {
   type SessionResponseInput,
   nonEmptyString,
 } from "./wire.js";
-export { buildToolPolicy, extractPermissionRequest } from "./tools.js";
+export { extractPermissionRequest } from "./tools.js";
 export { getAvailableModels } from "./models.js";
 export { isQuotaOrRateLimitError };
 import {
@@ -56,10 +58,13 @@ import { aggregateReviewUsage, parseAssistantUsage } from "../review/usage.js";
 type OpencodeDirectoryOptions = { query: { directory: string } };
 type OpenCodeClient = ReturnType<typeof createOpencodeClient>;
 type ProviderClient = { provider?: { list?: () => Promise<ProviderResponseInput> } };
+/** OpenCode accepts `permission` here, but the v1 SDK types leave it out. */
+type OpenCodeSessionBody = NonNullable<SessionCreateData["body"]> & {
+  permission: SessionPermissionRule[];
+};
 type OpenCodePromptBody = {
   system?: string;
   model: { providerID: string; modelID: string };
-  tools: Record<string, boolean>;
   variant?: string;
   parts: Array<{ type: "text"; text: string }>;
 };
@@ -84,7 +89,10 @@ const StoredAssistantModelSchema = z.object({
   info: z.object({ providerID: z.string().min(1), modelID: z.string().min(1) }),
 });
 const ErrorDataSchema = z.object({ message: BoundaryValueSchema.optional() });
-const SessionDataSchema = z.object({ id: BoundaryValueSchema.optional() });
+const SessionDataSchema = z.object({
+  id: BoundaryValueSchema.optional(),
+  permission: BoundaryValueSchema.optional(),
+});
 
 type OpenCodeEvent =
   | { type: "permission"; request: PermissionRequest }
@@ -310,18 +318,18 @@ export async function runReview(
 
   // Create a new session for this review
   const sessionStart = performance.now();
+  const sessionBody: OpenCodeSessionBody = { permission: sessionPermissions(depth) };
   const session = await withOpenCodeDiagnostics("session-create", { port }, () =>
     client.session.create({
       ...directoryOptions,
-      body: {},
+      body: sessionBody,
       signal,
     }),
   );
   const sessionId = extractSessionId(session);
+  assertSessionPermissions(session, sessionBody.permission);
   recordTiming(timings, onProgress, "session-create", "OpenCode session creation", sessionStart);
   onProgress?.({ type: "session", message: "Created review session.", sessionId });
-
-  const tools = buildToolPolicy(depth);
 
   // Build the review prompt
   const promptStart = performance.now();
@@ -591,7 +599,6 @@ export async function runReview(
   const sendPrompt = async (text: string, phase: "prompt-send" | "schema-retry-send") => {
     const body: OpenCodePromptBody = {
       model: { providerID, modelID },
-      tools,
       parts: [{ type: "text", text }],
     };
     if (phase === "prompt-send") body.system = system;
@@ -989,6 +996,19 @@ export function handledAwaitable<T>(promise: Promise<T>): Promise<T> {
     // terminating if it rejects before the later await is attached.
   });
   return promise;
+}
+
+/** Checked before any review content is sent. OpenCode versions before 1.0.224 ignore the rules. */
+function assertSessionPermissions(
+  response: SessionResponseInput,
+  expected: SessionPermissionRule[],
+): void {
+  const session = SessionDataSchema.safeParse(SessionResponseSchema.parse(response).data);
+  if (!isDeepStrictEqual(session.data?.permission, expected)) {
+    throw new Error(
+      "OpenCode did not apply the review's read-only permissions. Upgrade OpenCode, then restart its server with `diffowl server stop && diffowl server start`.",
+    );
+  }
 }
 
 export function extractSessionId(response: SessionResponseInput): string {

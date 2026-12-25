@@ -9,6 +9,27 @@ import { assignment, json, startServer, type SendEvent } from "./client.test-sup
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("OpenCode session permissions", () => {
+  it("sends nothing to a server that did not apply the review's permissions", async () => {
+    const onPrompt = vi.fn();
+    const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ignorePermissions: true });
+    try {
+      const config = DiffOwlConfigSchema.parse({
+        server: { port: fixture.port, auto_start: false },
+        timeout: 5,
+      });
+      await expect(
+        createOpenCodeReviewExecutor(assignment).execute({
+          review: { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
+        }),
+      ).rejects.toThrow("Upgrade OpenCode");
+      expect(onPrompt).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 describe("OpenCode review deadline", () => {
   it.each([false, true])("performs the final read with user cancellation = %s", async (cancel) => {
     const deadline = new AbortController();

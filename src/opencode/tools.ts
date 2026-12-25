@@ -27,13 +27,26 @@ export interface PermissionRequest {
   title?: string;
 }
 
+export interface SessionPermissionRule {
+  permission: string;
+  pattern: string;
+  action: "allow" | "deny";
+}
+
 /**
- * OpenCode turns each entry into a permission rule, and the last rule that matches a tool wins. The
- * wildcard comes first so it also covers MCP and plugin tools, which `tool.ids` does not list.
+ * The last rule that matches decides. The first one covers every other tool, including those from
+ * MCP servers and plugins. OpenCode checks MCP resources as `read`, so they need a rule of their own.
  */
-export function buildToolPolicy(depth: ReviewContextDepth) {
-  const allowed = depth !== "shallow";
-  return { "*": false, glob: allowed, grep: allowed, read: allowed };
+export function sessionPermissions(depth: ReviewContextDepth): SessionPermissionRule[] {
+  const denyAll: SessionPermissionRule = { permission: "*", pattern: "*", action: "deny" };
+  if (depth === "shallow") return [denyAll];
+  return [
+    denyAll,
+    { permission: "glob", pattern: "*", action: "allow" },
+    { permission: "grep", pattern: "*", action: "allow" },
+    { permission: "read", pattern: "*", action: "allow" },
+    { permission: "read", pattern: "mcp:*", action: "deny" },
+  ];
 }
 
 export async function replyToPermissionRequest(

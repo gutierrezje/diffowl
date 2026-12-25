@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createVerifiedTransport } from "./connection.js";
 import {
-  buildToolPolicy,
   extractPermissionRequest,
   extractSessionId,
   extractSessionMessageResult,
@@ -14,6 +13,8 @@ import {
   releaseDirectory,
   resolveReasoningVariant,
 } from "./client.js";
+import type { ReviewContextDepth } from "../config.js";
+import { sessionPermissions } from "./tools.js";
 
 describe("normalizeOpenCodeEvent", () => {
   it("normalizes handled SDK event envelopes", () => {
@@ -376,27 +377,41 @@ describe("resolveReasoningVariant", () => {
   });
 });
 
-describe("buildToolPolicy", () => {
-  // OpenCode turns each entry into a permission rule, and the last rule that matches a tool wins.
-  const offered = (policy: Record<string, boolean>, tool: string) =>
-    Object.entries(policy)
+describe("sessionPermissions", () => {
+  // As in OpenCode, the last rule that matches decides, and a pattern can end in a wildcard.
+  const action = (depth: ReviewContextDepth, permission: string, target: string) =>
+    [...sessionPermissions(depth)]
       .reverse()
-      .find(([name]) => name === "*" || name === tool)?.[1] ?? true;
+      .find(
+        (rule) =>
+          ["*", permission].includes(rule.permission) &&
+          (rule.pattern.endsWith("*")
+            ? target.startsWith(rule.pattern.slice(0, -1))
+            : target === rule.pattern),
+      )?.action ?? "ask";
 
-  // The user's MCP and plugin tools can have any name, and OpenCode does not list them.
-  const otherTools = ["bash", "edit", "write", "apply_patch", "task", "webfetch", "github_push"];
+  // OpenCode checks MCP resources as `read`. MCP and plugin tools can have any name.
+  const denied: Array<[string, string]> = [
+    ["read", "mcp:github:secret://token"],
+    ["read", "mcp:github:*"],
+    ...["bash", "edit", "task", "webfetch", "external_directory", "github_push"].map(
+      (permission): [string, string] => [permission, "*"],
+    ),
+  ];
+  const repositoryAccess = ["read", "grep", "glob"];
 
-  it("disables every tool in shallow mode", () => {
-    const policy = buildToolPolicy("shallow");
-    for (const tool of ["read", "grep", "glob", ...otherTools]) {
-      expect(offered(policy, tool), tool).toBe(false);
-    }
+  it("denies everything in shallow mode", () => {
+    for (const permission of repositoryAccess)
+      expect(action("shallow", permission, "src/a.ts"), permission).toBe("deny");
+    for (const [permission, target] of denied)
+      expect(action("shallow", permission, target), `${permission} ${target}`).toBe("deny");
   });
 
-  it("allows only read and search tools in default mode", () => {
-    const policy = buildToolPolicy("default");
-    for (const tool of ["read", "grep", "glob"]) expect(offered(policy, tool), tool).toBe(true);
-    for (const tool of otherTools) expect(offered(policy, tool), tool).toBe(false);
+  it("allows only reading and searching files in default mode", () => {
+    for (const permission of repositoryAccess)
+      expect(action("default", permission, "src/a.ts"), permission).toBe("allow");
+    for (const [permission, target] of denied)
+      expect(action("default", permission, target), `${permission} ${target}`).toBe("deny");
   });
 });
 

@@ -14,9 +14,13 @@ export const assignment = createSingleReviewAssignment(
   { kind: "backend-default" },
 );
 
+const SessionBodySchema = z.object({ permission: z.array(z.record(z.string(), z.string())) });
+
 export async function startServer(options: {
   onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
   onAbort?: () => void;
+  /** Act like an OpenCode version that does not know session permissions. */
+  ignorePermissions?: boolean;
   onMessages: (response: ServerResponse, promptId: string, sendEvent: SendEvent) => void;
 }) {
   let eventStream: ServerResponse | undefined;
@@ -35,7 +39,16 @@ export async function startServer(options: {
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.write(": connected\n\n");
     } else if (path === "/session") {
-      json(response, { id: "session" });
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => (body += chunk));
+      request.on("end", () => {
+        const { permission } = SessionBodySchema.parse(JSON.parse(body));
+        json(
+          response,
+          options.ignorePermissions ? { id: "session" } : { id: "session", permission },
+        );
+      });
     } else if (path === "/session/session/prompt_async") {
       let body = "";
       request.setEncoding("utf8");
