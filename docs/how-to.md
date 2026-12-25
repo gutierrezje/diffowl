@@ -58,11 +58,32 @@ The model can be an alias such as `sonnet` or a full model ID. See the [Claude a
 
 ### Antigravity
 
-Antigravity reviews require macOS or Linux and a trusted installation of `agy`. DiffOwl starts the CLI in its own POSIX process group and checks that the group is empty before accepting a review. It cannot track helpers that detach into a separate session. Windows lacks the required process groups.
+Antigravity reviews require a trusted installation of `agy`. DiffOwl checks that the CLI left nothing running before it accepts a review. On macOS and Linux it checks the CLI’s process group, so it cannot track helpers that detach into a separate session. On Windows it runs the CLI in a Job Object, so Windows tracks every process the CLI starts and stops them all when the command ends or you cancel. This adds about a second for each `agy` command, usually three per review. A helper that a Windows service starts for the CLI, such as a scheduled task, is not tracked.
+
+On Windows, the directory that contains `agy.exe` must be on `PATH`, or `DIFFOWL_ANTIGRAVITY_EXECUTABLE` must hold the full path of that file. DiffOwl runs that file directly and does not use a wrapper such as `agy.cmd`, even if `agy` works in your terminal.
 
 Use a clean profile. The CLI can discover global hooks, MCP servers, plugins, rules and skills even outside the repository. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched.
 
-Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32.
+It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. On Windows the default temporary directory is inside your home directory, so a `.agents` folder there blocks reviews. To review without changing your own profile, point `USERPROFILE`, `TEMP` and `TMP` at clean directories outside your home directory for that terminal. Windows keeps the `agy` sign-in when `USERPROFILE` changes.
+
+DiffOwl puts copies of the code under review in the temporary directory, and other users of the computer can read a new folder in `C:\`. Create the folder once and limit it to your account. If this reports that the folder already exists and you did not create it, choose another name. If it does not list the new `home` and `tmp` folders, do not use the folder.
+
+```powershell
+$clean = "C:\diffowl-agy"
+if (New-Item -ItemType Directory $clean) {
+  icacls $clean /inheritance:r /grant:r "$(whoami):(OI)(CI)F"
+  if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory "$clean\home", "$clean\tmp" }
+}
+```
+
+Then, in each terminal where you run reviews:
+
+```powershell
+$clean = "C:\diffowl-agy"
+$env:USERPROFILE = "$clean\home"; $env:TEMP = "$clean\tmp"; $env:TMP = "$clean\tmp"
+```
+
+Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, and with 1.6.3 on Windows.
 
 ```bash
 diffowl backend antigravity

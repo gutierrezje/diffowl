@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../test/helpers.js";
@@ -138,6 +138,56 @@ describe("openReviewCheckout", () => {
 
     expect(warnings).toEqual([]);
     expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
+  });
+
+  it("removes a checkout that Git left locked", async () => {
+    const checkout = await openReviewCheckout(root, await git("rev-parse", "HEAD"));
+    // Git holds this lock while it creates a worktree, and leaves it when it is interrupted.
+    await git("worktree", "lock", "--reason", "initializing", checkout.directory);
+
+    await checkout.dispose();
+
+    expect(existsSync(checkout.directory)).toBe(false);
+    expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
+  });
+
+  // Git lists worktrees by folder name, so cover another one on either side of "tree".
+  it.each(["a-other", "z-other"])(
+    "leaves another worktree alone when the checkout is replaced by a link to it (%s)",
+    async (name) => {
+      const other = join(root, name);
+      const checkout = await openReviewCheckout(root, await git("rev-parse", "HEAD"));
+      await git("worktree", "add", "--detach", other);
+      await git("worktree", "lock", other);
+      await writeFile(join(other, "uncommitted.txt"), "keep");
+      await rm(checkout.directory, { recursive: true });
+      await symlink(other, checkout.directory, "junction");
+
+      await checkout.dispose();
+
+      expect(await readFile(join(other, "uncommitted.txt"), "utf8")).toBe("keep");
+      const worktrees = await git("worktree", "list", "--porcelain");
+      expect(worktrees).toContain(name);
+      expect(worktrees).not.toContain("diffowl-review-checkout-");
+    },
+  );
+
+  it("touches nothing when the checkout's parent is replaced by a link", async () => {
+    const elsewhere = join(root, "elsewhere");
+    const checkout = await openReviewCheckout(root, await git("rev-parse", "HEAD"));
+    const parent = dirname(checkout.directory);
+    await mkdir(elsewhere);
+    await git("worktree", "add", "--detach", join(root, "other"));
+    await symlink(join(root, "other"), join(elsewhere, "tree"), "junction");
+    await rm(parent, { recursive: true });
+    await symlink(elsewhere, parent, "junction");
+
+    try {
+      await checkout.dispose();
+      expect(existsSync(join(elsewhere, "tree", "price.ts"))).toBe(true);
+    } finally {
+      await rm(parent, { force: true });
+    }
   });
 
   it("keeps a staged review in the live checkout", async () => {

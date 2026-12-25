@@ -13,3 +13,13 @@ it("reports installed and missing backends in preference display order", async (
     Object.entries(versions).map(([backend, version]) => ({ backend, version })),
   );
 });
+
+it("reports a failed check without losing the other backends", async () => {
+  const error = new Error("synthetic cleanup failure");
+  const runtimes = await inspectReviewRuntimes(async (backend) => {
+    if (backend === "antigravity") throw error;
+    return "1.0.0";
+  });
+  expect(runtimes.at(-1)).toEqual({ backend: "antigravity", version: null, error });
+  expect(runtimes.slice(0, -1).every(({ version }) => version === "1.0.0")).toBe(true);
+});
