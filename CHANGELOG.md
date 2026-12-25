@@ -46,6 +46,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
+  without writing an untracked file that blocks `diffowl readiness`. Running
+  `diffowl init` or completing interactive first-time setup still creates the file.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
   saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
   when Git tracks it. If you committed yours on purpose, choose your backend and model again.

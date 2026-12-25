@@ -113,6 +113,13 @@ const ClaudeSettingsSchema = z.object({
 let tempDirs: string[] = [];
 
 describe("first-run setup CLI", () => {
+  async function createFirstRunRepo() {
+    const repo = await mkdtemp(join(tmpdir(), "diffowl-first-run-"));
+    tempDirs.push(repo);
+    await execa("git", ["init", "--initial-branch=main"], { cwd: repo });
+    return repo;
+  }
+
   it.each([
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
@@ -122,9 +129,7 @@ describe("first-run setup CLI", () => {
   ])(
     "honors explicit $backend selection without prompting or starting OpenCode",
     async ({ backend, model }) => {
-      const repo = await mkdtemp(join(tmpdir(), "diffowl-first-run-"));
-      tempDirs.push(repo);
-      await execa("git", ["init", "--initial-branch=main"], { cwd: repo });
+      const repo = await createFirstRunRepo();
       const result = await execa(
         process.execPath,
         [cliPath, "review", "--staged", "--backend", backend, "--model", model, "--format", "json"],
@@ -136,10 +141,44 @@ describe("first-run setup CLI", () => {
         review: { backend, requested_model: model, status: "skipped" },
       });
       expect(result.stderr).not.toContain("Querying available models");
-      expect(await readFile(join(repo, ".diffowl.yml"), "utf8")).toContain("timeout:");
+      expect(existsSync(join(repo, ".diffowl.yml"))).toBe(false);
       expect(existsSync(join(repo, ".diffowl", "server.pid"))).toBe(false);
       expect(existsSync(join(repo, ".git", "diffowl", "preferences.yml"))).toBe(false);
     },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "leaves a clean branch ready after a non-interactive review without project config",
+    async () => {
+      const repo = await createFirstRunRepo();
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+      await commitAll(repo, "base");
+      await execa("git", ["checkout", "-b", "feature"], { cwd: repo });
+      await stageCodeChange(repo);
+      await commitAll(repo, "change");
+
+      await execa(
+        process.execPath,
+        [cliPath, "review", "--base", "main", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+            MOCK_APP_SERVER_MODE: "output-schema-default",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+
+      expect((await execa("git", ["status", "--porcelain"], { cwd: repo })).stdout).toBe("");
+      const { stdout } = await execa(
+        process.execPath,
+        [cliPath, "readiness", "--base", "main", "--format", "json"],
+        { cwd: repo },
+      );
+      expect(JSON.parse(stdout)).toMatchObject({ result: "ready", worktree_clean: true });
+    },
+    30_000,
   );
 
   it("rejects non-terminal OpenCode setup before contacting or starting a server", async () => {

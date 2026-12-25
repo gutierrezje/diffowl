@@ -426,7 +426,6 @@ program
       }
     }
     const effective = await loadEffectiveReviewConfigOrExit(reviewOverrides, format);
-    if (!configExists()) await saveConfig((await loadProjectConfigOrExit()).config);
     const { config, selection } = effective;
     const reviewWarnings = [...effective.warnings];
     const projectRoot = getProjectRoot();
