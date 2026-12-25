@@ -236,8 +236,19 @@ it("explains an unusable temporary directory only when the CLI is installed", as
   await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
   const windows = process.platform === "win32";
   const executable = join(root, windows ? "agy.exe" : "agy");
+  if (windows) {
+    await writeFile(join(root, "agy.cmd"), "");
+    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+  }
   await writeFile(executable, "", { mode: 0o644 });
-  if (!windows) {
+  if (windows) {
+    vi.stubEnv("PATH", root.slice(2));
+    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+    vi.stubEnv("PATH", root);
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", ".\\agy.exe");
+    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+  } else {
     await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
     await chmod(executable, 0o755);
     // The CLI runs in the temporary workspace, so it would not find this file.

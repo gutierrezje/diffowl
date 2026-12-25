@@ -892,7 +892,7 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
-  it("says why it cannot check an installed Antigravity CLI", async () => {
+  it("says why an installed Antigravity CLI is unavailable, without failing", async () => {
     const repo = await createRepo("diffowl-cli-backend-temp-");
     const temporary = await mkdtemp(join(tmpdir(), "diffowl-agy-temp-"));
     tempDirs.push(temporary);
@@ -907,8 +907,9 @@ describe("diffowl CLI", () => {
       },
       reject: false,
     });
-    expect(result.stdout).toContain("Antigravity runtime: check failed");
+    expect(result.stdout).toContain("Antigravity runtime: unavailable");
     expect(result.stderr).toContain("Set TEMP and TMP");
+    expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("Local preference:");
   });
 

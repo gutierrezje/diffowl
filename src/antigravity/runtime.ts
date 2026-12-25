@@ -16,6 +16,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+import { BackendSetupError } from "../review/runtime.js";
 import {
   LAUNCH_FAILED_EXIT_CODE,
   LEFT_RUNNING_EXIT_CODE,
@@ -145,7 +146,7 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
     ).catch(() => undefined);
     // Someone who does not use Antigravity has nothing to fix.
     if (installed === undefined) return null;
-    throw cwd;
+    throw new BackendSetupError(cwd.message, { cause: cwd });
   }
   // Runtime discovery needs neither the user's profile nor their sign-in.
   const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
