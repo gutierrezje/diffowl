@@ -44,9 +44,15 @@ export async function recordFix(options: {
     runInTransaction(db, () => {
       // Throwing below undoes this. It goes first so that a finding that cannot be fixed says so.
       const detail = fixFindingByLocator(db, findingId, input, scope);
+      if (reported.length > 0 && fixes.length === 0) {
+        throw new Error(
+          `A review reported this finding in committed code, but the current branch has no commit. Commit the fix, then run diffowl findings fix ${findingId}.`,
+        );
+      }
       for (const { ref, commit } of fixes) {
         const tree = trees.get(commit);
-        const same = tree && reported.find((candidate) => trees.get(candidate) === tree);
+        if (!tree) throw new Error(`Git cannot read the files in ${ref}.`);
+        const same = reported.find((candidate) => trees.get(candidate) === tree);
         if (!same) continue;
         throw new Error(
           `${ref} has the same files as ${same.slice(0, 12)}, where a review reported this finding. Commit the fix, then run diffowl findings fix ${findingId}. If the finding is wrong, dismiss it instead.`,

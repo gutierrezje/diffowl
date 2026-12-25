@@ -2734,6 +2734,36 @@ describe("finding answers", { timeout: 30_000 }, () => {
     expect((await fix(pruned, id)).exitCode).toBe(0);
   });
 
+  it("refuses a fix for committed code when the branch has no commit", async () => {
+    const { repo, id } = await createReportedRepo();
+    const noCommit = "the current branch has no commit";
+    await git(repo, "checkout", "--orphan", "fresh");
+    expect(failure(await fix(repo, id))).toContain(noCommit);
+
+    // Git also reports no commit when the branch file is corrupt.
+    await git(repo, "checkout", "main");
+    await writeFile(join(repo, ".git", "refs", "heads", "main"), "garbage\n");
+    expect(failure(await fix(repo, id))).toContain(noCommit);
+  });
+
+  it("refuses to name a commit whose files Git cannot read as the fix", async () => {
+    const { repo, id } = await createReportedRepo();
+    await commitPrice(repo, "export const price = 13;");
+    const author = "Test <test@example.com> 0 +0000";
+    const { stdout: broken } = await execa(
+      "git",
+      ["hash-object", "-t", "commit", "-w", "--stdin"],
+      {
+        cwd: repo,
+        input: `tree ${"1".repeat(40)}\nauthor ${author}\ncommitter ${author}\n\nbroken\n`,
+      },
+    );
+
+    const result = await fix(repo, id, "--commit", broken);
+    expect(result.exitCode).toBe(1);
+    expect(failure(result)).toContain(`Git cannot read the files in ${broken}`);
+  });
+
   it("refuses every answer when Git cannot read HEAD", async () => {
     const { repo, id } = await createReportedRepo();
     // HEAD names a commit that is gone, which is not the same as having no commit yet.
@@ -2762,7 +2792,12 @@ describe("finding answers", { timeout: 30_000 }, () => {
         `#!/bin/sh
 if [ "$1" = cat-file ]; then
   touch ${shellQuote(comparing)}
-  while [ ! -e ${shellQuote(reported)} ]; do sleep 0.05; done
+  # Stops on its own, so that a failed test does not leave this process running.
+  tries=0
+  while [ ! -e ${shellQuote(reported)} ] && [ $tries -lt 300 ]; do
+    tries=$((tries + 1))
+    sleep 0.05
+  done
 fi
 exec ${shellQuote(realGit)} "$@"
 `,
