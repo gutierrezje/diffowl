@@ -273,7 +273,7 @@ describe("a command", () => {
   });
 
   it("reports only the launcher's part of the error output", () => {
-    expect(launcherError("unfinished agy textDIFFOWL_JOB_ERROR:Access is denied\r\n")).toBe(
+    expect(launcherError("DIFFOWL_JOB_ERROR:agy textDIFFOWL_JOB_ERROR:Access is denied\r\n")).toBe(
       "Access is denied",
     );
     expect(launcherError("only agy text")).not.toContain("agy text");

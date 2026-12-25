@@ -9,7 +9,7 @@ export const LAUNCH_FAILED_EXIT_CODE = 0x0d1f_f002;
 const ERROR_MARKER = "DIFFOWL_JOB_ERROR:";
 
 export function launcherError(stderr: string): string {
-  return stderr.split(ERROR_MARKER)[1]?.trim() ?? "The launcher gave no reason.";
+  return stderr.split(ERROR_MARKER).slice(1).at(-1)?.trim() ?? "The launcher gave no reason.";
 }
 
 /** How long processes that are already exiting may outlive the command. */
