@@ -88,6 +88,8 @@ Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, 
 
 In those cases, use the `fnd_` ID printed beside the finding.
 
+`diffowl findings show <fnd_id> --review <review_id>` reads the exact observation from that review. The finding ID and review ID must identify an observation recorded together; a missing pair fails instead of falling back. Without `--review`, an ID shows the newest observation across all reviews. `latest:N` shows the observation from the newest review of the current `HEAD`; do not combine it with `--review`. Status, event history, and occurrence count describe the durable finding across reviews, even when its observation is selected from an older review.
+
 ### States
 
 | State       | Meaning                                       | Shown by `diffowl findings` | Blocks readiness                                    |
@@ -160,8 +162,9 @@ in this attestation with actual values.
 ```
 
 Use the full `merge_base_commit` and `head_commit` from readiness. Set `review_id`
-to the `review_id` in the matching `blocking_findings` entry. The observation
-shown by `findings show` can belong to another branch. All strings must be
+to the `review_id` in the matching `blocking_findings` entry, then inspect the exact
+pair with `diffowl findings show <fnd_id> --review <review_id> --format json`.
+All strings must be
 nonempty. The issue must be an absolute HTTP or HTTPS URL. The two observations
 must match and differ from the expected result.
 

@@ -1819,14 +1819,15 @@ findingsCmd
   .command("show")
   .description("Show one finding by locator")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
+  .option("--review <review-id>", "Show the observation recorded by this review ID")
   .option("--format <format>", "Output format: text or json", "text")
-  .action(async (locator: string, options: { format?: string }) => {
+  .action(async (locator: string, options: { review?: string; format?: string }) => {
     await loadConfigOrExit();
     const format = resolveReviewOutputFormat(options.format);
     try {
       const scope = await readLocatorScope(locator);
       const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-        requireFindingDetail(db, locator, scope),
+        requireFindingDetail(db, locator, scope, options.review),
       );
       if (format === "json") {
         process.stdout.write(renderFindingDetailJson(detail));

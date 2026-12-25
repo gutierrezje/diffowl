@@ -2644,6 +2644,178 @@ describe("numbered report findings", () => {
       "No review of this checkout's HEAD commit",
     );
   }, 30_000);
+
+  it("keeps show observations scoped to the selected review across linked worktrees", async () => {
+    const repo = await createRepo("diffowl-finding-observation-");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await mkdir(join(repo, "src"));
+    const evidence = 'client.request("/resource")';
+    await writeFile(
+      join(repo, "src/request.ts"),
+      `export function load() {\n  return ${evidence};\n}\n`,
+    );
+    await commitAll(repo, "first worktree review target");
+    const headA = (await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout;
+
+    const linked = await mkdtemp(join(tmpdir(), "diffowl-finding-observation-linked-"));
+    tempDirs.push(linked);
+    await execa("git", ["worktree", "add", "--detach", linked, headA], { cwd: repo });
+    await writeFile(
+      join(linked, "src/request.ts"),
+      [
+        "export function load() {",
+        ...Array.from({ length: 121 }, () => "  // moved in the second worktree"),
+        `  return ${evidence};`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await commitAll(linked, "second worktree review target");
+    const headB = (await execa("git", ["rev-parse", "HEAD"], { cwd: linked })).stdout;
+
+    const commonFinding = {
+      file: "src/request.ts",
+      severity: "warning" as const,
+      confidence: "high" as const,
+      evidence,
+    };
+    const first = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "last-commit",
+      targetCommit: headA,
+      diffHash: "first-worktree-review",
+      model: "test/model",
+      reasoning: "medium",
+      depth: "default",
+      sessionId: "first-worktree-review",
+      summary: "Review A",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      findings: [
+        {
+          ...commonFinding,
+          line: 2,
+          title: "Request needs validation",
+          body: "Validate the request target.",
+        },
+        {
+          file: "src/only-a.ts",
+          line: 7,
+          severity: "warning",
+          confidence: "high",
+          title: "Only present in A",
+          body: "This finding was not reported by B.",
+          evidence: "onlyInA();",
+        },
+      ],
+    });
+    const second = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "last-commit",
+      targetCommit: headB,
+      diffHash: "second-worktree-review",
+      model: "test/model",
+      reasoning: "medium",
+      depth: "default",
+      sessionId: "second-worktree-review",
+      summary: "Review B",
+      createdAt: "2026-01-02T00:00:00.000Z",
+      findings: [
+        {
+          ...commonFinding,
+          line: 123,
+          title: "Request options are unchecked",
+          body: "The updated review text belongs to the second worktree.",
+        },
+      ],
+    });
+    const findingId = first.reconcile.observations[0]!.finding.id;
+    expect(second.reconcile.observations[0]!.finding.id).toBe(findingId);
+    expect(first.reviewId).not.toBe(second.reviewId);
+
+    const latestA = await execa(process.execPath, [cliPath, "findings", "show", "latest:1"], {
+      cwd: repo,
+    });
+    expect(latestA.stdout).toContain(`Review: ${first.reviewId}`);
+    expect(latestA.stdout).toContain("Location: src/request.ts:2");
+    expect(latestA.stdout).toContain("Request needs validation");
+
+    const latestB = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", "latest:1", "--format", "json"],
+      { cwd: linked },
+    );
+    expect(JSON.parse(latestB.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, file: "src/request.ts", line: 123 },
+    });
+
+    const unscoped = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(unscoped.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, line: 123, title: "Request options are unchecked" },
+    });
+
+    const selectedB = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", second.reviewId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(selectedB.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, line: 123, title: "Request options are unchecked" },
+    });
+
+    const mismatch = await execa(
+      process.execPath,
+      [
+        cliPath,
+        "findings",
+        "show",
+        first.reconcile.observations[1]!.finding.id,
+        "--review",
+        second.reviewId,
+        "--format",
+        "json",
+      ],
+      { cwd: repo, reject: false },
+    );
+    expect(mismatch.exitCode).toBe(1);
+    expect(JSON.parse(mismatch.stderr).error.message).toContain("was not observed in review");
+
+    const missingReview = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", "rev_missing", "--format", "json"],
+      { cwd: repo, reject: false },
+    );
+    expect(missingReview.exitCode).toBe(1);
+    expect(JSON.parse(missingReview.stderr).error.message).toContain("was not observed in review");
+
+    const latestWithReview = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", "latest:1", "--review", first.reviewId, "--format", "json"],
+      { cwd: repo, reject: false },
+    );
+    expect(latestWithReview.exitCode).toBe(1);
+    expect(JSON.parse(latestWithReview.stderr).error.message).toContain(
+      "latest:N already selects a review",
+    );
+
+    await execa(
+      process.execPath,
+      [cliPath, "findings", "dismiss", findingId, "--reason", "Reviewed on the second worktree."],
+      { cwd: linked },
+    );
+    const historicalA = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", first.reviewId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(historicalA.stdout)).toMatchObject({
+      finding: { id: findingId, status: "dismissed" },
+      observation: { reviewId: first.reviewId, file: "src/request.ts", line: 2 },
+      occurrence_count: 2,
+      events: expect.arrayContaining([expect.objectContaining({ eventType: "dismissed" })]),
+    });
+  }, 30_000);
 });
 
 describe("finding answers", { timeout: 30_000 }, () => {
