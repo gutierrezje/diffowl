@@ -3,6 +3,9 @@ import { once } from "node:events";
 import { z } from "zod";
 import type { BoundaryValue, OpenCodePayloadInput } from "./wire.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
+import { createVerifiedTransport } from "./connection.js";
+import { createOpenCodeReviewExecutor } from "./executor.js";
+import { releaseOpenCodeDirectory, runOpenCodeReview } from "./review.js";
 
 export type SendEvent = (payload: OpenCodePayloadInput) => void;
 export const assignment = createSingleReviewAssignment(
@@ -13,6 +16,23 @@ export const assignment = createSingleReviewAssignment(
   },
   { kind: "backend-default" },
 );
+
+/**
+ * An executor that trusts the fixture server. The real check of who owns the port starts processes
+ * for every connection, which can outlast a review's time limit on a busy Windows machine.
+ * `connection.test.ts` reviews through the real check.
+ */
+export function createFixtureExecutor(port: number) {
+  return createOpenCodeReviewExecutor(assignment, {
+    prepareServer: async () => ({
+      healthy: true,
+      protocol: "v1",
+      transport: createVerifiedTransport(port, async () => true),
+    }),
+    runReview: runOpenCodeReview,
+    releaseDirectory: releaseOpenCodeDirectory,
+  });
+}
 
 export async function startServer(options: {
   onPrompt: (response: ServerResponse, sendEvent: SendEvent, promptId: string) => void;
