@@ -1,0 +1,17 @@
+{
+  "id": "B19",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The SQLite connection stays open if configuration, schema checks, or migrations fail before the caller receives the handle.",
+  "source": {
+    "kind": "history",
+    "commit": "f83b935eeadb9108326548c849987c6bd8caf6c2"
+  },
+  "tags": ["holdout"],
+  "expected": [
+    {
+      "file": "src/state/db.ts",
+      "line": 30
+    }
+  ]
+}

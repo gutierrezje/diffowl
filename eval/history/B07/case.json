@@ -1,0 +1,17 @@
+{
+  "id": "B07",
+  "category": "bug",
+  "language": "typescript",
+  "description": "Bare words such as quota and billing match unrelated retry messages. A file error mentioning src/billing/service.ts can stop the review.",
+  "source": {
+    "kind": "history",
+    "commit": "a05792d539896a38f7bfaa8eccfbd5eebdb811ef"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/opencode/quota.ts",
+      "line": 4
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "B11",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The context builder treats a successful read of a zero-byte file as a failed read.",
+  "source": {
+    "kind": "history",
+    "commit": "59c46df6e8272fc5c0504619563fb6a9d65169bf"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/review/context.ts",
+      "line": 151
+    }
+  ]
+}

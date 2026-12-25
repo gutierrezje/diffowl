@@ -1,0 +1,17 @@
+{
+  "id": "B02",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The state root cache keeps a rejected promise, so later lookups fail even after Git recovers.",
+  "source": {
+    "kind": "history",
+    "commit": "4a87fdfcbfb9af29c4fcb6af7c7cfb56f656f8a3"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/git/state-root.ts",
+      "line": 28
+    }
+  ]
+}

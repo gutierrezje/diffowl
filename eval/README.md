@@ -22,23 +22,21 @@ Changing any fixture or corpus README updates `hashCorpus()`. After corpus edits
 
 ## Reviewing a commit from history
 
-Use `--corpus eval/history` to review changes from DiffOwl's own Git history.
-The suite has its own [review settings](history/.diffowl.yml) and
-[manifest](history-manifest.json). It has no labeled cases yet. Running an
-empty suite stops before a review starts.
+The [history suite](history-manifest.json) covers 19 known bugs in 16
+DiffOwl commits. The scorer matches findings by location, so it can miss
+a correct diagnosis reported on a different line.
 
-Add one `eval/history/<id>/case.json` per commit. For example, the following
-case uses a shortened commit ID. Prefer the full ID for committed cases.
+For tuning, use only the 11 cases tagged `development`. The CLI does
+not filter by tag. Omitting `--case` also runs the five holdouts (B16,
+B17, B19, B23, and W01). Reserve those for evaluation.
 
-```json
-{
-  "id": "nested-lockfile",
-  "category": "bug",
-  "language": "typescript",
-  "description": "A nested lockfile escapes the lockfile check.",
-  "source": { "kind": "history", "commit": "ed580a2942" },
-  "expected": [{ "file": "src/review/context.ts", "line": 370 }]
-}
+After `pnpm run build`, set `DIFFOWL_EVAL_MODEL` and run the development cases
+from the repository root.
+
+```bash
+node dist/cli.js eval --corpus eval/history \
+  --case B01 --case B02 --case B04 --case B05 --case B07 --case B09 \
+  --case B10 --case B11 --case B12 --case B13 --case B18
 ```
 
 Run from a full clone with no Git environment variables such as `GIT_DIR`
@@ -49,9 +47,13 @@ Use an unambiguous 7–40 digit hexadecimal ID. Each trial checks out the
 commit and its ancestors in a fresh repository. The reviewer sees the
 last commit without access to later fixes in that repository.
 
+Add one `eval/history/<id>/case.json` per commit. Pin the full commit ID
+and tag the case `development` or `holdout` when you label it. See
+[B09](history/B09/case.json) for an example.
+
 Keep patch fixtures and history cases in separate directories. History
 cases omit `base/`, `change.patch`, `steps`, and identity expectations.
-Both review modes use the suite's `.diffowl.yml` with CLI overrides.
+Both review modes use the suite's [review settings](history/.diffowl.yml) with CLI overrides.
 The results manifest records the full commit ID. For history cases,
 `patch_hash` is the SHA-256 digest of `history:<full commit ID>`.
 

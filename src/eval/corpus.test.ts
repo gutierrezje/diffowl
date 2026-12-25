@@ -1,7 +1,11 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadConfigFromRoot } from "../config.js";
+import { getCommitDiff } from "../git/diff.js";
+import { parseEvalCaseJson, validateEvalCaseSemantics } from "./case-types.js";
 import {
   applyCasePatch,
   applyCaseStep,
@@ -16,9 +20,10 @@ import {
 } from "./corpus.js";
 import { applyMaterializedEvalCaseStep, materializeEvalCaseRepo } from "./repo.js";
 import { assertCorpusMatchesManifest, loadCorpusManifest } from "./corpus-manifest.js";
-import type { EvalJsonObject, EvalJsonValue } from "./json-types.js";
+import { parseEvalJson, type EvalJsonObject, type EvalJsonValue } from "./json-types.js";
 
 const corpusDir = join(import.meta.dirname, "../../eval/corpus");
+const historyDir = join(import.meta.dirname, "../../eval/history");
 const committedCaseIds = [
   "async-clean",
   "check-then-act-race",
@@ -268,12 +273,62 @@ describe("loadEvalCorpus", () => {
 
 describe("corpus manifest", () => {
   it("pins the history suite independently of the seeded corpus", async () => {
-    const historyDir = join(import.meta.dirname, "../../eval/history");
     const manifest = await loadCorpusManifest(
       join(import.meta.dirname, "../../eval/history-manifest.json"),
     );
-    await assertCorpusMatchesManifest(historyDir, manifest);
+    await loadConfigFromRoot(historyDir);
+    expect(await hashCorpus(historyDir)).toBe(manifest.version);
+    const entries = await readdir(historyDir, { withFileTypes: true });
+    const ids = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(ids).toEqual(manifest.cases);
+
+    const development = [
+      "B01",
+      "B02",
+      "B04",
+      "B05",
+      "B07",
+      "B09",
+      "B10",
+      "B11",
+      "B12",
+      "B13",
+      "B18",
+    ];
+    const holdouts = ["B16", "B17", "B19", "B23", "W01"];
+    expect(ids).toEqual([...development, ...holdouts].sort());
+    let findings = 0;
+    for (const id of ids) {
+      const text = await readFile(join(historyDir, id, "case.json"), "utf8");
+      const label = parseEvalCaseJson(parseEvalJson(text));
+      validateEvalCaseSemantics(label);
+      expect(label.id).toBe(id);
+      expect(label.source?.commit, id).toMatch(/^[a-f0-9]{40}$/);
+      expect(label.tags, id).toEqual([holdouts.includes(id) ? "holdout" : "development"]);
+      findings += label.expected.length;
+    }
+    expect(findings).toBe(19);
   });
+
+  it("pins each history finding to a line changed by the reviewed commit", async (ctx) => {
+    const { stdout } = await execa("git", ["rev-parse", "--is-shallow-repository"], {
+      cwd: historyDir,
+    });
+    ctx.skip(stdout === "true", "Checking historical diffs requires a full clone");
+
+    const corpus = await loadEvalCorpus(historyDir);
+    for (const { id, source, expected } of corpus.cases) {
+      if (source.kind !== "history") throw new Error(`Expected a history source for ${id}`);
+      const diff = await getCommitDiff(source.commit, source.repoRoot);
+      for (const { file, line } of expected) {
+        const patch = diff.patches?.find((entry) => entry.file.path === file);
+        expect(patch?.changedLines, `${id}: ${file}:${line}`).toContain(line);
+      }
+    }
+  }, 30_000);
 
   it("matches the pinned eval/corpus-manifest.json", async () => {
     const manifestPath = join(import.meta.dirname, "../../eval/corpus-manifest.json");

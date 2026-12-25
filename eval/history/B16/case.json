@@ -1,0 +1,17 @@
+{
+  "id": "B16",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The must-detect gate uses overall recall, so an optional hit can mask a missed required finding.",
+  "source": {
+    "kind": "history",
+    "commit": "55da4fab14361fe926539093bb7eb88d2a9861ff"
+  },
+  "tags": ["holdout"],
+  "expected": [
+    {
+      "file": "src/eval/gates.ts",
+      "line": 36
+    }
+  ]
+}
