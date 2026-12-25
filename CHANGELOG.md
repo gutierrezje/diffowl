@@ -20,7 +20,8 @@ more context in every language.
   (`diffowl review --base <ref>`) on each open branch after upgrading.
 - Update every DiffOwl install and hook that uses the same checkout. An older DiffOwl
   that shares a database with this version reports `review-failed` for the new version's
-  reviews. Run `diffowl hook install` if a Git hook points to an older CLI.
+  reviews, and it no longer sees your saved backend, model, and reviewer choices. Run
+  `diffowl hook install` if a Git hook points to an older CLI.
 - Scripts can no longer read `report_path` or new files in `.diffowl/reviews/`. See
   Changed below.
 - OpenCode reviews on macOS and Linux now need `lsof`.
@@ -42,8 +43,9 @@ more context in every language.
   MCP servers, rules, or skills, including any in `~/.agents/skills`. Select it with `diffowl backend antigravity`, or add an entry
   such as `antigravity:gemini-neon-high` to `diffowl reviewers`.
 - Short model names, such as `codex:luna` or `openai/luna` in OpenCode, follow the newest
-  stable release of that model. Full IDs, such as `gpt-6-luna`, stay pinned. If a name has
-  no unique match, the review stops and asks for an explicit ID.
+  stable release of that model, unless your provider already offers a model under that
+  exact name. Full IDs, such as `gpt-6-luna`, stay pinned. If a name has no unique match,
+  the review stops and asks for an explicit ID.
 - At the default depth, the reviewer now gets nearby code, related tests, and build
   settings from the same Git snapshot in any language. Python, Go, Rust, and Java changes
   also list their changed declarations and imports, as TypeScript and JavaScript do.
