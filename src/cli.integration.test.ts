@@ -1077,6 +1077,42 @@ describe("diffowl CLI", () => {
     expect(text.stdout).toContain("Retry: stale-d");
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { installed: "1.2.27", running: "1.2.27", upgrade: true },
+    { installed: "1.2.27", running: "1.19.6", upgrade: true },
+    { installed: "1.3.0", running: "1.2.27", upgrade: false },
+    { installed: "2.0.1", running: "1.19.6", upgrade: false },
+  ])(
+    "asks for an OpenCode upgrade with $installed installed and $running running: $upgrade",
+    async ({ installed, running, upgrade }) => {
+      const repo = await createRepo("diffowl-cli-opencode-version-");
+      const bin = await mkdtemp(join(tmpdir(), "diffowl-cli-opencode-version-bin-"));
+      tempDirs.push(bin);
+      await writeFile(join(bin, "opencode"), `#!/bin/sh\necho ${installed}\n`, { mode: 0o755 });
+      const server = createServer((_request, response) => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ healthy: true, version: running }));
+      });
+      const port = await findFreePort();
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+      await writeFile(join(repo, ".diffowl.yml"), `server:\n  port: ${port}\n`, "utf8");
+      const options = { cwd: repo, env: { PATH: `${bin}:${process.env["PATH"] ?? ""}` } };
+      try {
+        const [backend, status] = await Promise.all([
+          execa(process.execPath, [cliPath, "backend"], options),
+          execa(process.execPath, [cliPath, "server", "status"], options),
+        ]);
+        expect(backend.stdout).toContain(`OpenCode runtime: available (${installed})`);
+        expect(status.stdout).toContain(`Server version: ${running}`);
+        for (const { stdout } of [backend, status]) {
+          expect(stdout.includes("Reviews need OpenCode 1.3.0 or later")).toBe(upgrade);
+        }
+      } finally {
+        server.close();
+      }
+    },
+  );
+
   it("does not load model overrides for unrelated commands", async () => {
     const repo = await createRepo("diffowl-cli-server-model-");
     await writeFile(

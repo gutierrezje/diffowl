@@ -111,7 +111,8 @@ more context in every language.
   had one finding, it used to act on that finding.
 - The reviewer in an OpenCode 1 review can no longer use your MCP servers and plugins, or read
   the resources those servers publish. `shallow` reviews get no tools. This needs
-  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews.
+  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews, and
+  `diffowl backend` and `diffowl server status` warn about them.
 - Claude and Cursor reviews are no longer discarded when the final check for repository
   changes takes longer than five seconds, which could happen in a large repository. The check
   can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that

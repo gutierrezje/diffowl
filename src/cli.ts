@@ -53,6 +53,7 @@ import type {
 } from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
 import { runEvalCommand } from "./eval/command.js";
+import { enforcesSessionPermissions, OPENCODE_TOO_OLD } from "./opencode/inspection.js";
 import { canSelectModelInteractively, selectModel } from "./opencode/model-selection.js";
 import {
   ensureServer,
@@ -1112,6 +1113,7 @@ program
         console.error(chalk.red(`  ${error.message}`));
         process.exitCode = 1;
       }
+      if (runtimeBackend === "opencode" && version !== null) warnIfOpenCodeTooOld(version);
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
     exitOnceWritten();
@@ -1673,7 +1675,14 @@ serverCmd
         ),
       );
     }
+    // Restarting replaces an old server with the installed version.
+    warnIfOpenCodeTooOld(cliVersion ?? health.version);
   });
+
+function warnIfOpenCodeTooOld(version: string | undefined): void {
+  if (enforcesSessionPermissions(version)) return;
+  console.log(chalk.yellow(`  ⚠ ${OPENCODE_TOO_OLD} Upgrade OpenCode.`));
+}
 
 // Findings commands
 const findingsCmd = program.command("findings").description("Inspect and manage durable findings");
