@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { z } from "zod";
 import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
@@ -206,7 +206,11 @@ async function executeReview(
   if (!windows) await checkGlobalCustomizations(env);
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
-  const directory = await createAntigravityWorkspace(input.review.directory);
+  // A commit or branch review reads a separate checkout of the snapshot's repository.
+  const directory = await createAntigravityWorkspace(
+    input.review.directory,
+    ...(input.snapshot ? [input.snapshot.root] : []),
+  );
   let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
     let cwd = await realpath(directory);
@@ -424,6 +428,12 @@ async function runAttempt(
 async function checkWorkspace(cwd: string, instructions?: string): Promise<void> {
   const changed = new Error("Antigravity temporary workspace changed during review.");
   if (!(await lstat(cwd)).isDirectory()) throw changed;
+  if (process.platform === "win32") {
+    // The CLI also searches the directory that isolateWorkspace prepared around this one.
+    const root = dirname(cwd);
+    const names = [...(await readdir(root)), ...(await readdir(join(root, ".git")))];
+    if (names.sort().join() !== ".git,HEAD,home,objects,refs,work") throw changed;
+  }
   if (instructions === undefined) {
     if ((await readdir(cwd)).length) throw changed;
     return;

@@ -409,6 +409,24 @@ describe("Antigravity review executor", () => {
     await expect(run(setup, "success")).rejects.toThrow("outside the reviewed repository");
   });
 
+  it("refuses a temporary workspace inside the original repository of a separate checkout", async () => {
+    const original = await repository();
+    const checkout = await repository();
+    const snapshot = await stagedSnapshot(original.directory);
+    setTemporaryRoot(original.directory);
+    await expect(run(checkout, "success", {}, { snapshot })).rejects.toThrow(
+      "outside the reviewed repository",
+    );
+  });
+
+  it.runIf(WINDOWS).each(["parent-write", "boundary-removal"])(
+    "refuses a %s that could let customizations in",
+    async (mode) => {
+      const setup = await repository();
+      await expect(run(setup, mode)).rejects.toThrow("temporary workspace changed");
+    },
+  );
+
   it.skipIf(WINDOWS)("refuses a temporary workspace under inherited instructions", async () => {
     const setup = await repository();
     const otherCheckout = join(setup.root, "original");

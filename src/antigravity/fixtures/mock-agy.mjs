@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -9,6 +9,8 @@ if (args.includes("--version")) {
   console.log("1.5.32");
 } else if (args.includes("login")) {
   if (mode === "login-write") await writeFile("AGENTS.md", "unexpected");
+  if (mode === "parent-write") await writeFile("../AGENTS.md", "unexpected");
+  if (mode === "boundary-removal") await rm("../.git/HEAD");
   if (mode === "signed-out" || mode === "old-cli" || mode === "login-failed") {
     console.error(
       mode === "signed-out"

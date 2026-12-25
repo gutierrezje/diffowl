@@ -150,9 +150,9 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
   return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
 }
 
-export async function createAntigravityWorkspace(repository?: string) {
+export async function createAntigravityWorkspace(...repositories: string[]) {
   const root = await realpath(tmpdir());
-  if (repository) {
+  for (const repository of repositories) {
     const path = relative(await realpath(repository), root);
     if (!path || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))) {
       throw new Error("Antigravity needs a temporary directory outside the reviewed repository.");
