@@ -283,7 +283,7 @@ diffowl review --base --fail-on-findings
 
 To make that the default for the repository, set `gate.fail_on_findings: true` in `.diffowl.yml`.
 
-In review JSON, `review.target` identifies the requested scope and `diagnostics` explains when input was incomplete. `review.status: "resolved"` means this review reported no actionable findings; it does not prove that all requested input was covered or that the branch is ready. Check `suppressed.lifecycle` for separate deferred and dismissed counts, and use `diffowl readiness --base <ref> --format json` for branch-wide coverage and blockers.
+In review JSON, `review.target` identifies the requested scope. `review.status: "resolved"` means this review reported no actionable findings. Check `diagnostics` separately for incomplete input. Check `suppressed.lifecycle` for separate deferred and dismissed counts. The diagnostic includes a `diffowl findings show <id>` command for the first deferred finding, including in staged reviews. Use `--verbose` to include all hidden details and `diffowl readiness --base <ref> --format json` for branch-wide coverage and blockers.
 
 To read the finding backlog, use `--format json` with `diffowl findings list`, `diffowl findings show`, or `diffowl findings summary`.
 

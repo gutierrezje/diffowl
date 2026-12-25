@@ -8,7 +8,6 @@ import {
   computeDiffHash,
   deduplicateReviewFindings,
   enrichReviewFindingsWithDurableMetadata,
-  formatLifecycleSuppressedSummary,
   mapReviewTarget,
   splitFindingsByLifecycleSuppression,
   toFindingCandidate,
@@ -519,13 +518,6 @@ describe("persist helpers", () => {
       unquoted,
       otherUnquoted,
     ]);
-  });
-
-  it("formats lifecycle suppression diagnostics", () => {
-    expect(formatLifecycleSuppressedSummary({ dismissed: 2, deferred: 1 })).toBe(
-      "Hidden findings: 1 deferred, 2 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
-    );
-    expect(formatLifecycleSuppressedSummary({ dismissed: 0, deferred: 0 })).toBeNull();
   });
 
   it("splits findings by lifecycle suppression from reconciliation", () => {

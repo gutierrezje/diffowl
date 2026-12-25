@@ -1568,6 +1568,20 @@ describe("diffowl CLI", () => {
         blockers: { deferred: 1 },
         blocking_findings: [{ id: findingId, status: "deferred" }],
       });
+      await writeFile(join(repo, "src.ts"), "export const value = 2;\nexport const extra = 1;\n");
+      await execa("git", ["add", "src.ts"], { cwd: repo });
+      const staged = await run(
+        "review",
+        "--staged",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+      );
+      expect(staged.exitCode, staged.stderr).toBe(0);
+      expect(staged.stdout).toContain(`diffowl findings show ${findingId}`);
+      expect(staged.stdout).not.toContain("A useful finding.");
+      expect(staged.stdout).not.toContain("diffowl readiness");
       const detail = await run("findings", "show", findingId, "--format", "json");
       expect(detail.exitCode, detail.stderr).toBe(0);
       expect(detail.stdout).toContain("A useful finding.");

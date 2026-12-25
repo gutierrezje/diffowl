@@ -135,27 +135,6 @@ Found 1 error, 1 warning`);
     expect(output).toContain("render-diff-truncated=1");
     expect(output).not.toContain("Clean commit!");
   });
-
-  it("names deferred findings without including their bodies", () => {
-    const output = stripVTControlCharacters(
-      formatReview(
-        {
-          summary: "Summary.",
-          findings: [],
-          diagnostics: [
-            "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
-          ],
-        },
-        { target: { kind: "staged" } },
-      ),
-    );
-
-    expect(output).toContain("Review scope: staged changes");
-    expect(output).toContain("Actionable findings: 0.");
-    expect(output).toContain(
-      "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
-    );
-  });
 });
 
 describe("formatMarkdownCodeSpan", () => {

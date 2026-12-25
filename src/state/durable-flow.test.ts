@@ -13,11 +13,7 @@ import {
 } from "./findings-query.js";
 import { listFindingEvents } from "./repositories/events.js";
 import { getFindingById } from "./repositories/findings.js";
-import {
-  computeDiffHash,
-  enrichReviewFindingsWithDurableMetadata,
-  formatLifecycleSuppressedSummary,
-} from "./persist.js";
+import { computeDiffHash, enrichReviewFindingsWithDurableMetadata } from "./persist.js";
 import { persistTestReview as persistReviewRun, removeTempStateDir } from "./test-helpers.js";
 
 let tempDirs: string[] = [];
@@ -127,11 +123,20 @@ describe("durable 0.3 lifecycle flow", () => {
     expect(dismissedReview.actionableFindings).toHaveLength(0);
     expect(dismissedReview.lifecycleSuppressedFindings).toHaveLength(1);
     expect(deferredReview.lifecycleSuppressedFindings).toHaveLength(1);
-    expect(formatLifecycleSuppressedSummary(dismissedReview.reconcile.suppressedCounts)).toBe(
-      "Hidden findings: 0 deferred, 1 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
+    expect(dismissedReview.diagnostics).toContain(
+      "Hidden findings: 0 deferred, 1 dismissed. Use --verbose to include hidden details.",
     );
-    expect(formatLifecycleSuppressedSummary(deferredReview.reconcile.suppressedCounts)).toBe(
-      "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
+    expect(deferredReview.diagnostics).toContain(
+      `Hidden findings: 1 deferred, 0 dismissed. Inspect a deferred finding with diffowl findings show ${deferredId}. Use --verbose to include hidden details.`,
+    );
+
+    const mixed = await persistReviewRun(
+      diffOwlDir,
+      basePersistInput([repeatedFinding, regressionFinding], "review-mixed", "diff-hash-mixed"),
+    );
+    expect(first.diagnostics).toEqual([]);
+    expect(mixed.diagnostics).toContain(
+      `Hidden findings: 1 deferred, 1 dismissed. Inspect a deferred finding with diffowl findings show ${deferredId}. Use --verbose to include hidden details.`,
     );
 
     const stateAfter = await openStateDatabase(diffOwlDir);
