@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { access, constants, lstat, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
   basename,
@@ -76,12 +76,14 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
     ? (env["PATH"] ?? "")
         .split(delimiter)
         .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
-        .filter(isFullPath)
         .map((directory) => join(directory, file))
     : [file];
-  for (const candidate of candidates) {
+  for (const candidate of candidates.filter(isFullPath)) {
     signal.throwIfAborted();
-    if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
+    const runnable = await access(candidate, constants.X_OK)
+      .then(async () => (await stat(candidate)).isFile())
+      .catch(() => false);
+    if (runnable) return candidate;
   }
   throw new Error(MISSING_EXECUTABLE);
 }

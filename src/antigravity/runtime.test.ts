@@ -1,4 +1,13 @@
-import fs, { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import fs, {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -225,7 +234,17 @@ it("explains an unusable temporary directory only when the CLI is installed", as
   for (const name of ["TEMP", "TMP", "TMPDIR", "PATH"]) vi.stubEnv(name, root);
   vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
   await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-  await writeFile(join(root, process.platform === "win32" ? "agy.exe" : "agy"), "");
+  const windows = process.platform === "win32";
+  const executable = join(root, windows ? "agy.exe" : "agy");
+  await writeFile(executable, "", { mode: 0o644 });
+  if (!windows) {
+    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+    await chmod(executable, 0o755);
+    // The CLI runs in the temporary workspace, so it would not find this file.
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", relative(process.cwd(), executable));
+    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+  }
   await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");
 });
 
