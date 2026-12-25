@@ -654,7 +654,7 @@ describe.skipIf(process.platform === "win32")(
         autoUpdateComment({
           projectRoot: root,
           includeFindings: false,
-          onlyFindingsChanged: false,
+          findingsMayBeUnpushed: false,
           ...options,
         });
 
@@ -790,8 +790,21 @@ describe.skipIf(process.platform === "win32")(
         await publish();
         await writeFile(join(root, "price.ts"), "export const price = 10;\n");
         await dismiss(id!);
-        expect(await autoUpdate({ onlyFindingsChanged: true })).toMatchObject({ kind: "skipped" });
+        expect(await autoUpdate({ findingsMayBeUnpushed: true })).toMatchObject({
+          kind: "skipped",
+        });
         expect(await autoUpdate()).toMatchObject({ kind: "updated" });
+      });
+
+      it("does not undo a comment that someone publishes meanwhile", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        const [posted] = await comments();
+        await dismiss(id!);
+        const newer = { ...posted!, body: `${COMMENT_MARKER}\nPublished by hand` };
+        await changeGitHub({ afterListingComments: { comments: [newer] } });
+        await expect(autoUpdate()).rejects.toThrow("comment changed");
+        expect(await comments()).toEqual([newer]);
       });
 
       it("fetches a moved base without moving any branch", async () => {

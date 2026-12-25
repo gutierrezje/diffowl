@@ -51,8 +51,13 @@ async function installNamedHook(name: HookName): Promise<HookInstallResult> {
     target.kind === "husky" ? generateHuskyManagedSection(name) : generateSection(name, command);
 
   if (name === "pre-push" && existsSync(hookPath)) {
-    const [firstLine = ""] = (await readFile(hookPath, "utf-8")).split("\n");
-    if (firstLine.startsWith("#!") && !/\b(?:ba|da|k|z)?sh\b/.test(firstLine)) {
+    const content = await readFile(hookPath, "utf-8");
+    const [firstLine = ""] = content.split("\n");
+    // Husky scripts have no shebang. A NUL byte means a compiled program.
+    if (
+      content.includes("\0") ||
+      (firstLine.startsWith("#!") && !/\b(?:ba|da|k|z)?sh\b/.test(firstLine))
+    ) {
       throw new Error(
         `Cannot add DiffOwl to ${hookPath}: it is not a shell script, and a broken pre-push hook would block every push.`,
       );
@@ -138,6 +143,8 @@ async function uninstallNamedHook(name: HookName): Promise<boolean> {
     }
   }
 
+  // The tracked Husky section also serves teammates, and it does nothing without a launcher.
+  if (target.kind === "husky" && name === "pre-push") return removedLauncher;
   if (!existsSync(hookPath)) return removedLauncher;
 
   const content = await readFile(hookPath, "utf-8");
@@ -153,7 +160,10 @@ async function uninstallNamedHook(name: HookName): Promise<boolean> {
 }
 
 export async function isHookInstalled(name: HookName = "post-commit"): Promise<boolean> {
-  const { hookPath } = await getHookTarget(name);
+  const target = await getHookTarget(name);
+  // The tracked pre-push section can come from a teammate, so only the launcher counts.
+  if (target.kind === "husky" && name === "pre-push") return existsSync(target.launcherPath);
+  const { hookPath } = target;
   if (!existsSync(hookPath)) return false;
   const content = await readFile(hookPath, "utf-8");
   return content.includes(HOOK_MARKER);
@@ -341,12 +351,15 @@ async function getHookTarget(name: HookName): Promise<HookTarget> {
   if (!gitDir || !commonDir) {
     throw new Error("Git returned an empty Git directory.");
   }
+  // Git prints the common directory relative to the current directory outside linked worktrees.
+  const sharedLauncherPath = resolve(commonDir, "hooks", launcherName(name));
   return {
     kind: "husky",
     hookPath: join(dirname(hooksDir), name),
-    launcherPath: join(gitDir, "hooks", launcherName(name)),
-    // Git prints the common directory relative to the current directory outside linked worktrees.
-    sharedLauncherPath: resolve(commonDir, "hooks", launcherName(name)),
+    // The choice behind the pre-push hook covers every worktree, so its launcher does too.
+    launcherPath:
+      name === "pre-push" ? sharedLauncherPath : join(gitDir, "hooks", launcherName(name)),
+    sharedLauncherPath,
   };
 }
 
@@ -433,10 +446,7 @@ function generateHuskyManagedSection(name: HookName): string {
     return `${HOOK_MARKER}
 # Resolve the machine-local launcher without storing machine-specific paths here.
 (
-  DIFFOWL_LAUNCHER="$(git rev-parse --absolute-git-dir)/hooks/${launcherName(name)}"
-  if [ ! -e "$DIFFOWL_LAUNCHER" ]; then
-    DIFFOWL_LAUNCHER="$(git rev-parse --git-common-dir)/hooks/${launcherName(name)}"
-  fi
+  DIFFOWL_LAUNCHER="$(git rev-parse --git-common-dir)/hooks/${launcherName(name)}"
   if [ -x "$DIFFOWL_LAUNCHER" ]; then
     "$DIFFOWL_LAUNCHER"
   fi

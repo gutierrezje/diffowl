@@ -20,8 +20,8 @@ export interface AutoUpdateOptions {
   projectRoot: string;
   /** The saved choice to describe findings, not only count them. */
   includeFindings: boolean;
-  /** True when only findings changed, so nothing says that the matching code is pushed. */
-  onlyFindingsChanged: boolean;
+  /** True when a finding changed and no push followed, so its fix may exist only locally. */
+  findingsMayBeUnpushed: boolean;
 }
 
 export type AutoUpdateResult =
@@ -64,7 +64,7 @@ export async function autoUpdateComment(options: AutoUpdateOptions): Promise<Aut
   const base = await github.getBaseCommit(pullRequest);
   if (!(await hasCommit(projectRoot, base))) await fetchCommit(projectRoot, pullRequest, base);
   const snapshot = await readSnapshot({ projectRoot, cwd: projectRoot }, pullRequest, base);
-  if (options.onlyFindingsChanged && snapshot.readiness.worktree_clean === false) {
+  if (options.findingsMayBeUnpushed && snapshot.readiness.worktree_clean === false) {
     // Otherwise the comment could call a finding fixed before the fix is on the pull request.
     return { kind: "skipped", reason: "the checkout has uncommitted changes" };
   }
@@ -82,7 +82,7 @@ export async function autoUpdateComment(options: AutoUpdateOptions): Promise<Aut
   }
   const body = await renderSnapshot(projectRoot, snapshot, findings);
   if (body === posted) return { kind: "unchanged", url: pullRequest.url };
-  return writeComment(github, snapshot, existing, body);
+  return writeComment(github, snapshot, user.id, existing, body);
 }
 
 async function chooseFindings(

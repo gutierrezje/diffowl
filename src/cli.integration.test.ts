@@ -2596,8 +2596,9 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
       }),
     );
     const env = { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath };
-    const run = (...args: string[]) =>
-      execa(process.execPath, [cliPath, ...args], { cwd: repo, reject: false, env });
+    const runIn = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd, reject: false, env });
+    const run = (...args: string[]) => runIn(repo, ...args);
     const changeGitHub = async (change: (state: FakeGitHub) => void) => {
       const state = FakeGitHubSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
       change(state);
@@ -2609,6 +2610,7 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
       head,
       git,
       run,
+      runIn,
       changeGitHub,
       push: () => execa("git", ["push", "origin", "feature"], { cwd: repo, reject: false, env }),
       log: () => readFile(join(repo, ".diffowl/hook.log"), "utf8").catch(() => ""),
@@ -2701,6 +2703,60 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
 
     expect((await publish("auto", "off")).exitCode).toBe(0);
     expect(existsSync(join(repo, ".git/hooks/pre-push"))).toBe(false);
+  });
+
+  it("holds back a finding change until its fix is pushed, whatever runs in between", async () => {
+    const { repo, base, head, run, publish, comments, log } = await createPullRequest();
+    const id = await reviewWithFinding(repo, base, head);
+    expect((await publish()).exitCode).toBe(0);
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    await writeFile(join(repo, "price.ts"), "export const price = 10;\n");
+    expect((await run("findings", "dismiss", id, "--reason", "fixed")).exitCode).toBe(0);
+    const skipped = "skipped, the checkout has uncommitted changes";
+    await vi.waitFor(async () => expect(await log()).toContain(skipped), {
+      timeout: 15_000,
+      interval: 100,
+    });
+
+    const request = async (trigger: string) => {
+      await writeFile(join(repo, ".diffowl/comment-updates", trigger), "");
+      return (await run("comment-update-worker")).stdout;
+    };
+    expect(await request("review")).toContain(skipped);
+    expect((await comments())[0]?.body).toContain("1 open");
+  });
+
+  it("publishes a subfolder project's review after a push", async () => {
+    const { repo, base, git, runIn, push, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const remote = join(dirname(repo), "remote.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    const project = join(repo, "app");
+    await mkdir(project);
+    await writeFile(join(project, ".diffowl.yml"), "timeout: 60\n");
+    await writeFile(join(project, ".gitignore"), ".diffowl/\n");
+    await git("add", "app");
+    await git("commit", "-m", "add app");
+    const head = await git("rev-parse", "HEAD");
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    const id = await reviewWithFinding(project, base, head);
+    expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
+    const projectLog = join(project, ".diffowl/hook.log");
+    await vi.waitFor(
+      async () => expect(await readFile(projectLog, "utf8")).toContain("no open pull request"),
+      { timeout: 15_000, interval: 100 },
+    );
+
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = head;
+    });
+    expect((await push()).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 deferred, none open"),
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await log()).toBe("");
   });
 
   it("starts nothing while automatic updates are off", async () => {

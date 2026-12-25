@@ -1,6 +1,6 @@
-import { closeSync, openSync } from "node:fs";
-import { appendFile, mkdir, readdir, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { closeSync, existsSync, openSync } from "node:fs";
+import { appendFile, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
@@ -34,6 +34,7 @@ export async function requestCommentUpdate(trigger: CommentUpdateTrigger): Promi
   let logFile: string | undefined;
   try {
     if (!(await loadPublishPreferences()).auto) return;
+    await followProject(trigger);
     const dir = await ensureDiffOwlDir();
     logFile = join(dir, "hook.log");
     await mkdir(requestsDir(dir), { recursive: true });
@@ -64,6 +65,22 @@ export async function requestCommentUpdate(trigger: CommentUpdateTrigger): Promi
   }
 }
 
+/**
+ * Git runs hooks at the top of the worktree, but a project in a subfolder keeps its own reviews.
+ * A push therefore updates from the project whose review or finding last asked for an update.
+ */
+async function followProject(trigger: CommentUpdateTrigger): Promise<void> {
+  const { stdout: gitDir } = await execa("git", ["rev-parse", "--absolute-git-dir"]);
+  const file = join(gitDir, "diffowl", "comment-project");
+  if (trigger !== "push") {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, getProjectRoot());
+  } else if (existsSync(file)) {
+    const projectRoot = await readFile(file, "utf8");
+    if (existsSync(projectRoot)) process.chdir(projectRoot);
+  }
+}
+
 /** Handles every waiting request, one worker per checkout at a time. */
 export async function runCommentUpdateWorker(): Promise<void> {
   const dir = await ensureDiffOwlDir();
@@ -74,7 +91,7 @@ export async function runCommentUpdateWorker(): Promise<void> {
     try {
       let triggers = await takeTriggers(dir);
       while (triggers.length > 0) {
-        console.log(logLine(await update(triggers).catch(describeFailure)));
+        console.log(logLine(await update(dir, triggers).catch(describeFailure)));
         triggers = await takeTriggers(dir);
       }
     } finally {
@@ -83,8 +100,11 @@ export async function runCommentUpdateWorker(): Promise<void> {
   }
 }
 
-async function update(triggers: CommentUpdateTrigger[]): Promise<string> {
+async function update(dir: string, triggers: CommentUpdateTrigger[]): Promise<string> {
   const projectRoot = getProjectRoot();
+  // Outlives this request, so a later review cannot publish a fix that is still uncommitted.
+  const unpublishedFindings = join(requestsDir(dir), "unpublished-findings");
+  if (triggers.includes("findings")) await writeFile(unpublishedFindings, "");
   const pushed = triggers.includes("push") && (await waitForPush(projectRoot));
   const giveUpAt = Date.now() + (pushed ? PULL_REQUEST_TIMEOUT_MS : 0);
   while (true) {
@@ -93,12 +113,13 @@ async function update(triggers: CommentUpdateTrigger[]): Promise<string> {
     const result = await autoUpdateComment({
       projectRoot,
       includeFindings,
-      onlyFindingsChanged: triggers.every((trigger) => trigger === "findings"),
+      findingsMayBeUnpushed: !triggers.includes("push") && existsSync(unpublishedFindings),
     });
     if (result.kind === "no-pull-request" && Date.now() < giveUpAt) {
       await sleep(PULL_REQUEST_POLL_MS);
       continue;
     }
+    if ("url" in result) await rm(unpublishedFindings, { force: true });
     return "url" in result ? `${result.kind} ${result.url}` : `skipped, ${result.reason}`;
   }
 }

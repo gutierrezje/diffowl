@@ -427,14 +427,17 @@ describe("installPushHook", () => {
     },
   );
 
-  it("refuses a hook that is not a shell script", async () => {
+  it.each([
+    ["script in another language", Buffer.from("#!/usr/bin/env python3\nprint('checks')\n")],
+    ["compiled program", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x00, 0xff, 0xfe])],
+  ])("refuses a %s and leaves it alone", async (_, hook) => {
     const root = await createGitRepo();
     const hookPath = join(root, ".git", "hooks", "pre-push");
     await mkdir(dirname(hookPath), { recursive: true });
-    await writeFile(hookPath, "#!/usr/bin/env python3\nprint('checks')\n");
+    await writeFile(hookPath, hook);
     process.chdir(root);
     await expect(installPushHook()).rejects.toThrow("not a shell script");
-    expect(await readFile(hookPath, "utf8")).toBe("#!/usr/bin/env python3\nprint('checks')\n");
+    expect(await readFile(hookPath)).toEqual(hook);
   });
 
   it("is refreshed with the post-commit hook, and only when it is installed", async () => {
@@ -462,9 +465,16 @@ describe("installPushHook", () => {
     expect(bridge).not.toContain(dirname(hookNode));
     expect(await readFile(installed.launcherPath, "utf8")).toContain("comment-update-run");
 
-    await rm(installed.launcherPath);
+    // Turning updates off is personal, so it leaves the section that teammates share.
+    await expect(uninstallPushHook()).resolves.toBe(true);
+    expect(existsSync(installed.launcherPath)).toBe(false);
+    expect(await readFile(installed.hookPath, "utf8")).toBe(bridge);
     const run = await execa("sh", [installed.hookPath], { cwd: root });
     expect(run.stdout + run.stderr).toBe("");
+
+    // A teammate's section alone does not turn anything on here.
+    await installHook();
+    expect(existsSync(installed.launcherPath)).toBe(false);
   });
 });
 

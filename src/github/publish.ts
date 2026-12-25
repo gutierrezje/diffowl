@@ -78,7 +78,7 @@ export async function publishBranchReview(
 
   const { id: userId } = await github.getAuthenticatedUser(pullRequest);
   const existing = await findComment(github, pullRequest, userId);
-  return writeComment(github, snapshot, existing, body);
+  return writeComment(github, snapshot, userId, existing, body);
 }
 
 export async function readSnapshot(
@@ -147,6 +147,7 @@ export async function findComment(
 export async function writeComment(
   github: GitHubClient,
   { pullRequest, base, headCommit }: PublishSnapshot,
+  userId: number,
   existing: IssueComment | undefined,
   body: string,
 ): Promise<WrittenComment> {
@@ -160,6 +161,11 @@ export async function writeComment(
     (await github.getBaseCommit(current)) !== base
   ) {
     throw new Error("The pull request changed before the comment was posted. Publish again.");
+  }
+  // An automatic update and a manual publish can overlap, and the later one would undo the other.
+  const latest = await findComment(github, pullRequest, userId);
+  if (latest?.id !== existing?.id || latest?.body !== existing?.body) {
+    throw new Error("The comment changed before this one was posted. Publish again.");
   }
   return existing === undefined
     ? { kind: "created", url: await github.createComment(pullRequest, body) }
