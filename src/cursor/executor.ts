@@ -5,7 +5,11 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { buildCodexEnvironment } from "../codex/environment.js";
-import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
+import {
+  captureRepositoryState,
+  compareRepositoryStates,
+  startRepositoryCheckDeadline,
+} from "../codex/repository-guard.js";
 import { inspectReviewText } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
@@ -263,20 +267,27 @@ async function execute(
       // Observe the reader after any forced close; its failure is already captured above.
       void messages.catch(() => undefined);
     }
-    const cleanupSignal = AbortSignal.timeout(Math.ceil(closeTimeoutMs));
+    const checkDeadline = startRepositoryCheckDeadline({
+      review: snapshotController.signal,
+      failed: failure !== undefined,
+      cleanupMs: closeTimeoutMs,
+      error: new Error("Cursor repository check deadline exceeded."),
+    });
     const after = await captureRepositoryState(directory, {
       disposable: input.review.disposableDirectory,
-      signal: cleanupSignal,
-    }).catch((error: Error) => {
-      throw withCleanupFailure(
-        failure ?? stopReason,
-        cleanupSignal.aborted
-          ? new CursorReviewError("teardown", "Cursor repository check deadline exceeded.", {
-              cause: error,
-            })
-          : error,
-      );
-    });
+      signal: checkDeadline.signal,
+    })
+      .catch((error: Error) => {
+        throw withCleanupFailure(
+          failure ?? stopReason,
+          checkDeadline.signal.aborted
+            ? new CursorReviewError("teardown", "Cursor repository check deadline exceeded.", {
+                cause: error,
+              })
+            : error,
+        );
+      })
+      .finally(checkDeadline.clear);
     const comparison = compareRepositoryStates(before, after);
     if (comparison.kind === "changed")
       throw new CursorReviewError(
@@ -284,7 +295,8 @@ async function execute(
         `Repository changed during Cursor review: ${comparison.changedPaths.join(", ")}.`,
       );
     if (failure) throw failure;
-    throwIfStopped();
+    // The review finished in time, so a deadline that passed during the check does not discard it.
+    if (input.review.signal?.aborted) throw cancellationError;
     if (!terminal) throw new CursorReviewError("protocol", "Cursor worker returned no result.");
     const inspection = inspectReviewText(terminal.text);
     const closed = inspection.kind === "open" ? inspection.ifFinished : inspection;

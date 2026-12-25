@@ -29,9 +29,19 @@ export async function runOpenCodeReview(
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
 ): Promise<OpenCodeReviewResult> {
-  return server.protocol === "v2"
-    ? runV2Review(options, model, reasoning, server, timeout, onWarning)
-    : runReview(options, model, reasoning, timeout, server.transport);
+  if (server.protocol === "v2")
+    return runV2Review(options, model, reasoning, server, timeout, onWarning);
+  assertEnforcesSessionPermissions(server.version);
+  return runReview(options, model, reasoning, timeout, server.transport);
+}
+
+/** Before 1.3.0, OpenCode stored a session's permissions but still ran plugin tools they deny. */
+function assertEnforcesSessionPermissions(version: string | undefined): void {
+  const minor = /^1\.(\d+)\./.exec(version ?? "")?.[1];
+  if (minor !== undefined && Number(minor) >= 3) return;
+  throw new Error(
+    `Reviews need OpenCode 1.3.0 or later to keep the reviewer read-only. The running server is ${version ?? "an unknown version"}. Upgrade OpenCode, then run \`diffowl server stop && diffowl server start\`.`,
+  );
 }
 
 export async function releaseOpenCodeDirectory(

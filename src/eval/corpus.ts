@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { cp, readdir, readFile, stat } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { execa } from "execa";
+import { loadConfigFromRoot, type DiffOwlConfig } from "../config.js";
+import { activeGitBindings } from "../git/environment.js";
+import { resolveHistorySource } from "./history.js";
 import {
   parseEvalCaseJson,
   validateEvalCaseSemantics,
@@ -14,7 +17,10 @@ import {
 } from "./case-types.js";
 import { parseEvalJson, type EvalJsonValue } from "./json-types.js";
 
-export async function loadEvalCase(caseDir: string): Promise<EvalCase> {
+export async function loadEvalCase(
+  caseDir: string,
+  pinnedConfig?: DiffOwlConfig,
+): Promise<EvalCase> {
   const caseJsonPath = join(caseDir, "case.json");
   const baseDir = join(caseDir, "base");
   const id = basename(caseDir);
@@ -32,6 +38,17 @@ export async function loadEvalCase(caseDir: string): Promise<EvalCase> {
   }
 
   validateEvalCaseSemantics(caseJson);
+  if (caseJson.source) {
+    // The review pipeline honors caller Git bindings, which could expose the fix.
+    const bindings = activeGitBindings();
+    if (bindings.length > 0) {
+      throw new Error(`Unset ${bindings.join(", ")} before running history evals.`);
+    }
+    const source = await resolveHistorySource(caseDir, caseJson.source.commit);
+    const config = pinnedConfig ?? (await loadConfigFromRoot(dirname(caseDir)));
+    return { ...caseJson, dir: caseDir, source: { ...source, config }, steps: [] };
+  }
+
   await assertDirectory(baseDir, `Case "${id}" is missing a non-empty base/ directory.`);
 
   const steps = resolveEvalCaseSteps(caseDir, caseJson);
@@ -43,40 +60,37 @@ export async function loadEvalCase(caseDir: string): Promise<EvalCase> {
   }
 
   return {
-    id: caseJson.id,
-    category: caseJson.category,
-    language: caseJson.language,
-    description: caseJson.description,
-    target: caseJson.target,
-    expected: caseJson.expected,
-    tags: caseJson.tags,
-    identity: caseJson.identity,
+    ...caseJson,
     dir: caseDir,
-    baseDir,
-    patchPath: steps[0]!.patchPath,
+    source: { kind: "patch", baseDir },
     steps,
   };
 }
 
 export async function loadEvalCorpus(corpusDir: string): Promise<EvalCorpus> {
   const caseDirs = await listCaseDirectories(corpusDir);
-  if (caseDirs.length === 0) {
-    throw new Error(`No eval cases found under ${corpusDir}.`);
-  }
-
   const cases: EvalCase[] = [];
+  let pinnedConfig: DiffOwlConfig | undefined;
   for (const caseDir of caseDirs) {
-    cases.push(await loadEvalCase(caseDir));
+    const evalCase = await loadEvalCase(caseDir, pinnedConfig);
+    if (cases[0] && cases[0].source.kind !== evalCase.source.kind) {
+      throw new Error("History cases and patch fixtures must use separate corpus directories.");
+    }
+    if (evalCase.source.kind === "history") pinnedConfig = evalCase.source.config;
+    cases.push(evalCase);
   }
 
   cases.sort((left, right) => left.id.localeCompare(right.id));
   const version = await hashCorpus(corpusDir);
 
-  return { dir: corpusDir, version, cases };
+  return { dir: corpusDir, version, cases, ...(pinnedConfig && { pinnedConfig }) };
 }
 
 export async function copyCaseBase(evalCase: EvalCase, workDir: string): Promise<void> {
-  await cp(evalCase.baseDir, workDir, { recursive: true });
+  if (evalCase.source.kind !== "patch") {
+    throw new Error(`History case "${evalCase.id}" has no patch base.`);
+  }
+  await cp(evalCase.source.baseDir, workDir, { recursive: true });
 }
 
 export async function applyCasePatch(evalCase: EvalCase, workDir: string): Promise<void> {
@@ -161,18 +175,13 @@ async function assertExpectedAnchor(
   }
 }
 
-export async function hashCase(caseDir: string): Promise<EvalCaseHashes> {
-  const caseJsonBytes = await readFile(join(caseDir, "case.json"));
-  let raw: EvalJsonValue;
-  try {
-    raw = parseEvalJson(caseJsonBytes.toString("utf8"));
-  } catch (error) {
-    throw new Error(`Failed to read case.json for hash in "${caseDir}": ${describeError(error)}`);
+export async function hashCase(evalCase: EvalCase): Promise<EvalCaseHashes> {
+  const caseJsonHash = hashBuffer(await readFile(join(evalCase.dir, "case.json")));
+  if (evalCase.source.kind === "history") {
+    // The commit pins both trees of the change, even when case.json abbreviates it.
+    return { caseJsonHash, patchHash: hashText(`history:${evalCase.source.commit}`) };
   }
-
-  const caseJson = parseEvalCaseJson(raw);
-  const steps = resolveEvalCaseSteps(caseDir, caseJson);
-  const caseJsonHash = hashBuffer(caseJsonBytes);
+  const steps = evalCase.steps;
 
   // Keep the historical single-file digest so existing manifests stay stable.
   if (steps.length === 1) {
@@ -185,7 +194,7 @@ export async function hashCase(caseDir: string): Promise<EvalCaseHashes> {
   const patchLines: string[] = [];
   for (const step of steps) {
     const patchBytes = await readFile(step.patchPath);
-    const rel = relative(caseDir, step.patchPath).split(sep).join("/");
+    const rel = relative(evalCase.dir, step.patchPath).split(sep).join("/");
     patchLines.push(`${rel}:${hashBuffer(patchBytes)}`);
   }
 

@@ -13,6 +13,12 @@ const REPOSITORY_BINDINGS = [
   "GIT_NAMESPACE",
 ];
 
+export function activeGitBindings(): string[] {
+  return [...REPOSITORY_BINDINGS, ...INDEX_BINDINGS].filter(
+    (name) => process.env[name] !== undefined,
+  );
+}
+
 export interface ChildEnvironment {
   env: NodeJS.ProcessEnv;
   /** Without this, execa merges the parent environment back over the removals. */

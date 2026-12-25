@@ -111,8 +111,6 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
     "LANG",
     "TERM",
     "USERPROFILE",
-    "HOMEDRIVE",
-    "HOMEPATH",
     "PATHEXT",
     "SystemRoot",
     "WINDIR",
@@ -150,15 +148,16 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
   return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
 }
 
-export async function createAntigravityWorkspace(repository?: string) {
+export async function createAntigravityWorkspace(...repositories: string[]) {
   const root = await realpath(tmpdir());
-  if (repository) {
+  for (const repository of repositories) {
     const path = relative(await realpath(repository), root);
     if (!path || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))) {
       throw new Error("Antigravity needs a temporary directory outside the reviewed repository.");
     }
   }
-  await checkAncestorCustomizations(root);
+  // On Windows this directory is usually inside the user's profile. A review isolates itself there.
+  if (process.platform !== "win32") await checkAncestorCustomizations(root);
   return mkdtemp(join(root, "diffowl-agy-"));
 }
 
@@ -202,7 +201,7 @@ async function checkAncestorCustomizations(directory: string): Promise<void> {
         throw new Error("Antigravity needs a temporary directory outside any Git worktree.");
       if (entry)
         throw new Error(
-          "Antigravity temporary workspace has inherited customizations. Set TEMP and TMP (TMPDIR on macOS and Linux) to a directory with no agent configuration in it or its parents.",
+          "Antigravity temporary workspace has inherited customizations. Set TMPDIR to a directory with no agent configuration in it or its parents.",
         );
     }
     if (dirname(current) === current) return;

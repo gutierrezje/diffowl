@@ -396,6 +396,17 @@ describe("runEvalCaseTrial", () => {
     expect(result.error).toBe("provider unavailable");
     expect(result.findings).toEqual([]);
   });
+
+  it("marks the trial as failed when the error has no message", async () => {
+    const evalCase = await loadEvalCase(join(corpusDir, "harmless-trim"));
+    const failing = withExecutor(async () => {
+      throw new Error();
+    });
+
+    expect((await runEvalCaseTrial(evalCase, {}, failing)).error).toBeTruthy();
+    const baseline = await runEvalCaseTrial(evalCase, { mode: "baseline" }, failing);
+    expect(baseline.error).toBeTruthy();
+  });
 });
 
 describe("runEvalCase", () => {

@@ -61,11 +61,11 @@ export async function readBasePolicy(cwd: string, commit: string): Promise<BaseP
 
 /**
  * The policy on the base side of the branch policy check: the one at the merge base of `baseCommit`
- * and `head`. Readiness and `policy accept` both read it here, so an acknowledgement recorded by one
- * always describes the comparison the other makes. Comparing with the merge base rather than the
+ * and `head`. Readiness reads the policy at the same commit, so an acknowledgement recorded here
+ * always describes the comparison readiness makes. Comparing with the merge base rather than the
  * base tip keeps a policy edit made only on the base branch from counting as this branch's change.
  */
-export async function readMergeBasePolicy(
+async function readMergeBasePolicy(
   projectRoot: string,
   cwd: string,
   baseCommit: string,

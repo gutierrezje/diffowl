@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openSqliteDatabase } from "../state/sqlite.js";
+import { openSqliteDatabase, SQLITE_BUSY } from "../state/sqlite.js";
 
 export function readServerPid(directory: string): string | null {
   try {
@@ -82,8 +82,9 @@ export async function withLock<T>(path: string, run: () => T | Promise<T>, signa
         lock.exec("BEGIN IMMEDIATE");
         break;
       } catch (error) {
-        // SQLITE_BUSY. Yield so a same-process owner can finish.
-        if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
+        // Yield so a same-process owner can finish.
+        if (!(error instanceof Error && "errcode" in error && error.errcode === SQLITE_BUSY))
+          throw error;
         if (Date.now() >= deadline)
           throw new Error(
             "Another OpenCode server command is still running. Retry when it finishes.",

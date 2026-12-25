@@ -10,9 +10,8 @@ increments that may include backward-compatible features and fixes.
 ### Added
 
 - Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
-  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
-  temporary directory without agent configuration, and on Windows the default temporary
-  directory is inside your home directory. See the
+  review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
+  servers, plugins, rules, and skills stay out of reviews without any setup. See the
   [setup guide](docs/how-to.md#antigravity).
 - `diffowl publish auto on` keeps the pull request comment current without running
   `diffowl publish` again. DiffOwl updates it in the background after a review, a finding
@@ -21,12 +20,13 @@ increments that may include backward-compatible features and fixes.
 - `diffowl publish include-findings on` describes unfixed findings every time, as
   `--include-findings` does for one run.
 
+**Before you turn either setting on,** update every DiffOwl install and hook that uses the
+repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its reviews fail.
+
 ### Changed
 
 - The findings list in a published comment names the commit it describes.
-
-**Before you turn either setting on,** update every DiffOwl install and hook that uses the
-repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its reviews fail.
+- `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed
 
@@ -34,6 +34,9 @@ repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its rev
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the
   version check, and exits with status 1. It previously reported Antigravity as unavailable.
+- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
+  without writing an untracked file that blocks `diffowl readiness`. Running
+  `diffowl init` or completing interactive first-time setup still creates the file.
 
 ## [0.7.0] - 2026-12-24
 
@@ -111,6 +114,26 @@ more context in every language.
 
 ### Fixed
 
+- When a review reports several findings on the same quoted code, DiffOwl keeps the most
+  severe one. It used to keep the first, so a note could hide an error and the branch
+  could reach `ready`.
+- `diffowl findings show|fix|dismiss|defer|reopen ""` reports a blank ID. When the project
+  had one finding, it used to act on that finding.
+- The reviewer in an OpenCode 1 review can no longer use your MCP servers and plugins, or read
+  the resources those servers publish. `shallow` reviews get no tools. This needs
+  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews.
+- Claude and Cursor reviews are no longer discarded when the final check for repository
+  changes takes longer than five seconds, which could happen in a large repository. The check
+  can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that
+  finish just before the `timeout` are also kept.
+- `diffowl hook install` no longer breaks a post-commit hook written in another language, such
+  as Python, or a compiled one. It stops and tells you to run `diffowl hook-run` from that
+  hook. In a shell hook that ends with `exit` or `exec`, reviews now start before that line.
+  They never started before. `diffowl hook status` reports hooks already affected by either
+  problem. It also asks you to run `diffowl hook install` once, because the installed script
+  changed.
+- Two DiffOwl commands that start together no longer fail with `table … already exists` or
+  `database is locked` while creating or upgrading the findings database.
 - `diffowl readiness` no longer drops an unresolved finding when you amend, rebase, or squash
   the commit it was reported on. If the next review missed the defect, the branch could
   report `ready` with the flagged code still in it. The finding now blocks until you resolve

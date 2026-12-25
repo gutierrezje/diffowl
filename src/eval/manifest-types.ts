@@ -7,6 +7,9 @@ export const EvalReportModeSchema = z.enum(["diffowl", "baseline", "both"]);
 
 export const EvalManifestCaseSchema = z.object({
   id: z.string(),
+  source: z
+    .object({ kind: z.literal("history"), commit: z.string().regex(/^[a-f0-9]{40}$/) })
+    .optional(),
   case_json_hash: z.string(),
   patch_hash: z.string(),
 });

@@ -3,9 +3,10 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import { holdTimeLimits, isRunning, REVIEW_LIMIT_MS, waitDuring } from "../test/time-limits.js";
 import { inspectCodexProtocol } from "./protocol-evidence.js";
+import { readHungGenerator } from "./test-support.js";
 import { isErrorDetails, isText } from "./types.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-codex-cli.mjs", import.meta.url));
@@ -20,7 +21,7 @@ describe("inspectCodexProtocol", () => {
         executable: process.execPath,
         prefixArgs: [fixture],
         env: { MOCK_CLI_MARKER_FILE: markerFile },
-        timeoutMs: 5_000,
+        timeoutMs: REVIEW_LIMIT_MS,
       });
       expect(evidence).toMatchObject({
         codexCliVersion: "codex-cli 0.147.0",
@@ -46,7 +47,7 @@ describe("inspectCodexProtocol", () => {
         executable: process.execPath,
         prefixArgs: [fixture],
         env,
-        timeoutMs: 5_000,
+        timeoutMs: REVIEW_LIMIT_MS,
       }),
     ).rejects.toMatchObject({
       kind: "protocol-incompatible",
@@ -62,7 +63,7 @@ describe("inspectCodexProtocol", () => {
           executable: process.execPath,
           prefixArgs: [fixture],
           env: { MOCK_CLI_MODE: mode },
-          timeoutMs: 5_000,
+          timeoutMs: REVIEW_LIMIT_MS,
         }),
       ).rejects.toMatchObject({
         kind: "protocol-incompatible",
@@ -76,7 +77,7 @@ describe("inspectCodexProtocol", () => {
       executable: process.execPath,
       prefixArgs: [fixture],
       env: { MOCK_CLI_MODE: "const-schema" },
-      timeoutMs: 5_000,
+      timeoutMs: REVIEW_LIMIT_MS,
     });
 
     expect(evidence.codexCliVersion).toBe("codex-cli 0.147.0");
@@ -84,7 +85,9 @@ describe("inspectCodexProtocol", () => {
 
   it("reports a missing executable", async () => {
     const executable = join(tmpdir(), `diffowl-missing-codex-${randomUUID()}`);
-    await expect(inspectCodexProtocol({ executable, timeoutMs: 1_000 })).rejects.toMatchObject({
+    await expect(
+      inspectCodexProtocol({ executable, timeoutMs: REVIEW_LIMIT_MS }),
+    ).rejects.toMatchObject({
       kind: "executable-missing",
     });
   });
@@ -99,7 +102,7 @@ describe("inspectCodexProtocol", () => {
       executable,
       prefixArgs: [fixture],
       env: { [pathKey]: dirname(process.execPath) },
-      timeoutMs: 5_000,
+      timeoutMs: REVIEW_LIMIT_MS,
     });
     expect(evidence.codexCliVersion).toBe("codex-cli 0.147.0");
   });
@@ -121,7 +124,7 @@ describe("inspectCodexProtocol", () => {
           executable,
           prefixArgs: [fixture],
           env: { PATH: `${first}:${second}` },
-          timeoutMs: 5_000,
+          timeoutMs: REVIEW_LIMIT_MS,
         });
 
         expect(evidence.codexCliVersion).toBe("codex-cli 0.147.0");
@@ -137,7 +140,7 @@ describe("inspectCodexProtocol", () => {
         executable: process.execPath,
         prefixArgs: [fixture],
         env: { MOCK_CLI_MODE: "invalid-version" },
-        timeoutMs: 1_000,
+        timeoutMs: REVIEW_LIMIT_MS,
       }),
     ).rejects.toMatchObject({ kind: "protocol-incompatible" });
   });
@@ -147,13 +150,13 @@ describe("inspectCodexProtocol", () => {
       executable: process.execPath,
       prefixArgs: [fixture],
       env: { MOCK_CLI_EXTRA_VARIANT: "first" },
-      timeoutMs: 5_000,
+      timeoutMs: REVIEW_LIMIT_MS,
     });
     const second = await inspectCodexProtocol({
       executable: process.execPath,
       prefixArgs: [fixture],
       env: { MOCK_CLI_EXTRA_VARIANT: "second" },
-      timeoutMs: 5_000,
+      timeoutMs: REVIEW_LIMIT_MS,
     });
     expect(second.typesFileCount).toBe(first.typesFileCount);
     expect(second.jsonSchemaFileCount).toBe(first.jsonSchemaFileCount);
@@ -166,7 +169,7 @@ describe("inspectCodexProtocol", () => {
       executable: process.execPath,
       prefixArgs: [fixture],
       env: { MOCK_CLI_MODE: "fail-generate", MOCK_CLI_STDERR_VALUE: "secret-token" },
-      timeoutMs: 5_000,
+      timeoutMs: REVIEW_LIMIT_MS,
     }).catch((cause: unknown) => cause);
     expect(error).toMatchObject({ kind: "generation-failed", phase: "generate-ts" });
     if (!isErrorDetails(error) || !isText(error["stderr"]))
@@ -177,19 +180,19 @@ describe("inspectCodexProtocol", () => {
 
   it("terminates a hung generator and reports its phase", async () => {
     const directory = await mkdtemp(join(tmpdir(), "codex-protocol-pid-"));
-    const pidFile = join(directory, "pid");
-    const controller = new AbortController();
+    const commandLog = join(directory, "commands.log");
+    const limits = holdTimeLimits();
     try {
-      const error = await inspectCodexProtocol({
+      const inspection = inspectCodexProtocol({
         executable: process.execPath,
         prefixArgs: [fixture],
-        env: { MOCK_CLI_MODE: "hang-generate", MOCK_CLI_PID_FILE: pidFile },
-        timeoutMs: 3_000,
-        signal: controller.signal,
-      }).catch((cause: unknown) => cause);
-      expect(error).toMatchObject({ kind: "timeout", phase: "generate-ts" });
-      const pid = Number(await readFile(pidFile, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrow();
+        env: { MOCK_CLI_MODE: "hang-generate", MOCK_CLI_COMMAND_LOG: commandLog },
+        timeoutMs: REVIEW_LIMIT_MS,
+      });
+      const pid = await waitDuring(inspection, () => readHungGenerator(commandLog));
+      await limits.expire(REVIEW_LIMIT_MS);
+      await expect(inspection).rejects.toMatchObject({ kind: "timeout", phase: "generate-ts" });
+      expect(isRunning(pid)).toBe(false);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -197,28 +200,28 @@ describe("inspectCodexProtocol", () => {
 
   it("cancels an active protocol generator", async () => {
     const directory = await mkdtemp(join(tmpdir(), "codex-protocol-cancelled-"));
-    const pidFile = join(directory, "pid");
     const commandLog = join(directory, "commands.log");
     const controller = new AbortController();
+    const inspection = inspectCodexProtocol({
+      executable: process.execPath,
+      prefixArgs: [fixture],
+      env: {
+        MOCK_CLI_MODE: "hang-generate",
+        MOCK_CLI_COMMAND_LOG: commandLog,
+      },
+      timeoutMs: REVIEW_LIMIT_MS,
+      signal: controller.signal,
+    });
     try {
-      const inspection = inspectCodexProtocol({
-        executable: process.execPath,
-        prefixArgs: [fixture],
-        env: {
-          MOCK_CLI_MODE: "hang-generate",
-          MOCK_CLI_PID_FILE: pidFile,
-          MOCK_CLI_COMMAND_LOG: commandLog,
-        },
-        timeoutMs: 5_000,
-        signal: controller.signal,
-      });
-      await waitForText(commandLog, "ready ");
+      const pid = await waitDuring(inspection, () => readHungGenerator(commandLog));
       controller.abort();
 
       await expect(inspection).rejects.toMatchObject({ kind: "cancelled", phase: "generate-ts" });
-      const pid = Number(await readFile(pidFile, "utf8"));
-      expect(() => process.kill(pid, 0)).toThrow();
+      expect(isRunning(pid)).toBe(false);
     } finally {
+      // If the generator never reported ready, it is still running.
+      controller.abort();
+      await inspection.catch(() => {});
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -243,16 +246,3 @@ describe("inspectCodexProtocol", () => {
     },
   );
 });
-
-async function waitForText(path: string, text: string): Promise<void> {
-  const deadline = performance.now() + 5_000;
-  while (performance.now() < deadline) {
-    try {
-      if ((await readFile(path, "utf8")).includes(text)) return;
-    } catch {
-      // The fixture creates the log asynchronously.
-    }
-    await delay(10);
-  }
-  throw new Error(`Timed out waiting for ${text} in ${path}.`);
-}

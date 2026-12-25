@@ -1,17 +1,19 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
+import { duringFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { openStagedIndex } from "../git/diff.js";
 import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
-import { antigravityTemporaryRoot } from "../test/helpers.js";
+import { holdTimeLimits, REVIEW_LIMIT_MS, waitDuring } from "../test/time-limits.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import * as runtime from "./runtime.js";
 import * as windowsJob from "./windows-job.js";
@@ -19,11 +21,10 @@ import * as windowsJob from "./windows-job.js";
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
-const temporaryRoot = antigravityTemporaryRoot();
+const temporaryRoot = tmpdir();
 // Starting processes is slower on Windows.
-const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
-vi.setConfig({ testTimeout: WINDOWS ? 90_000 : 5_000 });
+if (WINDOWS) vi.setConfig({ testTimeout: 90_000 });
 
 async function stagedSnapshot(root: string) {
   const index = await openStagedIndex(root);
@@ -67,8 +68,11 @@ describe("Antigravity review executor", () => {
     const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
+    // Only macOS and Linux refuse a temporary directory because of what surrounds it.
     setTemporaryRoot(setup.directory);
-    expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
+    expect(await runtime.getInstalledAntigravityVersion()).toBe(
+      WINDOWS ? process.versions.node : null,
+    );
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
@@ -342,7 +346,7 @@ describe("Antigravity review executor", () => {
       const args = request.args;
       const prompt = request.prompt.message.content;
       expect(Number.parseInt(args[args.indexOf("--print-timeout") + 1], 10)).toBeLessThan(
-        TIMEOUT_SECONDS,
+        REVIEW_LIMIT_MS / 1_000,
       );
       expect(prompt).toContain("exploration limit");
       expect(prompt.match(/1: export const value = 1;/g)).toHaveLength(3);
@@ -364,27 +368,37 @@ describe("Antigravity review executor", () => {
     LONG_TEST_MS,
   );
 
-  it("refuses global hooks, plugins, or MCP configuration without reading or changing it", async () => {
+  it.runIf(WINDOWS)("keeps the user's customizations away from the CLI on Windows", async () => {
     const setup = await repository();
-    const config = join(setup.home, ".gemini", "config");
-    await mkdir(config, { recursive: true });
-    const hooks = join(config, "hooks.json");
-    await writeFile(hooks, "synthetic configuration\n");
-    await expect(run(setup, "success")).rejects.toThrow("global customization");
-    expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+    const evidence = join(setup.root, "request.json");
+    // The temporary directory is usually inside the profile on Windows.
+    setTemporaryRoot(setup.home);
+    await mkdir(join(setup.home, ".agents", "skills", "synthetic"), { recursive: true });
+    await writeFile(join(setup.home, "AGENTS.md"), "synthetic instructions\n");
+    await execa("git", ["init", "-q"], { cwd: setup.home });
+    await run(setup, "success", { MOCK_AGY_EVIDENCE: evidence });
+    const { home, repository: root, cwd } = JSON.parse(await readFile(evidence, "utf8"));
+    // The CLI searches from its directory up to the root of the Git repository around it.
+    expect(resolve(root)).toBe(dirname(cwd));
+    expect(home).toBe(join(dirname(cwd), "home"));
+    await expect(stat(dirname(cwd))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(setup.home)).toEqual([".agents", ".git", "AGENTS.md"]);
   });
 
-  // Git Bash sets HOME, but the CLI loads its profile from USERPROFILE on Windows.
-  it.runIf(WINDOWS)("checks the profile the CLI loads when HOME differs", async () => {
-    const setup = await repository();
-    await mkdir(join(setup.home, ".gemini"));
-    await writeFile(join(setup.home, ".gemini", "AGENTS.md"), "synthetic instructions\n");
-    await expect(run(setup, "success", { HOME: setup.root })).rejects.toThrow(
-      "global customization",
-    );
-  });
+  it.skipIf(WINDOWS)(
+    "refuses global hooks, plugins, or MCP configuration without reading or changing it",
+    async () => {
+      const setup = await repository();
+      const config = join(setup.home, ".gemini", "config");
+      await mkdir(config, { recursive: true });
+      const hooks = join(config, "hooks.json");
+      await writeFile(hooks, "synthetic configuration\n");
+      await expect(run(setup, "success")).rejects.toThrow("global customization");
+      expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+    },
+  );
 
-  it("refuses customizations loaded from global discovery manifests", async () => {
+  it.skipIf(WINDOWS)("refuses customizations loaded from global discovery manifests", async () => {
     const setup = await repository();
     const config = join(setup.home, ".gemini", "config");
     await mkdir(config, { recursive: true });
@@ -392,10 +406,32 @@ describe("Antigravity review executor", () => {
     await expect(run(setup, "success")).rejects.toThrow("global customization");
   });
 
-  it("refuses a temporary workspace inside the repository or under inherited instructions", async () => {
+  it("refuses a temporary workspace inside the repository", async () => {
     const setup = await repository();
     setTemporaryRoot(setup.directory);
     await expect(run(setup, "success")).rejects.toThrow("outside the reviewed repository");
+  });
+
+  it("refuses a temporary workspace inside the original repository of a separate checkout", async () => {
+    const original = await repository();
+    const checkout = await repository();
+    const snapshot = await stagedSnapshot(original.directory);
+    setTemporaryRoot(original.directory);
+    await expect(run(checkout, "success", {}, { snapshot })).rejects.toThrow(
+      "outside the reviewed repository",
+    );
+  });
+
+  it.runIf(WINDOWS).each(["parent-write", "boundary-move", "boundary-change", "profile-write"])(
+    "refuses a %s that could let customizations in",
+    async (mode) => {
+      const setup = await repository();
+      await expect(run(setup, mode)).rejects.toThrow("temporary workspace changed");
+    },
+  );
+
+  it.skipIf(WINDOWS)("refuses a temporary workspace under inherited instructions", async () => {
+    const setup = await repository();
     const otherCheckout = join(setup.root, "original");
     await mkdir(otherCheckout);
     await writeFile(join(otherCheckout, ".git"), "gitdir: linked-checkout\n");
@@ -483,24 +519,36 @@ describe("Antigravity review executor", () => {
     "allows a successful final repository check to use the review deadline",
     async () => {
       const setup = await repository();
-      const capture = repositoryGuard.captureRepositoryState;
-      let snapshots = 0;
-      const spy = vi
-        .spyOn(repositoryGuard, "captureRepositoryState")
-        .mockImplementation(async (...args) => {
-          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
-          return capture(...args);
-        });
-      try {
-        await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
-          review: { report: { summary: "Synthetic review" } },
-        });
-      } finally {
-        spy.mockRestore();
-      }
+      // Longer than the fixed 5 second cleanup allowance.
+      duringFinalCheck(() => delay(5_250));
+      await expect(run(setup, "success")).resolves.toMatchObject({
+        review: { report: { summary: "Synthetic review" } },
+      });
     },
     LONG_TEST_MS,
   );
+
+  it("allows a successful final repository check to finish just after the review deadline", async () => {
+    const setup = await repository();
+    const limits = holdTimeLimits();
+    duringFinalCheck(() => limits.expire(REVIEW_LIMIT_MS));
+    await expect(run(setup, "success")).resolves.toMatchObject({
+      review: { report: { summary: "Synthetic review" } },
+    });
+  });
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const setup = await repository();
+    const controller = new AbortController();
+    const limits = holdTimeLimits();
+    duringFinalCheck(async () => {
+      await limits.expire(REVIEW_LIMIT_MS);
+      controller.abort();
+    });
+    await expect(run(setup, "success", {}, { signal: controller.signal })).rejects.toBeInstanceOf(
+      ReviewCancelledError,
+    );
+  });
 
   it("checks for changes when cancelled during the final snapshot", async () => {
     const setup = await repository();
@@ -532,22 +580,21 @@ describe("Antigravity review executor", () => {
       const setup = await repository();
       const path = join(setup.directory, "sample.ts");
       const controller = new AbortController();
+      const limits = holdTimeLimits();
       const pending = run(
         setup,
         "mutation-hang",
         { MOCK_AGY_EVIDENCE: path },
-        {
-          signal: controller.signal,
-          timeout: (termination === "timeout" ? 3 : 5) * (WINDOWS ? 2 : 1),
-        },
+        { signal: controller.signal },
       );
       const outcome = pending.catch((error: Error) => error);
       try {
-        await vi.waitFor(async () => expect(await readFile(path, "utf8")).toBe("changed\n"), {
-          timeout: WINDOWS ? 20_000 : 2_500,
-          interval: 20,
-        });
+        await waitDuring(
+          pending,
+          async () => (await readFile(path, "utf8")) === "changed\n" || undefined,
+        );
         if (termination === "cancel") controller.abort();
+        else await limits.expire(REVIEW_LIMIT_MS);
         const error = await outcome;
         expect(error).toBeInstanceOf(Error);
         expect(error).toMatchObject({
@@ -576,10 +623,9 @@ describe("Antigravity review executor", () => {
       { signal: controller.signal },
     );
     try {
-      const request = await vi.waitFor(async () => JSON.parse(await readFile(evidence, "utf8")), {
-        timeout: WINDOWS ? 20_000 : 3_000,
-        interval: 20,
-      });
+      const request = await waitDuring(pending, async () =>
+        JSON.parse(await readFile(evidence, "utf8")),
+      );
       controller.abort();
       await expect(pending).rejects.toBeInstanceOf(ReviewCancelledError);
       expect(() => process.kill(request.pid, 0)).toThrow();
@@ -669,7 +715,9 @@ describe("Antigravity review executor", () => {
 
   it("bounds all setup and review attempts with one timeout", async () => {
     const setup = await repository();
-    await expect(run(setup, "hang", {}, { timeout: 1 })).rejects.toBeInstanceOf(ReviewTimeoutError);
+    const limits = holdTimeLimits();
+    const onProgress = () => void limits.expire(REVIEW_LIMIT_MS);
+    await expect(run(setup, "hang", {}, { onProgress })).rejects.toBeInstanceOf(ReviewTimeoutError);
   });
 
   it("stops a descendant left behind by the CLI", async () => {
@@ -699,7 +747,8 @@ describe("Antigravity review executor", () => {
 async function repository() {
   const root = await mkdtemp(join(temporaryRoot, "diffowl-agy-test-"));
   roots.push(root);
-  if (temporaryRoot !== tmpdir()) setTemporaryRoot(root);
+  // Some tests make the removal of a workspace fail.
+  setTemporaryRoot(root);
   const directory = join(root, "repo");
   const home = join(root, "home");
   await mkdir(directory);
@@ -729,14 +778,13 @@ function run(
     onTelemetry?: ReviewExecutorOptions["onTelemetry"];
     snapshot?: LoadedReviewSnapshot;
     signal?: AbortSignal;
-    timeout?: number;
   } = {},
 ) {
   const { MOCK_AGY_EVIDENCE: evidence, ...overrides } = env;
   const review: ReviewOptions = {
     target: options.snapshot?.target ?? { kind: "staged" },
     directory: setup.directory,
-    config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? TIMEOUT_SECONDS },
+    config: { ...DiffOwlConfigSchema.parse({}), timeout: REVIEW_LIMIT_MS / 1_000 },
     depth: options.depth ?? "shallow",
     localContext: "Synthetic local context",
   };

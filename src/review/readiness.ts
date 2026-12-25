@@ -29,7 +29,7 @@ import { readReadinessQueue } from "./readiness-runtime.js";
 import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
 import { matchRewrittenHistory } from "./rewritten-history.js";
-import { policyAcceptCommand, readMergeBasePolicy } from "./policy-change.js";
+import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
 
 export interface ReadinessOptions {
   projectRoot: string;
@@ -189,7 +189,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       options.base ?? (await resolveDefaultBranchRef(options.projectRoot)),
       options.projectRoot,
     );
-    const head = await resolveCommitRef("HEAD", options.projectRoot);
+    const { head } = checkout;
     const { stdout: mergeBase } = await execa("git", ["merge-base", base, head], {
       cwd: options.projectRoot,
     });
@@ -224,12 +224,7 @@ async function inspectReadiness(options: ReadinessOptions) {
     /** Findings that only a rewritten commit's review reported. */
     let carried: { id: string; headCommit: string }[] = [];
     const stateDir = await resolveSharedDiffOwlDir(options.projectRoot);
-    const { policy: basePolicy } = await readMergeBasePolicy(
-      options.projectRoot,
-      options.cwd ?? options.projectRoot,
-      base,
-      head,
-    );
+    const basePolicy = await readBasePolicy(options.cwd ?? options.projectRoot, mergeBase);
     if (basePolicy.sha256 !== policy) {
       result.policy_change = {
         base_policy_sha256: basePolicy.sha256,
@@ -449,11 +444,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       options.projectRoot,
     );
     const configAfter = await loadConfigFromRoot(options.projectRoot);
-    if (
-      JSON.stringify(checkout) !== JSON.stringify(after) ||
-      checkout.head !== head ||
-      baseAfter !== base
-    ) {
+    if (JSON.stringify(checkout) !== JSON.stringify(after) || baseAfter !== base) {
       throw new Error("Git inputs changed during the readiness query. Query again.");
     }
     if (reviewPolicySha256(configAfter, options.depth ?? configAfter.context.depth) !== policy) {
@@ -590,7 +581,7 @@ async function findForwardBases(
   );
   const forward = await Promise.all(
     [...candidates].map(async (candidate) =>
-      (await isAncestor(cwd, candidate, base)) ? candidate : undefined,
+      candidate === base || (await isAncestor(cwd, candidate, base)) ? candidate : undefined,
     ),
   );
   return new Set(forward.filter((candidate) => candidate !== undefined));

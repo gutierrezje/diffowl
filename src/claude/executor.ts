@@ -2,7 +2,11 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { z } from "zod";
-import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
+import {
+  captureRepositoryState,
+  compareRepositoryStates,
+  startRepositoryCheckDeadline,
+} from "../codex/repository-guard.js";
 import { buildCodexEnvironment } from "../codex/environment.js";
 import {
   decideReviewAttempt,
@@ -111,17 +115,17 @@ async function execute(
       const failure: unknown = controller.signal.aborted ? controller.signal.reason : error;
       outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
-    clearTimeout(timer);
     // Cancellation must not skip the integrity check after the child has been stopped.
-    const cleanup = new AbortController();
-    const cleanupTimer = setTimeout(
-      () => cleanup.abort(new Error("Claude repository check deadline exceeded.")),
-      closeTimeoutMs,
-    );
+    const checkDeadline = startRepositoryCheckDeadline({
+      review: controller.signal,
+      failed: "error" in outcome,
+      cleanupMs: closeTimeoutMs,
+      error: new Error("Claude repository check deadline exceeded."),
+    });
     try {
       const after = await captureRepositoryState(input.review.directory, {
         disposable: input.review.disposableDirectory,
-        signal: cleanup.signal,
+        signal: checkDeadline.signal,
       }).catch((error: Error) => {
         if ("error" in outcome)
           throw new AggregateError(
@@ -137,10 +141,11 @@ async function execute(
           { cause: "error" in outcome ? outcome.error : undefined },
         );
     } finally {
-      clearTimeout(cleanupTimer);
+      checkDeadline.clear();
     }
     if ("error" in outcome) throw outcome.error;
-    controller.signal.throwIfAborted();
+    // The review finished in time, so a deadline that passed during the check does not discard it.
+    if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
     return outcome.result;
   } finally {
     clearTimeout(timer);

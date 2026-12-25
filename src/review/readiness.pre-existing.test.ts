@@ -105,7 +105,7 @@ describe("review readiness", () => {
       });
     });
 
-    it("does not carry evidence to another base, policy, observation or head, or grant missing review coverage", async () => {
+    it("does not carry evidence to another base, policy or observation", async () => {
       const evidence = await comparison();
       const options = { projectRoot: root, base: "main" };
       await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");
@@ -124,6 +124,13 @@ describe("review readiness", () => {
         blocking_findings: [{ id: evidence.finding_id, review_id: latest }],
       });
       evidence.review_id = latest;
+      await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");
+      expect(await getReadiness(options)).toMatchObject({ result: "ready" });
+    }, 30000);
+
+    it("does not carry evidence to another head or grant missing review coverage", async () => {
+      const evidence = await comparison();
+      const options = { projectRoot: root, base: "main" };
       await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");
       await git("commit", "--allow-empty", "-m", "repair");
       expect(await getReadiness(options)).toMatchObject({ reason: "finding-blocked" });

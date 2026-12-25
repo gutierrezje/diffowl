@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EvalCase, EvalExpectedFinding } from "./case-types.js";
 import type { EvalCaseRunResult, EvalTrialResult } from "./runner-types.js";
 import type { ReviewFinding } from "../review/types.js";
-import { findingMatchesExpected, scoreEvalCase, scoreEvalTrial, severityRank } from "./score.js";
+import { findingMatchesExpected, scoreEvalCase, scoreEvalTrial } from "./score.js";
 import { computeCaseMustDetectRecall } from "./gates.js";
 import { computeCaseMetrics, computeCorpusMetrics } from "./metrics.js";
 
@@ -30,7 +30,7 @@ function makeExpected(
 }
 
 function makeEvalCase(overrides: Partial<EvalCase>): EvalCase {
-  const patchPath = overrides.patchPath ?? "/tmp/case/change.patch";
+  const patchPath = "/tmp/case/change.patch";
   const expected = overrides.expected ?? [];
   return {
     id: "test-case",
@@ -41,8 +41,7 @@ function makeEvalCase(overrides: Partial<EvalCase>): EvalCase {
     expected,
     tags: [],
     dir: "/tmp/case",
-    baseDir: "/tmp/case/base",
-    patchPath,
+    source: { kind: "patch", baseDir: "/tmp/case/base" },
     steps: overrides.steps ?? [{ patchPath, expected }],
     ...overrides,
   };
@@ -66,13 +65,6 @@ function makeTrial(
     ...overrides,
   };
 }
-
-describe("severityRank", () => {
-  it("orders severities for matching", () => {
-    expect(severityRank("error")).toBeGreaterThan(severityRank("warning"));
-    expect(severityRank("warning")).toBeGreaterThan(severityRank("info"));
-  });
-});
 
 describe("findingMatchesExpected", () => {
   const expected = makeExpected({ file: "src/a.ts", line: 10 });
@@ -182,7 +174,6 @@ describe("scoreEvalTrial", () => {
     const patchPath = "/tmp/case/step-1.patch";
     const evalCase = makeEvalCase({
       expected: [],
-      patchPath,
       steps: [
         {
           patchPath,
@@ -312,7 +303,7 @@ describe("end-to-end scoring and metrics", () => {
     expect(corpusMetrics.usage.coverage).toBe(0.25);
   });
 
-  it("keeps clean zero-trial empty-on-clean rates finite", () => {
+  it("reports no empty-on-clean rate when no trial ran", () => {
     const cleanCase = makeEvalCase({
       id: "empty-clean",
       category: "clean",
@@ -327,8 +318,7 @@ describe("end-to-end scoring and metrics", () => {
     const cleanMetrics = computeCaseMetrics(cleanScore, cleanRun.trials);
     const corpusMetrics = computeCorpusMetrics([cleanMetrics]);
 
-    expect(cleanMetrics.emptyOnCleanRate).toBe(0);
-    expect(Number.isNaN(cleanMetrics.emptyOnCleanRate)).toBe(false);
-    expect(corpusMetrics.emptyOnCleanRate).toBe(0);
+    expect(cleanMetrics.emptyOnCleanRate).toBeNull();
+    expect(corpusMetrics.emptyOnCleanRate).toBeNull();
   });
 });

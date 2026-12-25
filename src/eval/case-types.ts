@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { DiffOwlConfig } from "../config.js";
+import type { HistorySource } from "./history.js";
 import type { EvalIdentityKind } from "./score-types.js";
 import type { EvalJsonValue } from "./json-types.js";
 
@@ -50,6 +52,12 @@ export const EvalCaseJsonSchema = z.object({
   category: EvalCaseCategorySchema,
   language: EvalCaseLanguageSchema,
   description: z.string().trim().min(1),
+  source: z
+    .strictObject({
+      kind: z.literal("history"),
+      commit: z.string().regex(/^[a-f0-9]{7,40}$/i, "Expected a Git commit ID (7–40 hex digits)."),
+    })
+    .optional(),
   target: EvalCaseTargetSchema.default("commit"),
   expected: z.array(EvalExpectedFindingSchema).default([]),
   steps: z.array(EvalCaseStepJsonSchema).min(1).optional(),
@@ -70,10 +78,9 @@ export interface EvalCaseStep {
   expected: EvalExpectedFinding[];
 }
 
-export interface EvalCase extends Omit<EvalCaseJson, "steps"> {
+export interface EvalCase extends Omit<EvalCaseJson, "steps" | "source"> {
   dir: string;
-  baseDir: string;
-  patchPath: string;
+  source: { kind: "patch"; baseDir: string } | (HistorySource & { config: DiffOwlConfig });
   steps: EvalCaseStep[];
 }
 
@@ -81,6 +88,7 @@ export interface EvalCorpus {
   dir: string;
   version: string;
   cases: EvalCase[];
+  pinnedConfig?: DiffOwlConfig;
 }
 
 export interface EvalCaseHashes {
@@ -178,6 +186,18 @@ function validateEvalCaseIdentity(caseJson: EvalCaseJson): void {
 }
 
 export function validateEvalCaseSemantics(caseJson: EvalCaseJson): void {
+  if (
+    caseJson.source &&
+    (caseJson.target !== "commit" ||
+      caseJson.steps ||
+      caseJson.identity ||
+      collectIdentityKindsFromTags(caseJson.tags).length)
+  ) {
+    throw new Error(
+      `History case "${caseJson.id}" requires a commit target without patch steps or identity expectations.`,
+    );
+  }
+
   if (caseJson.category === "clean") {
     if (caseJson.expected.length > 0) {
       throw new Error(`Clean case "${caseJson.id}" must not declare expected findings.`);

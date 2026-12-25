@@ -1,7 +1,9 @@
 import type { StatSummary } from "./metrics-types.js";
 import type { EvalCaseMetrics } from "./metrics-types.js";
+import type { EvalRunManifest } from "./manifest-types.js";
 import type { EvalCaseResultV1, EvalResultsDocumentV1 } from "./report-types.js";
 import { computeModeDeltaMetric } from "./delta.js";
+import { averageRate, computeCaseMetrics } from "./metrics.js";
 import { computeCaseMustDetectRecall } from "./gates.js";
 import type {
   EvalCaseRunComparison,
@@ -27,22 +29,24 @@ export function extractDiffowlCaseMetrics(
   return metrics;
 }
 
-export function assertComparableResults(
+/** Checks a reference against a planned run, so a bad one is rejected before reviews are paid for. */
+export function assertComparableReference(
   reference: EvalResultsDocumentV1,
-  current: EvalResultsDocumentV1,
+  current: Pick<EvalRunManifest, "corpus_version" | "cases" | "mode">,
 ): void {
-  if (reference.manifest.corpus_version !== current.manifest.corpus_version) {
+  if (current.mode === "baseline") {
+    throw new Error("--compare needs DiffOwl results, which --mode baseline does not produce.");
+  }
+  if (reference.manifest.corpus_version !== current.corpus_version) {
     throw new Error(
-      `Corpus version mismatch: reference ${reference.manifest.corpus_version}, current ${current.manifest.corpus_version}.`,
+      `Corpus version mismatch: reference ${reference.manifest.corpus_version}, current ${current.corpus_version}.`,
     );
   }
 
   const referenceManifest = [...reference.manifest.cases].sort((left, right) =>
     left.id.localeCompare(right.id),
   );
-  const currentManifest = [...current.manifest.cases].sort((left, right) =>
-    left.id.localeCompare(right.id),
-  );
+  const currentManifest = [...current.cases].sort((left, right) => left.id.localeCompare(right.id));
 
   if (referenceManifest.length !== currentManifest.length) {
     throw new Error(
@@ -73,38 +77,44 @@ export function assertComparableResults(
     }
   }
 
-  for (const manifestCase of referenceManifest) {
-    const referenceEntry = findCaseResult(reference, manifestCase.id);
-    const currentEntry = findCaseResult(current, manifestCase.id);
+  assertResultsMatchManifest("Reference", reference);
+  for (const manifestCase of reference.manifest.cases) {
+    extractDiffowlCaseMetrics(reference, manifestCase.id);
+  }
+  // Throws when the scored trials do not match the trials that ran.
+  withoutFailedTrials(reference);
+}
 
-    if (referenceEntry.case_json_hash !== manifestCase.case_json_hash) {
-      throw new Error(
-        `Reference results case "${manifestCase.id}" case_json_hash does not match manifest.`,
-      );
-    }
-    if (currentEntry.case_json_hash !== manifestCase.case_json_hash) {
-      throw new Error(
-        `Current results case "${manifestCase.id}" case_json_hash does not match manifest.`,
-      );
-    }
-    if (referenceEntry.patch_hash !== manifestCase.patch_hash) {
-      throw new Error(
-        `Reference results case "${manifestCase.id}" patch_hash does not match manifest.`,
-      );
-    }
-    if (currentEntry.patch_hash !== manifestCase.patch_hash) {
-      throw new Error(
-        `Current results case "${manifestCase.id}" patch_hash does not match manifest.`,
-      );
+export function assertComparableResults(
+  reference: EvalResultsDocumentV1,
+  current: EvalResultsDocumentV1,
+): void {
+  assertComparableReference(reference, current.manifest);
+  assertResultsMatchManifest("Current", current);
+}
+
+function assertResultsMatchManifest(
+  label: "Reference" | "Current",
+  document: EvalResultsDocumentV1,
+): void {
+  for (const manifestCase of document.manifest.cases) {
+    const entry = findCaseResult(document, manifestCase.id);
+    for (const hash of ["case_json_hash", "patch_hash"] as const) {
+      if (entry[hash] !== manifestCase[hash]) {
+        throw new Error(
+          `${label} results case "${manifestCase.id}" ${hash} does not match manifest.`,
+        );
+      }
     }
   }
 }
 
 export function compareEvalResults(
-  reference: EvalResultsDocumentV1,
+  savedReference: EvalResultsDocumentV1,
   current: EvalResultsDocumentV1,
 ): EvalResultsComparison {
-  assertComparableResults(reference, current);
+  assertComparableResults(savedReference, current);
+  const reference = withoutFailedTrials(savedReference);
 
   const warnings: string[] = [];
   if (reference.manifest.backend !== current.manifest.backend) {
@@ -161,6 +171,21 @@ export function compareEvalResults(
     regressions,
     hasRegressions: regressions.length > 0,
   };
+}
+
+/** Older versions scored a trial that failed to run as a review with no findings. */
+function withoutFailedTrials(document: EvalResultsDocumentV1): EvalResultsDocumentV1 {
+  const cases = document.cases.map((entry) => {
+    if (!entry.diffowl) return entry;
+    const { run, score: saved } = entry.diffowl;
+    const failed = new Set(run.trials.filter((trial) => trial.error).map((trial) => trial.trial));
+    const trials = saved.trials.filter((trial) => !failed.has(trial.trial));
+    if (trials.length === saved.trials.length) return entry;
+    const score = { ...saved, trials };
+    const metrics = computeCaseMetrics(score, run.trials);
+    return { ...entry, diffowl: { ...entry.diffowl, score, metrics } };
+  });
+  return { ...document, cases };
 }
 
 export function renderEvalComparisonSummary(comparison: EvalResultsComparison): string {
@@ -294,9 +319,19 @@ function detectCaseRegressions(
   const currentErrors = countTrialErrors(currentEntry);
   if (currentErrors > referenceErrors) {
     regressions.push(`trial errors increased from ${referenceErrors} to ${currentErrors}`);
+  } else if (
+    countTrials(referenceEntry) > referenceErrors &&
+    countTrials(currentEntry) === currentErrors
+  ) {
+    // The checks above skip a case that has no result.
+    regressions.push("no trial completed, so there is no result to compare");
   }
 
   return regressions;
+}
+
+function countTrials(entry: EvalCaseResultV1): number {
+  return entry.diffowl?.run.trials.length ?? 0;
 }
 
 function countTrialErrors(entry: EvalCaseResultV1): number {
@@ -306,52 +341,24 @@ function countTrialErrors(entry: EvalCaseResultV1): number {
 function computeCorpusRunComparison(
   caseComparisons: EvalCaseRunComparison[],
 ): EvalCorpusRunComparison {
-  const average = (values: Array<number | null>): number | null => {
-    const present = values.filter((value): value is number => value !== null);
-    if (present.length === 0) {
-      return null;
-    }
-    return present.reduce((sum, value) => sum + value, 0) / present.length;
+  // A case that only one run measured would shift that run's average.
+  const average = (metrics: EvalRunDeltaMetric[]): EvalRunDeltaMetric => {
+    const paired = metrics.filter((metric) => metric.delta !== null);
+    return compareMetricSides(
+      averageRate(paired.map((metric) => metric.reference)),
+      averageRate(paired.map((metric) => metric.current)),
+    );
   };
 
   return {
     caseCount: caseComparisons.length,
-    precision: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.precision.reference)),
-      average(caseComparisons.map((entry) => entry.precision.current)),
-    ),
-    recall: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.recall.reference)),
-      average(caseComparisons.map((entry) => entry.recall.current)),
-    ),
-    fBeta: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.fBeta.reference)),
-      average(caseComparisons.map((entry) => entry.fBeta.current)),
-    ),
-    repeatedFpRate: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.repeatedFpRate.reference)),
-      average(caseComparisons.map((entry) => entry.repeatedFpRate.current)),
-    ),
-    emptyOnCleanRate: compareMetricSides(
-      average(
-        caseComparisons
-          .filter((entry) => entry.category === "clean")
-          .map((entry) => entry.emptyOnCleanRate.reference),
-      ),
-      average(
-        caseComparisons
-          .filter((entry) => entry.category === "clean")
-          .map((entry) => entry.emptyOnCleanRate.current),
-      ),
-    ),
-    latencyP50: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.latencyP50.reference)),
-      average(caseComparisons.map((entry) => entry.latencyP50.current)),
-    ),
-    usageMeanCost: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.usageMeanCost.reference)),
-      average(caseComparisons.map((entry) => entry.usageMeanCost.current)),
-    ),
+    precision: average(caseComparisons.map((entry) => entry.precision)),
+    recall: average(caseComparisons.map((entry) => entry.recall)),
+    fBeta: average(caseComparisons.map((entry) => entry.fBeta)),
+    repeatedFpRate: average(caseComparisons.map((entry) => entry.repeatedFpRate)),
+    emptyOnCleanRate: average(caseComparisons.map((entry) => entry.emptyOnCleanRate)),
+    latencyP50: average(caseComparisons.map((entry) => entry.latencyP50)),
+    usageMeanCost: average(caseComparisons.map((entry) => entry.usageMeanCost)),
     cases: caseComparisons,
   };
 }
