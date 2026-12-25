@@ -717,5 +717,10 @@ function assertOwnedProcess(owned, command) {
 }
 
 function signalOwnedProcess(owned, signal) {
-  process.kill(owned.processGroup ? -owned.launchProcessGroupId : owned.pid, signal);
+  try {
+    process.kill(owned.processGroup ? -owned.launchProcessGroupId : owned.pid, signal);
+  } catch (error) {
+    // The process can exit after it was inspected. macOS answers EPERM until it is reaped.
+    if (error.code !== "ESRCH" && error.code !== "EPERM") throw error;
+  }
 }

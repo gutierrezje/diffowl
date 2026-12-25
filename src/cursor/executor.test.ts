@@ -14,6 +14,7 @@ import {
   isRunning,
   REVIEW_LIMIT_MS,
 } from "../test/time-limits.js";
+import { reportUnreapedGroup } from "../test/helpers.js";
 import { createCursorReviewExecutor } from "./executor.js";
 
 const workerFixture = fileURLToPath(new URL("./fixtures/mock-worker.mjs", import.meta.url));
@@ -409,7 +410,8 @@ describe("createCursorReviewExecutor", () => {
   });
 
   if (process.platform !== "win32") {
-    it("kills a lingering descendant and reports teardown failure", async () => {
+    it.each([false, true])("reports a lingering descendant, reaped late: %s", async (late) => {
+      if (late) reportUnreapedGroup();
       const directory = await createRepository("lingering");
       const evidenceRoot = await mkdtemp(join(tmpdir(), "diffowl-cursor-lingering-"));
       const evidencePath = join(evidenceRoot, "pid.txt");
@@ -418,7 +420,10 @@ describe("createCursorReviewExecutor", () => {
           createFixtureExecutor("lingering", evidencePath).execute({
             review: { target: { kind: "staged" }, directory, config, depth: "default" },
           }),
-        ).rejects.toMatchObject({ category: "teardown" });
+        ).rejects.toMatchObject({
+          category: "teardown",
+          message: "Cursor worker left running descendants after disposal.",
+        });
         const pid = Number((await readFile(evidencePath, "utf8")).split("\n", 1)[0]);
         expect(Number.isInteger(pid)).toBe(true);
         expect(isRunning(pid)).toBe(false);
