@@ -51,6 +51,7 @@ if (
     "turn-failed-mutates",
     "cancel-active-mutates",
     "cancel-active-hung",
+    "cancel-active-exits",
     "cancel-active-close-rejects",
     "timeout-thread",
     "cancel-before",
@@ -179,6 +180,7 @@ const markerModes = [
   "turn-failed-mutates",
   "cancel-active-mutates",
   "cancel-active-hung",
+  "cancel-active-exits",
   "cancel-active-close-rejects",
   "timeout-thread",
   "cancel-before",
@@ -209,7 +211,11 @@ function send(message) {
 }
 
 /** Cancelled turns report usage while they run and once more as the interrupt lands. */
-const reportsUsageWhenCancelled = ["cancel-active", "spike-cancel-active"].includes(mode);
+const reportsUsageWhenCancelled = [
+  "cancel-active",
+  "cancel-active-exits",
+  "spike-cancel-active",
+].includes(mode);
 function sendCancelledTurnUsage(turnId, outputTokens) {
   const usage = {
     totalTokens: 100 + outputTokens,
@@ -538,6 +544,7 @@ function handleMarker(message) {
       "timeout-active-mutates-restores",
       "cancel-active-mutates",
       "cancel-active-hung",
+      "cancel-active-exits",
       "cancel-active-close-rejects",
       "spike-cancel-active",
     ].includes(mode) &&
@@ -548,6 +555,11 @@ function handleMarker(message) {
     if (!isRecord(params) || params.threadId !== "thread-1" || !isText(params.turnId))
       return markerError(message);
     const sendInterruption = () => {
+      if (mode === "cancel-active-exits") {
+        sendCancelledTurnUsage(params.turnId, 7);
+        process.stdout.write("", () => process.exit(0));
+        return;
+      }
       send({ id: message.id, result: {} });
       if (reportsUsageWhenCancelled) sendCancelledTurnUsage(params.turnId, 7);
       send({
@@ -649,6 +661,7 @@ function handleMarker(message) {
         "timeout-active-mutates-restores",
         "cancel-active-mutates",
         "cancel-active-hung",
+        "cancel-active-exits",
         "cancel-active-close-rejects",
         "spike-cancel-active",
       ].includes(mode)
@@ -865,7 +878,8 @@ function handleMarker(message) {
         },
       });
     }
-    const usage = {
+    // Like Codex, `last` covers this turn and `total` covers every turn of the thread so far.
+    const last = {
       totalTokens: 321,
       inputTokens: 100,
       cachedInputTokens: 10,
@@ -873,14 +887,17 @@ function handleMarker(message) {
       outputTokens: 200,
       reasoningOutputTokens: 19,
     };
-    if (mode === "usage-omitted") delete usage.cacheWriteInputTokens;
+    if (mode === "usage-omitted") delete last.cacheWriteInputTokens;
+    const total = Object.fromEntries(
+      Object.entries(last).map(([name, tokens]) => [name, tokens * attempt]),
+    );
     const sendUsage = () => {
       send({
         method: "thread/tokenUsage/updated",
         params: {
           threadId: "thread-1",
           turnId,
-          tokenUsage: { total: usage, last: usage, modelContextWindow: null },
+          tokenUsage: { total, last, modelContextWindow: null },
         },
       });
     };

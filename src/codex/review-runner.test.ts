@@ -20,6 +20,7 @@ import {
   REVIEW_LIMIT_MS,
   waitDuring,
 } from "../test/time-limits.js";
+import { AppServerPeerError } from "./app-server-peer.js";
 import { readCodexRequestLog } from "./test-support.js";
 import {
   CodexRepositoryMutatedError,
@@ -586,8 +587,14 @@ describe("executeCodexReview", () => {
     expect(telemetry.snapshot().evidence).toMatchObject({
       promptSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       structuredOutput: { attempts, acceptedAttempt },
+      // Codex reports a running total, so the last report covers every attempt.
       usage: {
-        tokens: { input: 100, output: 200, reasoning: 19, cache: { read: 10, write: 2 } },
+        tokens: {
+          input: 100 * attempts,
+          output: 200 * attempts,
+          reasoning: 19 * attempts,
+          cache: { read: 10 * attempts, write: 2 * attempts },
+        },
         cost: null,
       },
     });
@@ -752,6 +759,22 @@ describe("executeCodexReview", () => {
       structuredOutput: { attempts: 1, acceptedAttempt: null },
       usage: { tokens: { input: 100, output: 7 } },
     });
+  });
+
+  it("keeps usage reported before Codex exits without acknowledging the interrupt", async () => {
+    const controller = new AbortController();
+    const telemetry = createReviewExecutionTelemetry();
+    await expect(
+      executeCodexReview({
+        ...makeInput("cancel-active-exits"),
+        signal: controller.signal,
+        onTelemetry: telemetry.record,
+        onProgress: (event) => {
+          if (event.type === "output") controller.abort();
+        },
+      }),
+    ).rejects.toBeInstanceOf(AppServerPeerError);
+    expect(telemetry.snapshot().evidence.usage?.tokens.output).toBe(7);
   });
 
   it("interrupts an active turn before reporting a timeout", { timeout: 10_000 }, async () => {

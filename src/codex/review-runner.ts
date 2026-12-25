@@ -343,6 +343,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   const reader = new NotificationReader(
     peer,
     input.abortReconciliation ?? DEFAULT_ABORT_RECONCILIATION,
+    (notification) => {
+      if (notification.method !== "thread/tokenUsage/updated") return;
+      const event = parseMarkerEvent(notification);
+      if (event?.kind === "usage" && event.threadId === threadId)
+        recordUsage(input.onTelemetry, event.total);
+    },
   );
   let close: AppServerCloseResult | undefined;
   let failure: ThrownValue | undefined;
@@ -646,7 +652,6 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
             threadId,
             turnId,
             input.interruptTimeoutMs,
-            input.onTelemetry,
           );
           interruptEvidence = interrupt;
           cancelled = { kind: "active-cancellation", threadId, turnId, interrupt };
@@ -1048,7 +1053,6 @@ async function collectTurn(
         case "usage":
           recordProviderActivity(input.onTelemetry, attempt);
           usage = mapUsage(event.total);
-          recordUsage(input.onTelemetry, event.total);
           break;
         case "turn-completed": {
           recordProviderActivity(input.onTelemetry, attempt);
@@ -1091,7 +1095,6 @@ async function collectTurn(
         threadId,
         turnId,
         input.interruptTimeoutMs,
-        input.onTelemetry,
       );
       throw {
         kind: "active-cancellation",
@@ -1103,14 +1106,7 @@ async function collectTurn(
     if (error instanceof CodexTimeoutError && error.phase === "turn") {
       let interrupt: CodexInterruptEvidence;
       try {
-        interrupt = await interruptTurn(
-          peer,
-          reader,
-          threadId,
-          turnId,
-          input.interruptTimeoutMs,
-          input.onTelemetry,
-        );
+        interrupt = await interruptTurn(peer, reader, threadId, turnId, input.interruptTimeoutMs);
       } catch (interruptError) {
         attachErrorCause(error, { diagnostic: interruptError });
         throw error;
@@ -1156,7 +1152,6 @@ async function interruptTurn(
   threadId: string,
   turnId: string,
   timeoutMs: number,
-  onTelemetry: CodexReviewInput["onTelemetry"],
 ): Promise<CodexInterruptEvidence> {
   const started = performance.now();
   const deadline = started + timeoutMs;
@@ -1174,7 +1169,6 @@ async function interruptTurn(
     if (notification === undefined) throw protocolError("interrupted turn completion");
     const event = parseMarkerEvent(notification);
     if (event === undefined || event.threadId !== threadId || event.turnId !== turnId) continue;
-    if (event.kind === "usage") recordUsage(onTelemetry, event.total);
     if (event.kind !== "turn-completed") continue;
     if (event.status !== "interrupted")
       throw protocolError(`turn/interrupt status ${event.status}`);
@@ -1506,6 +1500,8 @@ class NotificationReader {
   constructor(
     private readonly peer: AppServerPeer,
     private readonly abortReconciliation: AbortReconciliationWindow,
+    /** Sees each notification as it arrives, even one that no caller goes on to read. */
+    private readonly onNotification: (notification: AppServerNotification) => void,
   ) {
     void this.pump();
   }
@@ -1586,6 +1582,7 @@ class NotificationReader {
           for (const waiter of this.waiters.splice(0)) waiter.resolve(undefined);
           return;
         }
+        this.onNotification(notification);
         const waiter = this.waiters.shift();
         if (waiter === undefined) this.queue.push(notification);
         else waiter.resolve(notification);
