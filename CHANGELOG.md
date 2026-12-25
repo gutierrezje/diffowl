@@ -10,9 +10,8 @@ increments that may include backward-compatible features and fixes.
 ### Added
 
 - Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
-  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
-  temporary directory without agent configuration, and on Windows the default temporary
-  directory is inside your home directory. See the
+  review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
+  servers, plugins, rules, and skills stay out of reviews without any setup. See the
   [setup guide](docs/how-to.md#antigravity).
 
 ### Changed
