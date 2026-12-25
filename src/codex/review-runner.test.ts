@@ -10,6 +10,12 @@ import { ReviewCancelledError } from "../review/errors.js";
 import type { DiffOwlConfig } from "../config.js";
 import { SchemaValidationError } from "../review/document.js";
 import { renderReviewAgentPrompt } from "../review/prompt.js";
+import {
+  CLEANUP_LIMIT_MS,
+  holdTimeLimits,
+  REVIEW_LIMIT_MS,
+  waitDuring,
+} from "../test/time-limits.js";
 import { readCodexRequestLog } from "./test-support.js";
 import {
   CodexRepositoryMutatedError,
@@ -165,7 +171,6 @@ describe("executeCodexReview", () => {
     const controller = new AbortController();
     const outcome = await executeCodexReview({
       ...makeInput("completion-after-cancel-usage"),
-      timeoutMs: 10_000,
       abortReconciliation: { idleMs: 500, maxMs: 5_000 },
       signal: controller.signal,
       onProgress: (event) => {
@@ -266,7 +271,6 @@ describe("executeCodexReview", () => {
               ],
             ]),
           },
-          timeoutMs: 10_000,
         };
         if (variant !== undefined) reviewInput.reasoningVariant = variant;
         const outcome = await executeCodexReview(reviewInput);
@@ -329,7 +333,6 @@ describe("executeCodexReview", () => {
             ],
           ]),
         },
-        timeoutMs: 10_000,
       });
       expect(outcome.evidence).toMatchObject({
         requestedModel: "gpt-6.1-luna",
@@ -366,7 +369,6 @@ describe("executeCodexReview", () => {
             MOCK_APP_SERVER_CATALOG: JSON.stringify([rows]),
             MOCK_APP_SERVER_REQUEST_LOG: log,
           },
-          timeoutMs: 10_000,
         }),
       ).rejects.toThrow(message);
       const requests = await readCodexRequestLog(log);
@@ -550,26 +552,46 @@ describe("executeCodexReview", () => {
     expect(outcome.evidence.events).toContain("received:model/rerouted:gpt-5-mini");
   });
 
-  it("uses one absolute timeout budget for the handshake", { timeout: 10_000 }, async () => {
-    // Hosted Windows needs enough budget to finish initialization before the fixture stalls.
-    const timeoutMs = process.platform === "win32" ? 5_000 : 2_000;
-    await expect(
-      executeCodexReview({ ...makeInput("timeout-thread"), timeoutMs }),
-    ).rejects.toMatchObject({
-      kind: "timeout",
-      phase: "thread/start",
-    });
+  it("stops a stalled handshake at the review deadline", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-review-handshake-"));
+    const log = join(directory, "requests.jsonl");
+    const limits = holdTimeLimits();
+    const input = makeInput("timeout-thread");
+    try {
+      const review = executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_APP_SERVER_REQUEST_LOG: log },
+      });
+      await waitDuring(review, async () =>
+        (await readCodexRequestLog(log)).find((request) => request.method === "thread/start"),
+      );
+      await limits.expire(REVIEW_LIMIT_MS);
+      await expect(review).rejects.toMatchObject({ kind: "timeout", phase: "thread/start" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("forwards cancellation to an in-flight App Server request", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-review-in-flight-"));
+    const log = join(directory, "requests.jsonl");
     const controller = new AbortController();
-    const promise = executeCodexReview({
-      ...makeInput("hung"),
-      signal: controller.signal,
-    });
-    setTimeout(() => controller.abort(), 50);
-
-    await expect(promise).rejects.toBeInstanceOf(ReviewCancelledError);
+    const limits = holdTimeLimits();
+    const input = makeInput("hung");
+    try {
+      const review = executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_APP_SERVER_REQUEST_LOG: log },
+        signal: controller.signal,
+      });
+      await waitDuring(review, async () => (await readCodexRequestLog(log))[0]);
+      controller.abort();
+      // This server also stays alive after its input closes.
+      await limits.expire(CLEANUP_LIMIT_MS);
+      await expect(review).rejects.toBeInstanceOf(ReviewCancelledError);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("closes directly when cancelled before an active turn", async () => {
@@ -600,7 +622,7 @@ describe("executeCodexReview", () => {
       turnId: "turn-1",
       close: { kind: "eof", code: 0 },
       interrupt: {
-        deadlineMs: 300,
+        deadlineMs: CLEANUP_LIMIT_MS,
         acknowledgementReceived: true,
         acknowledgementDurationMs: expect.any(Number),
         totalDurationMs: expect.any(Number),
@@ -612,12 +634,15 @@ describe("executeCodexReview", () => {
 
   it("interrupts an active turn before reporting a timeout", { timeout: 10_000 }, async () => {
     const directory = await temporaryRepository();
+    const limits = holdTimeLimits();
     try {
       const telemetry: ReviewExecutionTelemetryEvent[] = [];
       const error = await executeCodexReview({
         ...makeInput("timeout-active", true, directory),
-        timeoutMs: 5_000,
-        onTelemetry: (event) => telemetry.push(event),
+        onTelemetry: (event) => {
+          telemetry.push(event);
+          if (event.type === "activity") void limits.expire(REVIEW_LIMIT_MS);
+        },
       }).catch((cause: unknown) => cause);
       expect(error).toMatchObject({
         kind: "timeout",
@@ -625,7 +650,7 @@ describe("executeCodexReview", () => {
       });
       expect(getCodexReviewFailureEvidence(error)).toMatchObject({
         interrupt: {
-          deadlineMs: 300,
+          deadlineMs: CLEANUP_LIMIT_MS,
           acknowledgementReceived: true,
           terminalStatus: "interrupted",
         },
@@ -648,12 +673,16 @@ describe("executeCodexReview", () => {
     { timeout: 10_000 },
     async () => {
       const directory = await temporaryRepository();
+      const limits = holdTimeLimits();
       try {
         const telemetry: ReviewExecutionTelemetryEvent[] = [];
         const error = await executeCodexReview({
           ...makeInput("timeout-silent", true, directory),
-          timeoutMs: 2_000,
-          onTelemetry: (event) => telemetry.push(event),
+          onTelemetry: (event) => {
+            telemetry.push(event);
+            if (event.type === "phase" && event.phase === "provider-work")
+              void limits.expire(REVIEW_LIMIT_MS);
+          },
         }).catch((cause: unknown) => cause);
         expect(error).toMatchObject({ kind: "timeout", phase: "turn" });
         expect(telemetry).toEqual(
@@ -674,14 +703,15 @@ describe("executeCodexReview", () => {
     { timeout: 10_000 },
     async () => {
       const directory = await temporaryRepository();
-      // The deadline must leave enough startup time for the fixture to mutate the repository.
-      // Otherwise this tests handshake speed instead of mutation detection during a turn timeout.
-      const timeoutMs = 5_000;
+      const limits = holdTimeLimits();
       try {
         await expect(
           executeCodexReview({
             ...makeInput("timeout-active-mutates-restores", true, directory),
-            timeoutMs,
+            // The fixture changes the repository before it reports any activity.
+            onTelemetry: (event) => {
+              if (event.type === "activity") void limits.expire(REVIEW_LIMIT_MS);
+            },
           }),
         ).rejects.toMatchObject({
           kind: "repository-mutated",
@@ -791,13 +821,17 @@ describe("executeCodexReview", () => {
     ["fail-shutdown", { kind: "eof", code: 1, signal: null }, "code 1"],
   ])("keeps a validated review when the child ends with %s", async (shutdown, close, ending) => {
     const input = makeInput("output-schema");
+    const limits = holdTimeLimits();
     const warnings: string[] = [];
-    const outcome = await executeCodexReview({
+    const review = executeCodexReview({
       ...input,
       env: { ...input.env, MOCK_CLI_MODE: shutdown },
-      closeTimeoutMs: 600,
       onWarning: (message) => warnings.push(message),
     });
+    // The first limit waits for the child to exit by itself, the second for SIGTERM to work.
+    if (shutdown.startsWith("hang")) await limits.expire(CLEANUP_LIMIT_MS);
+    if (shutdown === "hang-shutdown-ignore-term") await limits.expire(CLEANUP_LIMIT_MS);
+    const outcome = await review;
 
     expect(outcome.reviewResult.report).toMatchObject({ summary: "schema summary", findings: [] });
     expect(outcome.reviewResult.report.diagnostics).toEqual([expect.stringContaining(ending)]);
@@ -809,15 +843,16 @@ describe("executeCodexReview", () => {
     const directory = await temporaryRepository();
     try {
       const input = makeInput("teardown-mutates", true, directory);
+      const limits = holdTimeLimits();
       const warnings: string[] = [];
-      await expect(
-        executeCodexReview({
-          ...input,
-          env: { ...input.env, MOCK_CLI_MODE: "hang-shutdown" },
-          closeTimeoutMs: 600,
-          onWarning: (message) => warnings.push(message),
-        }),
-      ).rejects.toMatchObject({
+      const review = executeCodexReview({
+        ...input,
+        env: { ...input.env, MOCK_CLI_MODE: "hang-shutdown" },
+        onWarning: (message) => warnings.push(message),
+      });
+      await waitDuring(review, () => readFile(join(directory, "codex-mutated-on-close.txt")));
+      await limits.expire(CLEANUP_LIMIT_MS);
+      await expect(review).rejects.toMatchObject({
         kind: "repository-mutated",
         changedPaths: ["codex-mutated-on-close.txt"],
       });
@@ -851,7 +886,7 @@ describe("executeCodexReview", () => {
       expect(error).toMatchObject({ kind: "repository-mutated" });
       expect(getCodexReviewFailureEvidence(error)).toMatchObject({
         interrupt: {
-          deadlineMs: 300,
+          deadlineMs: CLEANUP_LIMIT_MS,
           acknowledgementReceived: true,
           terminalStatus: "interrupted",
         },
@@ -881,14 +916,17 @@ describe("executeCodexReview", () => {
 
   it("turns an escalated cancellation close into teardown-failed", async () => {
     const controller = new AbortController();
+    const limits = holdTimeLimits();
     const promise = executeCodexReview({
       ...makeInput("cancel-active-hung"),
+      // Short, so that expiring the cleanup limit can only end the wait for the child to exit.
+      interruptTimeoutMs: 30_000,
       signal: controller.signal,
-      closeTimeoutMs: 250,
       onProgress: (event) => {
         if (event.type === "output") controller.abort();
       },
     });
+    await limits.expire(CLEANUP_LIMIT_MS);
     await expect(promise).rejects.toMatchObject({ kind: "teardown-failed" });
   });
 
@@ -961,9 +999,9 @@ function makeInput(
     args: [fixture],
     env,
     model: "gpt-5-codex",
-    timeoutMs: 2_000,
-    closeTimeoutMs: 500,
-    interruptTimeoutMs: 300,
+    timeoutMs: REVIEW_LIMIT_MS,
+    closeTimeoutMs: CLEANUP_LIMIT_MS,
+    interruptTimeoutMs: CLEANUP_LIMIT_MS,
     includeIgnoredRepositoryPaths: false,
   } satisfies Parameters<typeof executeCodexReview>[0];
   if (withSystemPrompt) Object.assign(input, { agentInstructions });

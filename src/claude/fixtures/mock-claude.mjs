@@ -51,7 +51,10 @@ if (mode?.startsWith("descendant")) {
   });
   void child.catch(() => undefined);
   child.unref();
-  await writeFile(process.env.MOCK_CLAUDE_EVIDENCE, String(child.pid));
+  await writeFile(
+    process.env.MOCK_CLAUDE_EVIDENCE,
+    JSON.stringify({ pid: process.pid, descendant: child.pid }),
+  );
 }
 if (mode?.startsWith("mutation-")) await writeFile("sample.ts", "mutation\n");
 if (mode === "cleanup-failure") await rm(".git", { recursive: true, force: true });

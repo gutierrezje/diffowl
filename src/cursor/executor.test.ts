@@ -7,6 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
 import type { DiffOwlConfig } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import {
+  CLEANUP_LIMIT_MS,
+  holdTimeLimits,
+  isRunning,
+  REVIEW_LIMIT_MS,
+} from "../test/time-limits.js";
 import { createCursorReviewExecutor } from "./executor.js";
 
 const workerFixture = fileURLToPath(new URL("./fixtures/mock-worker.mjs", import.meta.url));
@@ -17,7 +23,7 @@ const config: DiffOwlConfig = {
   retention: { hook_log_kb: 1024, failed_execution_days: 14, failed_execution_limit: 200 },
   gate: { fail_on_findings: false },
   publish: { attribution: true },
-  timeout: 30,
+  timeout: REVIEW_LIMIT_MS / 1_000,
   min_confidence: "medium",
   include: ["**/*"],
   exclude: [],
@@ -237,23 +243,20 @@ describe("createCursorReviewExecutor", () => {
     const evidencePath = join(evidenceRoot, "start.txt");
     const controller = new AbortController();
     try {
-      const executor = createFixtureExecutor("hang-before-session", evidencePath, {
-        closeTimeoutMs: 250,
+      const executor = createFixtureExecutor("hang-before-session", evidencePath);
+      const execution = executor.execute({
+        review: {
+          target: { kind: "staged" },
+          directory,
+          config,
+          depth: "default",
+          signal: controller.signal,
+        },
+        onStatus: (message) => {
+          if (message === "Reviewing changes with Cursor SDK...") controller.abort();
+        },
       });
-      await expect(
-        executor.execute({
-          review: {
-            target: { kind: "staged" },
-            directory,
-            config,
-            depth: "default",
-            signal: controller.signal,
-          },
-          onStatus: (message) => {
-            if (message === "Reviewing changes with Cursor SDK...") controller.abort();
-          },
-        }),
-      ).rejects.toBeInstanceOf(ReviewCancelledError);
+      await expect(execution).rejects.toBeInstanceOf(ReviewCancelledError);
       await expect(access(evidencePath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -261,23 +264,27 @@ describe("createCursorReviewExecutor", () => {
     }
   });
 
-  it("bounds a worker that ignores the review deadline", async () => {
+  it("stops a hung worker at the review deadline", async () => {
     const directory = await createRepository("timeout");
+    const limits = holdTimeLimits();
     try {
       await expect(
-        createFixtureExecutor("timeout", undefined, { closeTimeoutMs: 250 }).execute({
+        createFixtureExecutor("timeout").execute({
           review: {
             target: { kind: "staged" },
             directory,
-            config: { ...config, timeout: 0.1 },
+            config,
             depth: "default",
+            onProgress: (event) => {
+              if (event.type === "session") void limits.expire(REVIEW_LIMIT_MS);
+            },
           },
         }),
       ).rejects.toBeInstanceOf(ReviewTimeoutError);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 3_000);
+  });
 
   it("rejects a repository mutation observed after worker cleanup", async () => {
     const directory = await createRepository("mutation");
@@ -351,13 +358,13 @@ describe("createCursorReviewExecutor", () => {
       const evidencePath = join(evidenceRoot, "pid.txt");
       try {
         await expect(
-          createFixtureExecutor("lingering", evidencePath, { closeTimeoutMs: 250 }).execute({
+          createFixtureExecutor("lingering", evidencePath).execute({
             review: { target: { kind: "staged" }, directory, config, depth: "default" },
           }),
         ).rejects.toMatchObject({ category: "teardown" });
         const pid = Number((await readFile(evidencePath, "utf8")).split("\n", 1)[0]);
         expect(Number.isInteger(pid)).toBe(true);
-        expect(() => process.kill(pid, 0)).toThrow();
+        expect(isRunning(pid)).toBe(false);
       } finally {
         await rm(directory, { recursive: true, force: true });
         await rm(evidenceRoot, { recursive: true, force: true });
@@ -377,6 +384,7 @@ function createFixtureExecutor(
       executable: process.execPath,
       prefixArgs: [workerFixture, scenario, evidencePath ?? ""],
     },
+    closeTimeoutMs: CLEANUP_LIMIT_MS,
     ...overrides,
   });
 }
