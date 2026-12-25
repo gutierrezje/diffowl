@@ -390,6 +390,21 @@ export async function resolveCommitRef(ref: string, cwd?: string): Promise<strin
   }
 }
 
+/** The commit at HEAD, or null before the first commit. Fails when Git cannot read it. */
+export async function readHeadCommit(cwd: string): Promise<string | null> {
+  try {
+    return await resolveCommitRef("HEAD", cwd);
+  } catch (error) {
+    const { exitCode } = await execa("git", ["rev-parse", "--verify", "--quiet", "HEAD"], {
+      cwd,
+      reject: false,
+    });
+    // Git exits with 1 when the branch has no commit. It still prints the ID of a missing commit.
+    if (exitCode === 1) return null;
+    throw error;
+  }
+}
+
 /** The ID of each commit's files as a whole. Commits that Git no longer has are left out. */
 export async function readCommitTrees(
   commits: string[],

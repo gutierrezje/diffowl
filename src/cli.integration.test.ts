@@ -18,7 +18,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
@@ -2649,6 +2649,57 @@ describe("finding answers", { timeout: 30_000 }, () => {
     expect((await fix(pruned, id)).exitCode).toBe(0);
   });
 
+  it("refuses every answer when Git cannot read HEAD", async () => {
+    const { repo, id } = await createReportedRepo();
+    // HEAD names a commit that is gone, which is not the same as having no commit yet.
+    await writeFile(join(repo, ".git", "refs", "heads", "main"), `${"1".repeat(40)}\n`);
+
+    expect(failure(await fix(repo, id))).toBe("Invalid commit ref: HEAD");
+    expect(failure(await diffowl(repo, "dismiss", id, "--reason", "No."))).toBe(
+      "Invalid commit ref: HEAD",
+    );
+  });
+
+  // The stand-in for git is a shell script, which Windows does not run.
+  it.skipIf(process.platform === "win32")(
+    "refuses a fix when a review reports the finding again during the check",
+    async () => {
+      const { repo, id } = await createReportedRepo();
+      await commitPrice(repo, `${flagged}\nexport const tax = 1;`);
+
+      const bin = await mkdtemp(join(tmpdir(), "diffowl-slow-git-"));
+      tempDirs.push(bin);
+      const comparing = join(bin, "comparing");
+      const reported = join(bin, "reported");
+      const { stdout: realGit } = await execa("which", ["git"]);
+      await writeFile(
+        join(bin, "git"),
+        `#!/bin/sh
+if [ "$1" = cat-file ]; then
+  touch ${shellQuote(comparing)}
+  while [ ! -e ${shellQuote(reported)} ]; do sleep 0.05; done
+fi
+exec ${shellQuote(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+      const pending = execa(
+        process.execPath,
+        [cliPath, "findings", "fix", id, "--note", "Fixed.", "--verified-by", "pnpm test"],
+        { cwd: repo, reject: false, env: { PATH: `${bin}${delimiter}${process.env["PATH"]}` } },
+      );
+      await vi.waitFor(() => expect(existsSync(comparing)).toBe(true), { timeout: 10_000 });
+      await report(repo);
+      await writeFile(reported, "");
+
+      const result = await pending;
+      expect(result.exitCode).toBe(1);
+      expect(failure(result)).toContain("A review reported this finding again");
+      const shown = await diffowl(repo, "show", id, "--format", "json");
+      expect(JSON.parse(shown.stdout)).toMatchObject({ finding: { status: "open" } });
+    },
+  );
+
   it("records the full commit ID with every answer", async () => {
     const { repo, reported, id } = await createReportedRepo();
     const answers = [
@@ -2673,6 +2724,10 @@ describe("finding answers", { timeout: 30_000 }, () => {
     const missing = await fix(other, otherId, "--commit", "no-such-commit");
     expect(missing.exitCode).toBe(1);
     expect(failure(missing)).toBe("Invalid commit ref: no-such-commit");
+    // A script whose variable is empty must not record HEAD as the fix.
+    const empty = await fix(other, otherId, "--commit", "");
+    expect(empty.exitCode).toBe(1);
+    expect(failure(empty)).toBe("Commit ref must not be empty.");
   });
 
   it("does not let a caller without a terminal answer as the user", async () => {

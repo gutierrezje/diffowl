@@ -75,7 +75,7 @@ import {
   releaseHookReviewLock,
   writeHookStatus,
 } from "./git/hooks.js";
-import { isGitRepo, hasCommits, resolveCommitRef } from "./git/diff.js";
+import { isGitRepo, hasCommits, readHeadCommit, resolveCommitRef } from "./git/diff.js";
 import {
   agentInstructionExists,
   defaultInstallHook,
@@ -116,7 +116,6 @@ import { formatPendingReview, renderHookStatusJson } from "./output/hook-status.
 import {
   deferFindingByLocator,
   dismissFindingByLocator,
-  fixFindingByLocator,
   listUnresolvedFindings,
   LocatorAmbiguousError,
   LocatorNotFoundError,
@@ -134,8 +133,8 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
+import { recordFix } from "./state/record-fix.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
-import { refuseUnchangedFix } from "./state/unchanged-fix.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
 import { getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
 import { getSlowestReviewExecutionPhase } from "./review/execution-telemetry.js";
@@ -1913,19 +1912,20 @@ findingsCmd
       }
       await runFindingMutation(options, async ({ stateDir, scope, answer }) => {
         const projectRoot = getProjectRoot();
-        const named = options.commit
-          ? { ref: options.commit, commit: await resolveCommitRef(options.commit, projectRoot) }
-          : null;
-        const id = await refuseUnchangedFix({ stateDir, projectRoot, locator, scope, named });
-        const commitRef = named?.commit ?? answer.commitRef;
-        return withFindingDatabase(stateDir, (db) =>
-          fixFindingByLocator(
-            db,
-            id,
-            { ...answer, commitRef, note: options.note, verifiedBy },
-            scope,
-          ),
-        );
+        const named =
+          options.commit === undefined
+            ? null
+            : { ref: options.commit, commit: await resolveCommitRef(options.commit, projectRoot) };
+        return recordFix({
+          stateDir,
+          projectRoot,
+          locator,
+          scope,
+          named,
+          actor: answer.actor,
+          note: options.note,
+          verifiedBy,
+        });
       });
     },
   );
@@ -1959,7 +1959,7 @@ async function runFindingMutation(
   const format = resolveReviewOutputFormat(options.format);
   try {
     const actor = resolveFindingActor(options.actor);
-    const head = await readHeadCommit();
+    const head = await readHeadCommit(getProjectRoot());
     const detail = await mutate({
       stateDir: await getSharedDiffOwlDir(),
       scope: { head },
@@ -1977,12 +1977,10 @@ async function runFindingMutation(
 
 /** `latest:N` reads the newest review of this checkout's HEAD; other locators need no Git call. */
 async function readLocatorScope(locator: string): Promise<LocatorScope> {
-  return { head: parseLatestOrdinalLocator(locator) === null ? null : await readHeadCommit() };
-}
-
-/** Null before the first commit. */
-async function readHeadCommit(): Promise<string | null> {
-  return resolveCommitRef("HEAD", getProjectRoot()).catch(() => null);
+  return {
+    head:
+      parseLatestOrdinalLocator(locator) === null ? null : await readHeadCommit(getProjectRoot()),
+  };
 }
 
 function failFindingsCommand(format: ReviewOutputFormat, err: Error): never {
