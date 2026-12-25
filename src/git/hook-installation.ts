@@ -445,8 +445,11 @@ function finalExitIndex(lines: string[]): number {
   if (last === undefined || !/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? ""))
     return -1;
   // After `test … &&` or a line continuation, it is part of the previous command.
-  const continued =
-    previous !== undefined && /(?:(?:&&|\|)\s*(?:#.*)?|\\\s*)$/.test(lines[previous] ?? "");
+  const unquoted = (previous === undefined ? "" : (lines[previous] ?? "")).replace(
+    /'[^']*'|"(?:\\.|[^"\\])*"/g,
+    '""',
+  );
+  const continued = /(?:(?:&&|\|)\s*(?:#.*)?|\\\s*)$/.test(unquoted);
   return continued ? -1 : last;
 }
 

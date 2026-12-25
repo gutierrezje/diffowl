@@ -110,7 +110,8 @@ describe("installHook", () => {
     ["#!/bin/sh\necho done >> hook-ran\n  exit 0\n", true],
     ['#!/bin/sh\necho done >> hook-ran\nexec test "$PATH" = "$ORIGINAL_PATH"\n', true],
     ['#!/bin/sh\necho done >> hook-ran\ntest -n "$NEVER_SET" &&\nexit 0\n', true],
-    ["#!/bin/sh\necho done >> hook-ran\nfalse && # only in CI\nexit 0\n", true],
+    ["#!/bin/sh\necho done >> hook-ran\nfalse && # don't exit locally\nexit 0\n", true],
+    ["#!/bin/sh\necho done >> hook-ran\necho '&& # text' \"it's &&\"\nexit 0\n", true],
     ["#!/bin/sh\necho done >> hook-ran\nif true; then\nexit 0\nfi\n", false],
   ])("runs the review from an existing shell hook %j: %s", async (hook, runs) => {
     if (process.platform === "win32") return;
