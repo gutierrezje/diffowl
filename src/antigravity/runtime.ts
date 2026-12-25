@@ -71,15 +71,8 @@ async function resolveExecutable(
   const configured = process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim();
   if (process.platform !== "win32") {
     if (configured) return executable;
-    // Only check for an installation. Leave permissions and the choice between
-    // several matches to the OS when it runs agy in the private workspace.
-    for (const directory of (env["PATH"] ?? "/usr/bin:/bin").split(delimiter)) {
-      signal.throwIfAborted();
-      if (!isAbsolute(directory)) continue;
-      const entry = await stat(join(directory, executable)).catch(() => undefined);
-      if (entry?.isFile()) return executable;
-    }
-    return null;
+    // Leave permissions and the choice between several matches to the OS.
+    return (await hasUnixExecutable(executable, env, signal)) ? executable : null;
   }
   // Execa would run a missing Windows command, or one with a shim, through cmd.exe.
   const file = extname(executable) ? executable : `${executable}.exe`;
@@ -102,6 +95,24 @@ async function resolveExecutable(
   }
   if (configured) throw new Error(MISSING_OVERRIDE);
   return null;
+}
+
+async function hasUnixExecutable(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  cwd?: string,
+): Promise<boolean> {
+  const candidates = executable.includes("/")
+    ? [executable]
+    : (env["PATH"] ?? "/usr/bin:/bin").split(delimiter).map((dir) => join(dir, executable));
+  for (const candidate of candidates) {
+    signal.throwIfAborted();
+    // Relative paths refer to the private workspace, which may not exist yet.
+    const file = isAbsolute(candidate) ? candidate : cwd && join(cwd, candidate);
+    if (file && (await stat(file).catch(() => undefined))?.isFile()) return true;
+  }
+  return false;
 }
 
 // Checking a PATH entry on an unreachable network drive can take a long time.
@@ -349,6 +360,15 @@ export async function runCommand(
       : child.pid !== undefined && processGroupAlive(child.pid);
     if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();
+    // execve also returns ENOENT when the file exists but its interpreter is missing.
+    if (
+      !windows &&
+      exit.code === "ENOENT" &&
+      (await withAbort(hasUnixExecutable(executable, env, signal, cwd), signal))
+    )
+      throw new Error(
+        "Found agy but could not start it. Its interpreter or dynamic loader may be missing.",
+      );
     return {
       failed: exit.failed,
       code: exit.code,

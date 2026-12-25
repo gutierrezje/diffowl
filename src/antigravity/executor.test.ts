@@ -101,6 +101,19 @@ describe("Antigravity review executor", () => {
     );
   });
 
+  it.skipIf(WINDOWS)("distinguishes a missing interpreter from a missing agy", async () => {
+    const setup = await repository();
+    const executable = join(setup.home, "agy");
+    await writeFile(executable, "#!/missing-diffowl-interpreter\n", { mode: 0o755 });
+    vi.stubEnv("PATH", setup.home);
+    for (const override of [undefined, executable, "../home/agy"]) {
+      vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", override);
+      await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
+        "interpreter or dynamic loader",
+      );
+    }
+  });
+
   it.skipIf(WINDOWS)("reports a failed version command without echoing its output", async () => {
     const setup = await repository();
     const executable = join(setup.home, "agy");
