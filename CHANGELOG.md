@@ -9,6 +9,7 @@ increments that may include backward-compatible features and fixes.
 
 ### Added
 
+- `diffowl findings show` accepts `--review <review-id>` to inspect the exact observation from a review. `latest:N` uses the selected `HEAD` review's observation, and text output includes its review ID.
 - Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
   review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
   servers, plugins, rules, and skills stay out of reviews without any setup. See the

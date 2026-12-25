@@ -9,7 +9,6 @@ import {
 import { closeStateDatabase, openStateDatabaseForRead, runInTransaction } from "./db.js";
 import { openStateDatabaseForWrite } from "./write-database.js";
 import { deferFinding, dismissFinding, fixFinding, reopenFinding } from "./lifecycle.js";
-import { countObservationsByFindingIds } from "./repositories/observations.js";
 import { listFindingEvents } from "./repositories/events.js";
 import {
   getFindingById,
@@ -17,6 +16,8 @@ import {
   listFindingsByStatuses,
 } from "./repositories/findings.js";
 import {
+  countObservationsByFindingIds,
+  getObservationForReviewAndFinding,
   getLatestObservationForFinding,
   listReportedFindingIds,
 } from "./repositories/observations.js";
@@ -73,12 +74,16 @@ export function listUnresolvedFindings(db: SqliteDatabase): FindingListItem[] {
   );
 }
 
-export function getFindingDetail(db: SqliteDatabase, findingId: string): FindingDetail | undefined {
+export function getFindingDetail(
+  db: SqliteDatabase,
+  findingId: string,
+  reviewId?: string,
+): FindingDetail | undefined {
   const finding = getFindingById(db, findingId);
   if (!finding) {
     return undefined;
   }
-  return toFindingDetail(db, finding);
+  return toFindingDetail(db, finding, reviewId);
 }
 
 /** The checkout a `latest:N` locator is read from. */
@@ -87,11 +92,50 @@ export interface LocatorScope {
   head: string | null;
 }
 
+interface FindingLocatorSelection {
+  findingId: string;
+  reviewId: string | null;
+}
+
 export function resolveFindingLocator(
   db: SqliteDatabase,
   locator: string,
   scope: LocatorScope,
 ): string {
+  return resolveFindingSelection(db, locator, scope).findingId;
+}
+
+export function requireFindingDetail(
+  db: SqliteDatabase,
+  locator: string,
+  scope: LocatorScope,
+  reviewId?: string,
+): FindingDetail {
+  const selection = resolveFindingSelection(db, locator, scope);
+  if (reviewId !== undefined && selection.reviewId !== null) {
+    throw new LocatorNotFoundError(
+      "The --review option cannot be used with latest:N because latest:N already selects a review.",
+    );
+  }
+
+  const observationReviewId = reviewId ?? selection.reviewId ?? undefined;
+  const detail = getFindingDetail(db, selection.findingId, observationReviewId);
+  if (!detail) {
+    throw new LocatorNotFoundError(`Finding ${selection.findingId} was not found.`);
+  }
+  if (observationReviewId !== undefined && detail.observation === null) {
+    throw new LocatorNotFoundError(
+      `Finding ${selection.findingId} was not observed in review ${observationReviewId}.`,
+    );
+  }
+  return detail;
+}
+
+function resolveFindingSelection(
+  db: SqliteDatabase,
+  locator: string,
+  scope: LocatorScope,
+): FindingLocatorSelection {
   const latestOrdinal = parseLatestOrdinalLocator(locator);
   if (latestOrdinal !== null) {
     const review = scope.head === null ? undefined : getLatestReviewOfCommit(db, scope.head);
@@ -100,23 +144,19 @@ export function resolveFindingLocator(
         "No review of this checkout's HEAD commit. latest:N reads the newest report for HEAD; use the fnd_ ID printed beside the finding.",
       );
     }
-    return resolveLatestOrdinalFindingId(latestOrdinal, listReportedFindingIds(db, review.id));
+    return {
+      findingId: resolveLatestOrdinalFindingId(
+        latestOrdinal,
+        listReportedFindingIds(db, review.id),
+      ),
+      reviewId: review.id,
+    };
   }
 
-  return resolveFindingIdFromCandidates(locator, listAllFindings(db));
-}
-
-export function requireFindingDetail(
-  db: SqliteDatabase,
-  locator: string,
-  scope: LocatorScope,
-): FindingDetail {
-  const findingId = resolveFindingLocator(db, locator, scope);
-  const detail = getFindingDetail(db, findingId);
-  if (!detail) {
-    throw new LocatorNotFoundError(`Finding ${findingId} was not found.`);
-  }
-  return detail;
+  return {
+    findingId: resolveFindingIdFromCandidates(locator, listAllFindings(db)),
+    reviewId: null,
+  };
 }
 
 export function mutateFinding(
@@ -187,11 +227,18 @@ function toFindingListItem(db: SqliteDatabase, finding: FindingRecord): FindingL
   };
 }
 
-function toFindingDetail(db: SqliteDatabase, finding: FindingRecord): FindingDetail {
+function toFindingDetail(
+  db: SqliteDatabase,
+  finding: FindingRecord,
+  reviewId?: string,
+): FindingDetail {
   const counts = countObservationsByFindingIds(db, [finding.id]);
   return {
     finding,
-    observation: getLatestObservationForFinding(db, finding.id) ?? null,
+    observation:
+      (reviewId === undefined
+        ? getLatestObservationForFinding(db, finding.id)
+        : getObservationForReviewAndFinding(db, reviewId, finding.id)) ?? null,
     events: listFindingEvents(db, finding.id),
     occurrence_count: counts.get(finding.id) ?? 0,
   };

@@ -72,9 +72,11 @@ any further policy edit needs a new one; a moved base with unchanged policies do
 
 Use `blocking_findings` from readiness for this branch. The repository backlog
 can include unrelated work and omits deferred findings. Inspect each ID with
-`diffowl findings show <fnd_id> --format json` and verify the concern against the
-current branch. If an older CLI only returns counts, use exact review receipts
-to establish scope or report the missing IDs as a blocker.
+`diffowl findings show <fnd_id> --review <review_id> --format json`, using the
+`review_id` in the same readiness entry, and verify the concern against the
+current branch. An unscoped ID may show a newer observation from another review.
+If an older CLI only returns counts, use exact review receipts to establish scope
+or report the missing IDs as a blocker.
 
 Reopen a deferred finding before fixing or dismissing it. Record each decision
 with its durable ID.
@@ -99,8 +101,8 @@ resolve it. Never dismiss a real issue to reach ready or edit the stored state.
 If the same failure occurs on the merge base and `HEAD`, track it separately.
 Reproduce it in both clean snapshots and record the expected and observed
 results in an attestation. Use the full finding ID and `review_id` from the
-matching `blocking_findings` entry in readiness. The latest observation shown
-by `findings show` can belong to another branch. Include an absolute issue URL.
+matching `blocking_findings` entry in readiness. Inspect that exact pair with
+`findings show <fnd_id> --review <review_id> --format json`. Include an absolute issue URL.
 See the [evidence format](reference.md#verify-a-pre-existing-finding). Keep the
 evidence file outside the checkout.
 

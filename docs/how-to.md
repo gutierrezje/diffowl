@@ -159,7 +159,10 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
 
    ```bash
    diffowl findings show fnd_abc
+   diffowl findings show fnd_abc --review rev_def --format json
    ```
+
+Without `--review`, an ID shows the newest observation from any review. To inspect the observation named by a readiness `blocking_findings` entry, pass that entry's `review_id` with the finding ID. `latest:N` selects the observation from the current checkout's newest `HEAD` review automatically.
 
 3. Record the outcome:
 

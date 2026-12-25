@@ -199,6 +199,15 @@ export function getObservationById(
   return row === undefined ? undefined : ObservationRowSchema.parse(row);
 }
 
+export function getObservationForReviewAndFinding(
+  db: SqliteDatabase,
+  reviewId: string,
+  findingId: string,
+): FindingObservationRecord | undefined {
+  const row = getObservationStatement(db).get(reviewId, findingId);
+  return row === undefined ? undefined : ObservationRowSchema.parse(row);
+}
+
 export function countObservationsByFindingIds(
   db: SqliteDatabase,
   findingIds: string[],
