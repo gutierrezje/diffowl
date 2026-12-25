@@ -35,7 +35,11 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
   const hasCommit = memoize(
     async (commit: string) => (await readObject(cwd, `${commit}^{commit}`)) !== null,
   );
-  const readRenames = memoize((from: string) => listRenames(cwd, from, head));
+  const readTree = memoize(async (commit: string) => {
+    const { stdout } = await execa("git", ["rev-parse", `${commit}^{tree}`], { cwd });
+    return stdout;
+  });
+  const readRenames = memoize((range: string) => listRenames(cwd, range));
   const readMergeBase = memoize((commit: string) => findMergeBase(cwd, base, commit));
   const readBranchLines = memoize(async (paths: string) =>
     allLines(await readHunks(cwd, mergeBase, head, paths.split("\0"))),
@@ -60,7 +64,7 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     const reviewedExists = await hasCommit(reviewed);
     const renamed =
       reviewedExists && (await readCode(`${head}:${file}`)) === null
-        ? (await readRenames(reviewed)).get(file)
+        ? (await readRenames(`${reviewed}..${head}`)).get(file)
         : undefined;
     const path = renamed ?? file;
 
@@ -72,15 +76,28 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     // The quote alone cannot place the finding: the base has that code too, or the review
     // quoted removed or abridged lines. Look for the reviewed change instead.
     if (!reviewedExists || (!quoted && (await hasQuote(reviewed, file)))) return false;
-    const branchLines = await readBranchLines(`${file}\0${path}`);
+    if (await sameContent(reviewed)) return true;
     for (const from of await reviewedScopes(finding.fromCommit, reviewed)) {
-      const hunks = await readHunks(cwd, from, reviewed, [file]);
+      // Git shows a rename as a new file unless it also reads the old name. Read every name on
+      // both sides, so that a rewrite that adds or drops a rename still compares the same lines.
+      const names = new Set([file, path]);
+      for (const range of [`${from}..${reviewed}`, `${mergeBase}..${head}`]) {
+        for (const [source, renamedTo] of await readRenames(range))
+          if (renamedTo === file || renamedTo === path) names.add(source);
+      }
+      const hunks = await readHunks(cwd, from, reviewed, [...names]);
+      const branchLines = await readBranchLines([...names].join("\0"));
       // Other edits in the file say nothing about this finding, unless the quote is not near any.
       const flagged = hunks.filter(({ sides }) => sides.some((side) => side.includes(quote)));
       const reviewedLines = allLines(quote !== "" && flagged.length > 0 ? flagged : hunks);
       if (sharedPart(reviewedLines, branchLines) >= REWRITE_SHARE) return true;
     }
     return false;
+  }
+
+  /** A rewrite that only rewords commits, which also keeps changes that Git shows no lines for. */
+  async function sameContent(reviewed: string): Promise<boolean> {
+    return (await readTree(reviewed)) === (await readTree(head));
   }
 
   /** Whether the branch still makes the whole change in every file that `includes` accepts. */
@@ -90,7 +107,7 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
       if (!includes(path)) continue;
       const reviewedLines = allLines(await readHunks(cwd, from, reviewed, [path]));
       // Git shows no lines for an empty file or a mode change, so there is nothing to compare.
-      if (reviewedLines.size === 0) continue;
+      if (reviewedLines.length === 0) continue;
       if (sharedPart(reviewedLines, await readBranchLines(path)) < 1) return false;
       compared = true;
     }
@@ -126,6 +143,7 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
       includes: (path: string) => boolean,
     ): Promise<boolean> {
       if (!(await hasCommit(reviewed))) return false;
+      if (await sameContent(reviewed)) return true;
       for (const scope of await reviewedScopes(from, reviewed)) {
         if (await keepsScope(scope, reviewed, includes)) return true;
       }
@@ -144,9 +162,16 @@ function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise
 }
 
 /** The part of the reviewed lines that the branch changes too, from 0 to 1. */
-function sharedPart(reviewed: Set<string>, branch: Set<string>): number {
-  if (reviewed.size === 0) return 0;
-  return [...reviewed].filter((line) => branch.has(line)).length / reviewed.size;
+function sharedPart(reviewed: string[], branch: string[]): number {
+  if (reviewed.length === 0) return 0;
+  const unmatched = new Map<string, number>();
+  for (const line of branch) unmatched.set(line, (unmatched.get(line) ?? 0) + 1);
+  const shared = reviewed.filter((line) => {
+    const count = unmatched.get(line) ?? 0;
+    unmatched.set(line, count - 1);
+    return count > 0;
+  });
+  return shared.length / reviewed.length;
 }
 
 /** Ignores what a formatter changes: whitespace, line breaks, and trailing commas. */
@@ -197,10 +222,21 @@ async function listMissingPaths(
   );
 }
 
-async function listRenames(cwd: string, from: string, to: string): Promise<Map<string, string>> {
+/** New paths by old path. The fixed limit bounds the search, whatever the user's Git config says. */
+async function listRenames(cwd: string, range: string): Promise<Map<string, string>> {
   const { stdout } = await execa(
     "git",
-    ["diff", "--name-status", "-z", "-M", "-l0", "--diff-filter=R", "--no-relative", from, to],
+    [
+      "diff",
+      "--name-status",
+      "-z",
+      "-M",
+      "-l1000",
+      "--diff-filter=R",
+      "--no-relative",
+      range,
+      "--",
+    ],
     { cwd },
   );
   // Each rename is three fields: the similarity score, the old path, and the new path.
@@ -213,7 +249,7 @@ async function listRenames(cwd: string, from: string, to: string): Promise<Map<s
 
 interface Hunk {
   /** Added and removed lines, each with its sign. Blank lines identify nothing. */
-  lines: Set<string>;
+  lines: string[];
   /** The code before and after the change, with the lines around it. */
   sides: [before: string, after: string];
 }
@@ -254,13 +290,13 @@ async function readHunks(cwd: string, from: string, to: string, paths: string[])
           );
         return {
           // Exact lines, so that indenting code the base already has does not count as adding it.
-          lines: new Set(body.filter((line) => /^[+-].*\S/.test(line))),
+          lines: body.filter((line) => /^[+-].*\S/.test(line)),
           sides: [side("-"), side("+")],
         };
       }),
   );
 }
 
-function allLines(hunks: Hunk[]): Set<string> {
-  return new Set(hunks.flatMap(({ lines }) => [...lines]));
+function allLines(hunks: Hunk[]): string[] {
+  return hunks.flatMap(({ lines }) => lines);
 }

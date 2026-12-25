@@ -281,7 +281,8 @@ Matching a quote ignores case, whitespace, line breaks, and trailing commas.
 A concern that quoted no code has no file to check. It blocks while the branch
 still makes the whole reviewed change, in every file that the current
 `include` and `exclude` patterns accept. Rewording or rebasing does not clear it.
-Editing that change, or renaming its files, does.
+Editing that change, or renaming its files, does. For a merge commit, the reviewed
+change includes what the merge brought in.
 
 When such a finding or concern contributes to a `finding-blocked` result, the
 diagnostic says so and gives each finding's ID and reviewed commit. Coverage is
@@ -298,6 +299,9 @@ Limits:
 - Step 4 compares added and removed lines exactly. A rewrite that also reformats
   most of the change around the quote clears the finding.
 - Code that moved to another file counts as removed unless Git detects a rename.
+  Git's search is limited, so a rebase across thousands of new files can miss one.
+- For a concern without a quote about a change with no text lines, such as a file
+  mode, only a rewrite that leaves every file as it was keeps it.
 - A finding also blocks another branch that adds the same quoted code to the same
   file. The ledger already treats those as one finding.
 

@@ -247,11 +247,15 @@ async function inspectReadiness(options: ReadinessOptions) {
       stateDir,
       readReadinessEvidence,
       async ({ findings }) => {
-        const committed = findings.flatMap((finding) =>
-          finding.targetKind === "staged" || finding.headCommit === null
-            ? []
-            : [{ ...finding, headCommit: finding.headCommit }],
-        );
+        // Newest first, so a later review of the same commit replaces an earlier report.
+        const reports = new Set<string>();
+        const committed = findings.flatMap(({ headCommit, ...finding }) => {
+          const report = `${finding.id} ${headCommit}`;
+          if (finding.targetKind === "staged" || headCommit === null || reports.has(report))
+            return [];
+          reports.add(report);
+          return [{ ...finding, headCommit }];
+        });
         const reported = new Map(
           committed
             .filter(({ headCommit }) => inHistory(headCommit))

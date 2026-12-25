@@ -141,6 +141,51 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject({ result: "ready" });
     });
 
+    it("respects a later review that rated the finding informational on the replaced commit", async () => {
+      await reviewBranch([priceDefect]);
+      await reviewBranch([{ ...priceDefect, severity: "info" }]);
+      expect(await readiness()).toMatchObject({ result: "ready" });
+      await git("commit", "--amend", "-m", "reworded only");
+      await recordHead();
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
+    it("keeps blocking when a rewrite undoes only the rename in the reviewed change", async () => {
+      await startFromCart();
+      await git("mv", "cart.ts", "basket.ts");
+      await commit({ "basket.ts": UNGUARDED_CART }, "rename and simplify");
+      await reviewBranch([{ ...guardDefect, file: "basket.ts" }]);
+      await git("mv", "basket.ts", "cart.ts");
+      await commit({ "notes.txt": "more work\n" }, "simplify", "--amend");
+      await reviewBranch();
+      await expectBlocked();
+    });
+
+    it("counts each repeated line of the reviewed change", async () => {
+      await startFromCart();
+      const added = "  log(sum);\n  log(sum);\n  log(sum);\n  return sum -";
+      await commit({ "cart.ts": CART.replace("  return sum -", added) }, "log");
+      await reviewBranch([guardDefect]);
+      await commit(
+        { "cart.ts": CART.replace("  return sum -", "  log(sum);\n  return sum -") },
+        "x",
+        "--amend",
+      );
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
+    it("keeps counting a concern without a quote about a change that has no lines", async () => {
+      await git("reset", "--hard", "main");
+      await commit({ "empty.txt": "" }, "add an empty file");
+      await reviewCommit(head, { untracked: 1 });
+      await git("commit", "--amend", "-m", "reworded only");
+      await recordHead();
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ blockers: { untracked: 1 } });
+    });
+
     it("keeps blocking when the reviewed commits are squashed and Git deleted the old ones", async () => {
       await reviewBranch([priceDefect]);
       await commit({ "notes.txt": "more work\n" }, "second");
