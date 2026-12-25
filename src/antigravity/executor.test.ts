@@ -76,16 +76,22 @@ describe("Antigravity review executor", () => {
       );
   });
 
-  it.runIf(WINDOWS)(
-    "keeps a missing agy quiet even when the temporary directory does not exist",
-    async () => {
-      const setup = await repository();
-      setTemporaryRoot(join(setup.root, "missing"));
-      vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
-      vi.stubEnv("PATH", setup.home);
-      expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
-    },
-  );
+  it("keeps a missing agy quiet even when the temporary directory does not exist", async () => {
+    const setup = await repository();
+    setTemporaryRoot(join(setup.root, "missing"));
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+    vi.stubEnv("PATH", setup.home);
+    expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
+  });
+
+  it.skipIf(WINDOWS)("leaves executable selection on PATH to the operating system", async () => {
+    const setup = await repository();
+    await writeFile(join(setup.home, "agy"), "not executable", { mode: 0o644 });
+    await writeFile(join(setup.root, "agy"), "#!/bin/sh\necho 1.6.3\n", { mode: 0o755 });
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+    vi.stubEnv("PATH", `${setup.home}:${setup.root}`);
+    expect(await runtime.getInstalledAntigravityVersion()).toBe("1.6.3");
+  });
 
   it("identifies a configured executable that cannot be found", async () => {
     const setup = await repository();

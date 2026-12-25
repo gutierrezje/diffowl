@@ -63,13 +63,25 @@ export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): 
   return executable;
 }
 
-// Execa would run a missing command, or one with a shim, through cmd.exe.
 async function resolveExecutable(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ): Promise<string | null> {
   const executable = getAntigravityExecutable();
-  if (process.platform !== "win32") return executable;
+  const configured = process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim();
+  if (process.platform !== "win32") {
+    if (configured) return executable;
+    // Only check for an installation. Leave permissions and the choice between
+    // several matches to the OS when it runs agy in the private workspace.
+    for (const directory of (env["PATH"] ?? "/usr/bin:/bin").split(delimiter)) {
+      signal.throwIfAborted();
+      if (!isAbsolute(directory)) continue;
+      const entry = await stat(join(directory, executable)).catch(() => undefined);
+      if (entry?.isFile()) return executable;
+    }
+    return null;
+  }
+  // Execa would run a missing Windows command, or one with a shim, through cmd.exe.
   const file = extname(executable) ? executable : `${executable}.exe`;
   // An entry like \tools has no drive, so it would depend on the current one.
   const isFullPath = (path: string) => isAbsolute(path) && parse(path).root.length >= 3;
@@ -88,7 +100,7 @@ async function resolveExecutable(
     signal.throwIfAborted();
     if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
   }
-  if (process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim()) throw new Error(MISSING_OVERRIDE);
+  if (configured) throw new Error(MISSING_OVERRIDE);
   return null;
 }
 
@@ -140,7 +152,7 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
   let cwd: string | undefined;
   let result: Awaited<ReturnType<typeof runCommand>> | Error;
   try {
-    // On Windows, check for agy before requiring a usable temporary directory.
+    // Check for agy before requiring a usable temporary directory.
     const executable = await withAbort(resolveExecutable(env, signal), signal);
     if (!executable) return null;
     cwd = await createAntigravityWorkspace();
@@ -249,7 +261,10 @@ export async function runCommand(
   signal.throwIfAborted();
   const windows = process.platform === "win32";
   const executable =
-    command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal));
+    command?.executable ??
+    (windows
+      ? await withAbort(resolveExecutable(env, signal), signal)
+      : getAntigravityExecutable());
   if (!executable) throw new Error(MISSING_EXECUTABLE);
   const direct = {
     executable,
