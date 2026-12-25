@@ -76,9 +76,10 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
     ? (env["PATH"] ?? "")
         .split(delimiter)
         .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
+        .filter(isFullPath)
         .map((directory) => join(directory, file))
-    : [file];
-  for (const candidate of candidates.filter(isFullPath)) {
+    : [file].filter(isFullPath);
+  for (const candidate of candidates) {
     signal.throwIfAborted();
     const runnable = await access(candidate, constants.X_OK)
       .then(async () => (await stat(candidate)).isFile())
