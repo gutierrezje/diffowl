@@ -12,6 +12,7 @@ import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
 import { antigravityTemporaryRoot } from "../test/helpers.js";
+import { holdTimeLimits, REVIEW_LIMIT_MS, waitDuring } from "../test/time-limits.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import * as runtime from "./runtime.js";
 import * as windowsJob from "./windows-job.js";
@@ -21,9 +22,8 @@ const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
 const temporaryRoot = antigravityTemporaryRoot();
 // Starting processes is slower on Windows.
-const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
-vi.setConfig({ testTimeout: WINDOWS ? 90_000 : 5_000 });
+if (WINDOWS) vi.setConfig({ testTimeout: 90_000 });
 
 async function stagedSnapshot(root: string) {
   const index = await openStagedIndex(root);
@@ -342,7 +342,7 @@ describe("Antigravity review executor", () => {
       const args = request.args;
       const prompt = request.prompt.message.content;
       expect(Number.parseInt(args[args.indexOf("--print-timeout") + 1], 10)).toBeLessThan(
-        TIMEOUT_SECONDS,
+        REVIEW_LIMIT_MS / 1_000,
       );
       expect(prompt).toContain("exploration limit");
       expect(prompt.match(/1: export const value = 1;/g)).toHaveLength(3);
@@ -492,7 +492,7 @@ describe("Antigravity review executor", () => {
           return capture(...args);
         });
       try {
-        await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
+        await expect(run(setup, "success")).resolves.toMatchObject({
           review: { report: { summary: "Synthetic review" } },
         });
       } finally {
@@ -532,22 +532,21 @@ describe("Antigravity review executor", () => {
       const setup = await repository();
       const path = join(setup.directory, "sample.ts");
       const controller = new AbortController();
+      const limits = holdTimeLimits();
       const pending = run(
         setup,
         "mutation-hang",
         { MOCK_AGY_EVIDENCE: path },
-        {
-          signal: controller.signal,
-          timeout: (termination === "timeout" ? 3 : 5) * (WINDOWS ? 2 : 1),
-        },
+        { signal: controller.signal },
       );
       const outcome = pending.catch((error: Error) => error);
       try {
-        await vi.waitFor(async () => expect(await readFile(path, "utf8")).toBe("changed\n"), {
-          timeout: WINDOWS ? 20_000 : 2_500,
-          interval: 20,
-        });
+        await waitDuring(
+          pending,
+          async () => (await readFile(path, "utf8")) === "changed\n" || undefined,
+        );
         if (termination === "cancel") controller.abort();
+        else await limits.expire(REVIEW_LIMIT_MS);
         const error = await outcome;
         expect(error).toBeInstanceOf(Error);
         expect(error).toMatchObject({
@@ -576,10 +575,9 @@ describe("Antigravity review executor", () => {
       { signal: controller.signal },
     );
     try {
-      const request = await vi.waitFor(async () => JSON.parse(await readFile(evidence, "utf8")), {
-        timeout: WINDOWS ? 20_000 : 3_000,
-        interval: 20,
-      });
+      const request = await waitDuring(pending, async () =>
+        JSON.parse(await readFile(evidence, "utf8")),
+      );
       controller.abort();
       await expect(pending).rejects.toBeInstanceOf(ReviewCancelledError);
       expect(() => process.kill(request.pid, 0)).toThrow();
@@ -669,7 +667,9 @@ describe("Antigravity review executor", () => {
 
   it("bounds all setup and review attempts with one timeout", async () => {
     const setup = await repository();
-    await expect(run(setup, "hang", {}, { timeout: 1 })).rejects.toBeInstanceOf(ReviewTimeoutError);
+    const limits = holdTimeLimits();
+    const onProgress = () => void limits.expire(REVIEW_LIMIT_MS);
+    await expect(run(setup, "hang", {}, { onProgress })).rejects.toBeInstanceOf(ReviewTimeoutError);
   });
 
   it("stops a descendant left behind by the CLI", async () => {
@@ -729,14 +729,13 @@ function run(
     onTelemetry?: ReviewExecutorOptions["onTelemetry"];
     snapshot?: LoadedReviewSnapshot;
     signal?: AbortSignal;
-    timeout?: number;
   } = {},
 ) {
   const { MOCK_AGY_EVIDENCE: evidence, ...overrides } = env;
   const review: ReviewOptions = {
     target: options.snapshot?.target ?? { kind: "staged" },
     directory: setup.directory,
-    config: { ...DiffOwlConfigSchema.parse({}), timeout: options.timeout ?? TIMEOUT_SECONDS },
+    config: { ...DiffOwlConfigSchema.parse({}), timeout: REVIEW_LIMIT_MS / 1_000 },
     depth: options.depth ?? "shallow",
     localContext: "Synthetic local context",
   };
