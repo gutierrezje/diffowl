@@ -21,6 +21,9 @@ increments that may include backward-compatible features and fixes.
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the
   version check, and exits with status 1. It previously reported Antigravity as unavailable.
+- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
+  without writing an untracked file that blocks `diffowl readiness`. Running
+  `diffowl init` or completing interactive first-time setup still creates the file.
 
 ## [0.7.0] - 2026-12-24
 
