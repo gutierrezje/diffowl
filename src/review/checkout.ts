@@ -84,6 +84,7 @@ async function removeCheckout(projectRoot: string, parent: string): Promise<void
   const tree = join(parent, "tree");
   // Git would follow a link here and could remove another worktree with its uncommitted files.
   try {
+    if ((await lstat(parent)).isSymbolicLink()) return;
     if ((await lstat(tree)).isSymbolicLink()) await unlink(tree);
   } catch (error) {
     const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";
