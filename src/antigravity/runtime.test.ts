@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { execa } from "execa";
-import { antigravityTemporaryRoot } from "../test/helpers.js";
 import {
   antigravityEnvironment,
   getAntigravityExecutable,
@@ -199,7 +198,7 @@ describe("streamed Antigravity commands", () => {
 });
 
 it("reports a version check that leaves its workspace behind", async () => {
-  const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
+  const root = await mkdtemp(join(tmpdir(), "agy-version-test-"));
   for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
   vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
   const removalError = new Error("synthetic removal failure");
@@ -315,6 +314,18 @@ it.runIf(process.platform === "win32")("starts only the native executable on Win
   } finally {
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+it("does not pass on the other names Windows has for the user's profile", () => {
+  vi.stubEnv("HOMEDRIVE", "C:");
+  vi.stubEnv("HOMEPATH", "\\Users\\someone");
+  try {
+    const environment = antigravityEnvironment();
+    expect(environment).not.toHaveProperty("HOMEDRIVE");
+    expect(environment).not.toHaveProperty("HOMEPATH");
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 

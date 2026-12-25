@@ -24,7 +24,7 @@ import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
 import { windowsSystemTool } from "./opencode/windows-tools.js";
-import { antigravityTemporaryRoot, removeTempDir } from "./test/helpers.js";
+import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { formatReview } from "./review/formatter.js";
@@ -741,7 +741,7 @@ describe("diffowl CLI", () => {
   // Runs the CLI about a dozen times, which takes much longer on Windows.
   it("previews and runs a default-depth Antigravity alias through the CLI and the hook queue", async () => {
     const repo = await createRepo("diffowl-cli-agy-");
-    const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+    const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
     tempDirs.push(home);
     const dir = join(repo, ".diffowl");
     const evidence = join(home, "review.json");
@@ -897,7 +897,7 @@ describe("diffowl CLI", () => {
     "fails when a runtime check leaves its workspace behind, after listing every backend",
     async () => {
       const repo = await createRepo("diffowl-cli-backend-check-");
-      const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
       tempDirs.push(home);
       const executable = join(home, "agy");
       const script = "#!/bin/sh\nmkdir sub && touch sub/file && chmod 500 sub && echo 1.5.32\n";
