@@ -88,7 +88,8 @@ describe("runEvalIdentityTrial", () => {
           getFindingsForStep: pipelineStep(
             [
               [repeatedFinding, { ...repeatedFinding, line: 5 }],
-              [{ ...repeatedFinding, line: 18 }, otherFinding],
+              // The repeated finding moves, so an ID reused by position would be wrong.
+              [otherFinding, { ...repeatedFinding, line: 18 }],
             ],
             async (ctx) => {
               const { stdout } = await execa("git", ["diff", "--name-only", "HEAD~1", "HEAD"], {
@@ -111,11 +112,11 @@ describe("runEvalIdentityTrial", () => {
 
     it("persists the same fingerprint across steps as existing with a stable durable id", () => {
       expect(first.classifications).toEqual(["new"]);
-      expect(second.classifications[0]).toBe("existing");
+      expect(second.classifications[1]).toBe("existing");
       expect(first.durableIds[0]).toBeTruthy();
-      expect(second.durableIds[0]).toBe(first.durableIds[0]);
-      expect(second.fingerprints[0]).toBe(first.fingerprints[0]);
-      expect(trial.findings[0]?.durable?.classification).toBe("existing");
+      expect(second.durableIds[1]).toBe(first.durableIds[0]);
+      expect(second.fingerprints[1]).toBe(first.fingerprints[0]);
+      expect(trial.findings[1]?.durable?.classification).toBe("existing");
       expect(stateDbSeen).toBe(true);
     });
 
@@ -124,9 +125,9 @@ describe("runEvalIdentityTrial", () => {
     });
 
     it("assigns distinct durable ids for different findings across steps", () => {
-      expect(second.classifications[1]).toBe("new");
-      expect(second.durableIds[1]).toBeTruthy();
-      expect(second.durableIds[1]).not.toBe(first.durableIds[0]);
+      expect(second.classifications[0]).toBe("new");
+      expect(second.durableIds[0]).toBeTruthy();
+      expect(second.durableIds[0]).not.toBe(first.durableIds[0]);
     });
 
     it("collapses colliding fingerprints the way a real review does", () => {
