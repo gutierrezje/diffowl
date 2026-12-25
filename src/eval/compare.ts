@@ -3,7 +3,7 @@ import type { EvalCaseMetrics } from "./metrics-types.js";
 import type { EvalRunManifest } from "./manifest-types.js";
 import type { EvalCaseResultV1, EvalResultsDocumentV1 } from "./report-types.js";
 import { computeModeDeltaMetric } from "./delta.js";
-import { averageRate } from "./metrics.js";
+import { averageRate, computeCaseMetrics } from "./metrics.js";
 import { computeCaseMustDetectRecall } from "./gates.js";
 import type {
   EvalCaseRunComparison,
@@ -108,10 +108,11 @@ function assertResultsMatchManifest(
 }
 
 export function compareEvalResults(
-  reference: EvalResultsDocumentV1,
+  savedReference: EvalResultsDocumentV1,
   current: EvalResultsDocumentV1,
 ): EvalResultsComparison {
-  assertComparableResults(reference, current);
+  assertComparableResults(savedReference, current);
+  const reference = withoutFailedTrials(savedReference);
 
   const warnings: string[] = [];
   if (reference.manifest.backend !== current.manifest.backend) {
@@ -168,6 +169,21 @@ export function compareEvalResults(
     regressions,
     hasRegressions: regressions.length > 0,
   };
+}
+
+/** Older versions scored a trial that failed to run as a review with no findings. */
+function withoutFailedTrials(document: EvalResultsDocumentV1): EvalResultsDocumentV1 {
+  const cases = document.cases.map((entry) => {
+    if (!entry.diffowl) return entry;
+    const { run, score: saved } = entry.diffowl;
+    const failed = new Set(run.trials.filter((trial) => trial.error).map((trial) => trial.trial));
+    const trials = saved.trials.filter((trial) => !failed.has(trial.trial));
+    if (trials.length === saved.trials.length) return entry;
+    const score = { ...saved, trials };
+    const metrics = computeCaseMetrics(score, run.trials);
+    return { ...entry, diffowl: { ...entry.diffowl, score, metrics } };
+  });
+  return { ...document, cases };
 }
 
 export function renderEvalComparisonSummary(comparison: EvalResultsComparison): string {

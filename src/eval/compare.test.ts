@@ -189,6 +189,28 @@ describe("compareEvalResults", () => {
     ]);
   });
 
+  it("does not count a failed trial in an older reference as a missed finding", async () => {
+    const reference = await buildV1BaselineDocument();
+    const caseId = "missing-validation";
+    const resultOf = (document: EvalResultsDocumentV1) =>
+      document.cases.find((item) => item.id === caseId)!.diffowl!;
+    const current = cloneDocument(reference);
+    // The fixture misses the finding in one of three trials. Older versions scored a failed trial so.
+    const missed = resultOf(reference).score.trials.find(
+      (trial) => trial.truePositives.length === 0,
+    )!;
+    resultOf(reference).run.trials.find((trial) => trial.trial === missed.trial)!.error =
+      "timed out";
+
+    const comparison = compareEvalResults(reference, current);
+
+    expect(comparison.regressions).toEqual([
+      `${caseId}: must-detect recall dropped from 1.000 to 0.667`,
+    ]);
+    const compared = comparison.aggregate.cases.find((entry) => entry.caseId === caseId)!;
+    expect(compared.recall.reference).toBe(1);
+  });
+
   it("reports no regressions when results are unchanged", async () => {
     const reference = await buildV1BaselineDocument();
     const comparison = compareEvalResults(reference, reference);
