@@ -246,10 +246,11 @@ export interface ReconcileReviewFindingsResult {
 export interface LifecycleMutationInput {
   actor: FindingActor;
   reason?: string;
+  /** Full ID of the commit the answer is about; null when the repository has no commit yet. */
+  commitRef?: string | null;
 }
 
 export interface FixFindingInput extends LifecycleMutationInput {
   note: string;
   verifiedBy: string[];
-  commitRef?: string;
 }

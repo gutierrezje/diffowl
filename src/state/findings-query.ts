@@ -23,11 +23,11 @@ import {
 import { getLatestReviewOfCommit } from "./repositories/reviews.js";
 import { isActionableStatus } from "./reconcile.js";
 import type {
-  FindingActor,
   FindingEventRecord,
   FindingObservationRecord,
   FindingRecord,
   FixFindingInput,
+  LifecycleMutationInput,
 } from "./types.js";
 
 export interface FindingDetail {
@@ -139,7 +139,7 @@ export function mutateFinding(
 export function dismissFindingByLocator(
   db: SqliteDatabase,
   locator: string,
-  input: { actor: FindingActor; reason: string },
+  input: LifecycleMutationInput & { reason: string },
   scope: LocatorScope,
 ): FindingDetail {
   return mutateFinding(db, locator, scope, (findingId) => dismissFinding(db, findingId, input));
@@ -148,7 +148,7 @@ export function dismissFindingByLocator(
 export function deferFindingByLocator(
   db: SqliteDatabase,
   locator: string,
-  input: { actor: FindingActor; reason: string },
+  input: LifecycleMutationInput & { reason: string },
   scope: LocatorScope,
 ): FindingDetail {
   return mutateFinding(db, locator, scope, (findingId) => deferFinding(db, findingId, input));
@@ -166,7 +166,7 @@ export function fixFindingByLocator(
 export function reopenFindingByLocator(
   db: SqliteDatabase,
   locator: string,
-  input: { actor: FindingActor; reason: string },
+  input: LifecycleMutationInput & { reason: string },
   scope: LocatorScope,
 ): FindingDetail {
   return mutateFinding(db, locator, scope, (findingId) => reopenFinding(db, findingId, input));

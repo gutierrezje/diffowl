@@ -16,6 +16,7 @@ export function dismissFinding(
       eventType: "dismissed",
       actor: input.actor,
       reason: input.reason,
+      commitRef: input.commitRef ?? null,
     }),
   );
 }
@@ -32,6 +33,7 @@ export function deferFinding(
       eventType: "deferred",
       actor: input.actor,
       reason: input.reason,
+      commitRef: input.commitRef ?? null,
     }),
   );
 }
@@ -76,6 +78,7 @@ export function reopenFinding(
       eventType: "reopened",
       actor: input.actor,
       reason: input.reason,
+      commitRef: input.commitRef ?? null,
     }),
   );
 }
@@ -89,6 +92,7 @@ function transitionFinding(
     eventType: "dismissed" | "deferred" | "reopened";
     actor: LifecycleMutationInput["actor"];
     reason: string;
+    commitRef: string | null;
   },
 ): FindingRecord {
   const finding = requireFinding(db, findingId);
@@ -104,6 +108,7 @@ function transitionFinding(
     eventType: options.eventType,
     actor: options.actor,
     reason: options.reason,
+    commitRef: options.commitRef,
   });
 
   return updated;

@@ -41,6 +41,10 @@ Preconditions:
   then confirm it from a second read-only `show` or `list` command.
 - **Actor.** When an agent makes the decision, pass `--actor agent` where the
   command supports it. The durable event must not claim the human made it.
+  `--actor user` must fail without an interactive terminal.
+- **Unchanged fix.** Run `findings fix` while `HEAD` is still the reviewed commit.
+  It must fail and leave the finding open. Commit a change, then it must succeed
+  and record the full commit ID.
 
 ## Gotchas
 
