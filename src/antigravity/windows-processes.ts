@@ -74,11 +74,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
       # Windows can withhold the creation time, which leaves nothing to tell the owners apart.
       if ($null -eq $child.From) { [void]$unsure.Add($child) }
       elseif ($child.From -ge $parent.From -and $child.From -le $parent.To) { [void]$running.Add($child) }
-      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) {
-        # An attached host exits on its own, so it matters only if it started something.
-        $started = @($children[$child.Id] | Where-Object { $_ -and ($null -eq $_.From -or $_.From -ge $child.From) })
-        if (-not $child.IsHost -or $started.Count) { [void]$unsure.Add($child) }
-      }
+      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) { [void]$unsure.Add($child) }
     }
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
