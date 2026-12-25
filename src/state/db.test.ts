@@ -1,7 +1,9 @@
+import { once } from "node:events";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyMigrations,
@@ -685,6 +687,62 @@ describe("runInTransaction", () => {
       closeStateDatabase(b);
       closeStateDatabase(a);
     }
+  });
+
+  it("skips a migration that another process applied after this one read the schema version", async () => {
+    const dir = await createTempDir();
+    await mkdir(dir, { recursive: true });
+    const first = await openSqliteDatabase(getStateDbPath(dir));
+    const second = await openSqliteDatabase(getStateDbPath(dir));
+    const migrations = {
+      1: { name: "001-initial-schema", sql: MIGRATION_001_INITIAL_SCHEMA },
+      2: { name: "002-probe", sql: "CREATE TABLE probe (id INTEGER)" },
+    };
+    try {
+      applyMigrations(first, 1, migrations);
+      // `second` reads the applied versions, then looks up the migration it still needs.
+      const racing = {
+        1: migrations[1],
+        get 2() {
+          applyMigrations(first, 2, migrations);
+          return migrations[2];
+        },
+      };
+
+      applyMigrations(second, 2, racing);
+
+      expect(
+        second.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
+      ).toEqual([{ version: 1 }, { version: 2 }]);
+    } finally {
+      closeDatabaseConnection(second);
+      closeDatabaseConnection(first);
+    }
+  });
+
+  it.each([
+    "BEGIN EXCLUSIVE",
+    // SQLite rejects the switch to WAL at once here, whatever the busy timeout is.
+    "BEGIN IMMEDIATE",
+  ])("waits for another process that holds %s on a new database", async (sql) => {
+    const dir = await createTempDir();
+    await mkdir(dir, { recursive: true });
+    const holder = execa(process.execPath, [
+      "--input-type=module",
+      "--eval",
+      `import { DatabaseSync } from "node:sqlite";
+       const db = new DatabaseSync(process.argv[1]);
+       db.exec(process.argv[2]);
+       console.log("locked");
+       setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);`,
+      getStateDbPath(dir),
+      sql,
+    ]);
+    await once(holder.stdout, "data");
+
+    const state = await openStateDatabase(dir);
+    closeStateDatabase(state);
+    await holder;
   });
 
   it("keeps nested transactions on savepoints inside the outer write transaction", async () => {

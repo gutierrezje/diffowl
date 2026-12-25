@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { MIGRATION_001_INITIAL_SCHEMA } from "./migrations/001-initial-schema.js";
@@ -15,6 +16,7 @@ import { openSqliteDatabase, type SqliteDatabase } from "./sqlite.js";
 import { CURRENT_SCHEMA_VERSION } from "./types.js";
 
 const BUSY_TIMEOUT_MS = 5000;
+const SQLITE_BUSY = 5;
 const MIGRATION_IDENTITY_SCHEMA_VERSION = 7;
 
 interface MigrationDefinition {
@@ -147,7 +149,7 @@ export async function openStateDatabase(
   const path = getStateDbPath(diffOwlDir);
   const db = await openSqliteDatabase(path);
   try {
-    configureDatabase(db, options.busyTimeoutMs ?? BUSY_TIMEOUT_MS);
+    await configureDatabase(db, options.busyTimeoutMs ?? BUSY_TIMEOUT_MS);
     assertCompatibleSchema(db);
     assertMigrationIdentity(db);
     applyMigrations(db, CURRENT_SCHEMA_VERSION);
@@ -230,10 +232,25 @@ export function closeStateDatabase(
   closeDatabaseConnection(state.db, options);
 }
 
-function configureDatabase(db: SqliteDatabase, busyTimeoutMs: number): void {
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
+async function configureDatabase(db: SqliteDatabase, busyTimeoutMs: number): Promise<void> {
+  // First, so that the switch to WAL also waits for another process.
   db.pragma(`busy_timeout = ${busyTimeoutMs}`);
+  await enableWal(db, performance.now() + busyTimeoutMs);
+  db.pragma("foreign_keys = ON");
+}
+
+/** When two processes switch a new database to WAL, SQLite fails one at once instead of waiting. */
+async function enableWal(db: SqliteDatabase, deadline: number): Promise<void> {
+  while (true) {
+    try {
+      db.pragma("journal_mode = WAL");
+      return;
+    } catch (error) {
+      const busy = error instanceof Error && "errcode" in error && error.errcode === SQLITE_BUSY;
+      if (!busy || performance.now() >= deadline) throw error;
+      await delay(10);
+    }
+  }
 }
 
 function assertCompatibleSchema(db: SqliteDatabase): void {
@@ -299,6 +316,8 @@ export function applyMigrations(
     const migration = requireMigration(migrations, version);
 
     const migrate = db.transaction(() => {
+      // Another process can apply it between the read above and this write lock.
+      if (listAppliedMigrationVersions(db).includes(version)) return;
       db.exec(migration.sql);
       const violations = db.pragma("foreign_key_check");
       if (Array.isArray(violations) && violations.length > 0) {
