@@ -910,6 +910,21 @@ describe("diffowl CLI", () => {
     expect(status.stdout).not.toContain("diffowl hook install");
   });
 
+  it.runIf(process.platform === "win32")(
+    "explains a rejected agy override without failing the active backend",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-override-");
+      const result = await execa(process.execPath, [cliPath, "backend"], {
+        cwd: repo,
+        env: { DIFFOWL_ANTIGRAVITY_EXECUTABLE: ".\\agy.exe" },
+      });
+      expect(result.stdout).toContain("Current backend: OpenCode");
+      expect(result.stdout).toContain("Antigravity runtime: unavailable");
+      expect(result.stdout).toContain("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path");
+    },
+    30_000,
+  );
+
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails when a runtime check leaves its workspace behind, after listing every backend",

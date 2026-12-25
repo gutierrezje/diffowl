@@ -44,7 +44,7 @@ import {
 } from "./review/backend-selection.js";
 import { parseReasoningVariant } from "./review/reasoning.js";
 import { parseLatestOrdinalLocator } from "./output/locator.js";
-import { ReviewCancelledError } from "./review/errors.js";
+import { ReviewCancelledError, RuntimeUnavailableError } from "./review/errors.js";
 import type {
   ReviewFinding,
   ReviewProgressEvent,
@@ -1104,6 +1104,12 @@ program
     console.log(`Preference source: ${source}`);
     console.log(`Model: ${model ?? "not selected"}`);
     for (const { backend: runtimeBackend, version, error } of runtimes) {
+      if (error instanceof RuntimeUnavailableError) {
+        console.log(
+          `${formatReviewBackend(runtimeBackend)} runtime: unavailable (${error.message})`,
+        );
+        continue;
+      }
       const status = version !== null ? `available (${version})` : "unavailable";
       console.log(
         `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,

@@ -16,6 +16,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
+import { RuntimeUnavailableError } from "../review/errors.js";
 import {
   LAUNCH_FAILED_EXIT_CODE,
   LEFT_RUNNING_EXIT_CODE,
@@ -26,6 +27,8 @@ import {
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 export const MISSING_EXECUTABLE =
   "Antigravity executable was not found. Install `agy` and ensure it is on PATH.";
+const MISSING_OVERRIDE =
+  "Could not find the executable configured by DIFFOWL_ANTIGRAVITY_EXECUTABLE.";
 
 /** A command failed and DiffOwl could not confirm that its processes stopped. */
 export class AntigravityCleanupError extends AggregateError {
@@ -61,7 +64,10 @@ export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): 
 }
 
 // Execa would run a missing command, or one with a shim, through cmd.exe.
-async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+async function resolveExecutable(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+): Promise<string | null> {
   const executable = getAntigravityExecutable();
   if (process.platform !== "win32") return executable;
   const file = extname(executable) ? executable : `${executable}.exe`;
@@ -82,7 +88,8 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
     signal.throwIfAborted();
     if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
   }
-  throw new Error(MISSING_EXECUTABLE);
+  if (process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim()) throw new Error(MISSING_OVERRIDE);
+  return null;
 }
 
 // Checking a PATH entry on an unreachable network drive can take a long time.
@@ -125,26 +132,48 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
   return environment;
 }
 
-/** Returns null when the CLI is missing or broken. Throws when the check left something behind. */
+/** A missing CLI is quiet. A failed start is informational, but a failed cleanup is fatal. */
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  const cwd = await createAntigravityWorkspace().catch(() => undefined);
-  if (cwd === undefined) return null;
-  // Runtime discovery needs neither the user's profile nor their sign-in.
-  const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
   // On Windows this includes the first PowerShell start, which can be slow on a busy machine.
   const signal = AbortSignal.timeout(process.platform === "win32" ? 30_000 : 5_000);
-  const result = await runCommand(undefined, ["--version"], cwd, env, signal).catch(
-    (error: Error) => error,
-  );
-  const removalError = await removeAntigravityWorkspace(cwd).then(
-    () => undefined,
-    (error: Error) => error,
-  );
+  const env = antigravityEnvironment();
+  let cwd: string | undefined;
+  let result: Awaited<ReturnType<typeof runCommand>> | Error;
+  try {
+    // On Windows, check for agy before requiring a usable temporary directory.
+    const executable = await withAbort(resolveExecutable(env, signal), signal);
+    if (!executable) return null;
+    cwd = await createAntigravityWorkspace();
+    // Runtime discovery needs neither the user's profile nor their sign-in.
+    env["HOME"] = cwd;
+    env["USERPROFILE"] = cwd;
+    result = await runCommand({ executable }, ["--version"], cwd, env, signal);
+  } catch (error) {
+    result = error instanceof Error ? error : new Error(String(error));
+  }
+  const removalError =
+    cwd && (await removeAntigravityWorkspace(cwd).catch((error: Error) => error));
   // A process that is still running can also be why removal failed.
   if (result instanceof AntigravityCleanupError)
     throw removalError ? new AntigravityCleanupError(result, removalError) : result;
   if (removalError) throw removalError;
-  if (result instanceof Error || result.failed) return null;
+  if (result instanceof Error) {
+    const message = result === signal.reason ? "agy --version timed out." : result.message;
+    throw new RuntimeUnavailableError(message, { cause: result });
+  }
+  if (process.platform !== "win32" && result.code === "ENOENT") {
+    if (process.env["DIFFOWL_ANTIGRAVITY_EXECUTABLE"]?.trim())
+      throw new RuntimeUnavailableError(MISSING_OVERRIDE);
+    return null;
+  }
+  if (result.failed) {
+    // The executable's output can include private data.
+    const reason =
+      result.exitCode !== undefined
+        ? `exited with code ${result.exitCode}`
+        : `failed${result.code ? ` (${result.code})` : ""}`;
+    throw new RuntimeUnavailableError(`agy --version ${reason}.`);
+  }
   return result.stdout.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] ?? null;
 }
 
@@ -219,8 +248,11 @@ export async function runCommand(
 ) {
   signal.throwIfAborted();
   const windows = process.platform === "win32";
+  const executable =
+    command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal));
+  if (!executable) throw new Error(MISSING_EXECUTABLE);
   const direct = {
-    executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
+    executable,
     args: [...(command?.prefixArgs ?? []), ...args],
     cwd,
     env,
