@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { windowsSystemTool } from "../opencode/windows-tools.js";
 
 // Exit codes of the launcher itself. Any other code comes from the command.
@@ -40,6 +41,7 @@ public static class DiffOwlJob {
     var start = new ProcessStartInfo(
       Environment.GetEnvironmentVariable("DIFFOWL_JOB_FILE"),
       Environment.GetEnvironmentVariable("DIFFOWL_JOB_ARGUMENTS"));
+    start.WorkingDirectory = Environment.GetEnvironmentVariable("DIFFOWL_JOB_DIRECTORY");
     start.UseShellExecute = false;
     start.EnvironmentVariables.Clear();
     foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables()) {
@@ -98,6 +100,7 @@ exit $code`;
 interface SpawnCommand {
   executable: string;
   args: readonly string[];
+  cwd: string;
   env: NodeJS.ProcessEnv;
 }
 
@@ -108,21 +111,26 @@ interface SpawnCommand {
  * `LEFT_RUNNING_EXIT_CODE` if anything outlives the command. Killing the launcher stops the command
  * and everything it started.
  */
-export function windowsJobCommand({ executable, args, env }: SpawnCommand): SpawnCommand {
+export function windowsJobCommand({ executable, args, cwd, env }: SpawnCommand): SpawnCommand {
   // The launcher keeps DiffOwl's environment, because PowerShell writes to the user's profile.
   const launcherEnv: NodeJS.ProcessEnv = {
     ...process.env,
     DIFFOWL_JOB_FILE: executable,
     DIFFOWL_JOB_ARGUMENTS: args.map(quoteArgument).join(" "),
+    DIFFOWL_JOB_DIRECTORY: cwd,
+    PSModuleAnalysisCachePath: "NUL",
   };
   // The launcher passes on everything with this prefix.
   for (const name of Object.keys(process.env))
     if (/^DIFFOWL_JOB_ENV_/i.test(name)) delete launcherEnv[name];
   for (const [name, value] of Object.entries(env)) launcherEnv[`DIFFOWL_JOB_ENV_${name}`] = value;
+  const powershell = windowsSystemTool("powershell");
   return {
-    executable: windowsSystemTool("powershell"),
+    executable: powershell,
     // Without -InputFormat None, PowerShell could read input that is meant for the command.
     args: ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", SCRIPT],
+    // PowerShell writes its caches to the current directory if the profile has no AppData folder.
+    cwd: dirname(powershell),
     env: launcherEnv,
   };
 }

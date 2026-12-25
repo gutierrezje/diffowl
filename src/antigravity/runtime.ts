@@ -8,7 +8,6 @@ import {
   isAbsolute,
   join,
   relative,
-  resolve,
   sep,
   parse,
 } from "node:path";
@@ -65,16 +64,19 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
   const executable = getAntigravityExecutable();
   if (process.platform !== "win32") return executable;
   const file = extname(executable) ? executable : `${executable}.exe`;
-  // The command runs in a temporary workspace, so a relative override must be resolved here.
-  const candidates =
-    basename(file) === file
-      ? (env["PATH"] ?? "")
-          .split(delimiter)
-          .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
-          // An entry like \tools has no drive, so it would depend on the current one.
-          .filter((entry) => isAbsolute(entry) && parse(entry).root.length >= 3)
-          .map((directory) => join(directory, file))
-      : [resolve(file)];
+  // An entry like \tools has no drive, so it would depend on the current one.
+  const isFullPath = (path: string) => isAbsolute(path) && parse(path).root.length >= 3;
+  const isName = basename(file) === file;
+  // A relative path could select a file from the repository under review.
+  if (!isName && !isFullPath(file))
+    throw new Error("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path of agy.exe on Windows.");
+  const candidates = isName
+    ? (env["PATH"] ?? "")
+        .split(delimiter)
+        .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
+        .filter(isFullPath)
+        .map((directory) => join(directory, file))
+    : [file];
   for (const candidate of candidates) {
     signal.throwIfAborted();
     if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
@@ -220,12 +222,13 @@ export async function runCommand(
   const direct = {
     executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
     args: [...(command?.prefixArgs ?? []), ...args],
+    cwd,
     env,
   };
   signal.throwIfAborted();
   const launch = windows ? windowsJobCommand(direct) : direct;
   const childOptions = {
-    cwd,
+    cwd: launch.cwd,
     env: launch.env,
     extendEnv: false,
     cancelSignal: signal,
@@ -234,10 +237,15 @@ export async function runCommand(
     buffer: !onLine,
     maxBuffer: MAX_COMMAND_OUTPUT_BYTES,
     forceKillAfterDelay: 1_000,
-    stderr: onLine ? ("ignore" as const) : ("pipe" as const),
+    // The Windows launcher reports its own errors there.
+    stderr: onLine && !windows ? ("ignore" as const) : ("pipe" as const),
   };
   if (input !== undefined) Object.assign(childOptions, { input });
   const child = execa(launch.executable, launch.args, childOptions);
+  let errorTail = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    errorTail = (errorTail + chunk.toString()).slice(-2_000);
+  });
   const completion = child.then((exit) => exit);
   void completion.catch(() => undefined);
   let stopping: Promise<unknown> | undefined;
@@ -288,7 +296,10 @@ export async function runCommand(
     }
     const exit = await Promise.race([completion, aborted]);
     if (windows && exit.exitCode === LAUNCH_FAILED_EXIT_CODE)
-      throw new Error(`Could not run Antigravity in a Windows job. ${exit.stderr ?? ""}`.trim());
+      throw new Error(
+        // Anything before the launcher's own line came from the command.
+        `Could not run Antigravity in a Windows job. ${errorTail.trim().split("\n").at(-1)}`,
+      );
     const left = windows
       ? exit.exitCode === LEFT_RUNNING_EXIT_CODE
       : child.pid !== undefined && processGroupAlive(child.pid);

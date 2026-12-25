@@ -12,6 +12,7 @@ import {
   removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
+import { windowsJobCommand } from "./windows-job.js";
 
 // Each command on Windows runs under a PowerShell launcher.
 // The first start can take many seconds on a busy machine.
@@ -212,10 +213,11 @@ it("reports a version check that leaves its workspace behind", async () => {
 });
 
 describe("a command", () => {
+  const cwd = import.meta.dirname;
   const execute = (executable: string, args: string[], env: NodeJS.ProcessEnv, input?: string) =>
-    runCommand({ executable }, args, process.cwd(), env, AbortSignal.timeout(40_000), input);
+    runCommand({ executable }, args, cwd, env, AbortSignal.timeout(40_000), input);
 
-  it("gets its exact arguments, input and environment, and returns its exit code", async () => {
+  it("gets its exact arguments, input, environment and directory, and returns its exit code", async () => {
     const args = [
       "",
       "a b",
@@ -237,7 +239,7 @@ describe("a command", () => {
       [
         "-e",
         `const input = require("node:fs").readFileSync(0, "utf8");
-         console.log(JSON.stringify({ args: process.argv.slice(1), input, env: process.env }));
+         console.log(JSON.stringify({ args: process.argv.slice(1), input, env: process.env, cwd: process.cwd() }));
          process.exitCode = 7;`,
         "--",
         ...args,
@@ -250,16 +252,25 @@ describe("a command", () => {
     expect(seen.args).toEqual(args);
     expect(seen.input === input).toBe(true);
     expect(seen.env).toMatchObject(env);
+    expect(seen.cwd).toBe(cwd);
     // PowerShell adds this to its own environment.
     expect(seen.env).not.toHaveProperty("PSModulePath");
     expect(seen.env).not.toHaveProperty("HTTPS_PROXY");
   });
 
   it.runIf(process.platform === "win32")("says why Windows could not start it", async () => {
-    const missing = join(tmpdir(), "missing", "agy.exe");
-    await expect(execute(missing, [], antigravityEnvironment())).rejects.toThrow(
-      /^Could not run Antigravity in a Windows job\. \S/,
-    );
+    const missing = { executable: join(tmpdir(), "missing", "agy.exe") };
+    const signal = AbortSignal.timeout(40_000);
+    for (const onLine of [undefined, async () => undefined])
+      await expect(
+        runCommand(missing, [], cwd, antigravityEnvironment(), signal, undefined, onLine),
+      ).rejects.toThrow(/^Could not run Antigravity in a Windows job\. \S/);
+  });
+
+  // PowerShell can write its caches to its own directory, and a review rejects any new file.
+  it.runIf(process.platform === "win32")("does not run the launcher in the workspace", () => {
+    const launch = windowsJobCommand({ executable: "agy.exe", args: [], cwd, env: {} });
+    expect(relative(cwd, launch.cwd)).toMatch(/^\.\.|^\w:/);
   });
 });
 
@@ -283,6 +294,10 @@ it.runIf(process.platform === "win32")("starts only the native executable on Win
       "DIFFOWL_ANTIGRAVITY_EXECUTABLE",
       relative(process.cwd(), join(directory, "agy.exe")),
     );
+    await expect(runCommand(undefined, ["login"], directory, env, signal)).rejects.toThrow(
+      "must be the full path",
+    );
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", join(directory, "agy.exe"));
     const override = await runCommand(undefined, ["--version"], directory, env, signal);
     expect(override.stdout).toBe(process.version);
     expect(() =>
