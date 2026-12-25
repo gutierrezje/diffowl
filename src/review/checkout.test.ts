@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execa } from "execa";
@@ -150,6 +150,27 @@ describe("openReviewCheckout", () => {
     expect(existsSync(checkout.directory)).toBe(false);
     expect(await git("worktree", "list", "--porcelain")).not.toContain("diffowl-review-checkout-");
   });
+
+  // Git lists worktrees by folder name, so cover another one on either side of "tree".
+  it.each(["a-other", "z-other"])(
+    "leaves another worktree alone when the checkout is replaced by a link to it (%s)",
+    async (name) => {
+      const other = join(root, name);
+      const checkout = await openReviewCheckout(root, await git("rev-parse", "HEAD"));
+      await git("worktree", "add", "--detach", other);
+      await git("worktree", "lock", other);
+      await writeFile(join(other, "uncommitted.txt"), "keep");
+      await rm(checkout.directory, { recursive: true });
+      await symlink(other, checkout.directory, "junction");
+
+      await checkout.dispose();
+
+      expect(await readFile(join(other, "uncommitted.txt"), "utf8")).toBe("keep");
+      const worktrees = await git("worktree", "list", "--porcelain");
+      expect(worktrees).toContain(name);
+      expect(worktrees).not.toContain("diffowl-review-checkout-");
+    },
+  );
 
   it("keeps a staged review in the live checkout", async () => {
     const checkout = await openReviewCheckout(root, null);

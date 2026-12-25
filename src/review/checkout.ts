@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
@@ -81,9 +81,17 @@ export async function openReviewCheckout(
 
 // Best effort: cleanup must not replace the review's own result or error.
 async function removeCheckout(projectRoot: string, parent: string): Promise<void> {
+  const tree = join(parent, "tree");
+  // Git would follow a link here and could remove another worktree with its uncommitted files.
+  try {
+    if ((await lstat(tree)).isSymbolicLink()) await unlink(tree);
+  } catch (error) {
+    const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    if (!isMissing) return;
+  }
   // Git owns the worktree registration, so it removes the tree before the directory goes. A
   // cancelled "worktree add" can leave the tree locked, and only a second --force removes that.
-  await execa("git", ["worktree", "remove", "--force", "--force", join(parent, "tree")], {
+  await execa("git", ["worktree", "remove", "--force", "--force", tree], {
     cwd: projectRoot,
     ...childEnvironment("repository"),
     reject: false,

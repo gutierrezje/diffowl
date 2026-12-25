@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, parse, relative } from "node:path";
+import { isAbsolute, join, parse, relative, sep } from "node:path";
 
 /**
  * A temporary root that Antigravity accepts. On Windows the default one is inside the home
@@ -9,7 +9,7 @@ import { isAbsolute, join, parse, relative } from "node:path";
  */
 export function antigravityTemporaryRoot(): string {
   const fromHome = relative(homedir(), tmpdir());
-  const insideHome = !fromHome.startsWith("..") && !isAbsolute(fromHome);
+  const insideHome = fromHome !== ".." && !fromHome.startsWith(`..${sep}`) && !isAbsolute(fromHome);
   return process.platform === "win32" && insideHome && existsSync(join(homedir(), ".agents"))
     ? parse(homedir()).root
     : tmpdir();

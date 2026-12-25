@@ -116,7 +116,7 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     if ($target.Process) {
       try { $target.Process.Kill() } catch { }
       $wait = [Math]::Max(0, [Math]::Min(1000, ${CLEANUP_MS} - $clock.ElapsedMilliseconds))
-      if ($target.Process.WaitForExit([int]$wait)) { $stopped[$key] = $true }
+      try { if ($target.Process.WaitForExit([int]$wait)) { $stopped[$key] = $true } } catch { }
     }
   }
 }
