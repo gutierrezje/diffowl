@@ -51,11 +51,12 @@ increments that may include backward-compatible features and fixes.
   could reach `ready`.
 - `diffowl findings show|fix|dismiss|defer|reopen ""` reports a blank ID. When the project
   had one finding, it used to act on that finding.
-- OpenCode 1 reviews no longer offer the reviewer tools from your MCP servers and plugins.
-  Only file reading and search are available, and `shallow` reviews get no tools.
+- The reviewer in an OpenCode 1 review can no longer run tools from your MCP servers and
+  plugins. `shallow` reviews get no tools.
 - Claude and Cursor reviews are no longer discarded when the final check for repository
   changes takes longer than five seconds, which could happen in a large repository. The check
-  can now use the time left in the review's `timeout`.
+  can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that
+  finish just before the `timeout` are also kept.
 - `diffowl hook install` no longer breaks a post-commit hook written in another language, such
   as Python. It stops and tells you to run `diffowl hook-run` from that hook. In a shell hook
   that ends with `exit` or `exec`, reviews now start before that line. They never started

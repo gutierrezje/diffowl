@@ -176,7 +176,8 @@ async function execute(
       checkDeadline.clear();
     }
     if ("error" in outcome) throw primaryError();
-    controller.signal.throwIfAborted();
+    // The review finished in time, so a deadline that passed during the check does not discard it.
+    if (controller.signal.reason instanceof ReviewCancelledError) throw controller.signal.reason;
     return outcome.result;
   } finally {
     clearTimeout(timer);

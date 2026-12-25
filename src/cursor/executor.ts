@@ -295,7 +295,8 @@ async function execute(
         `Repository changed during Cursor review: ${comparison.changedPaths.join(", ")}.`,
       );
     if (failure) throw failure;
-    throwIfStopped();
+    // The review finished in time, so a deadline that passed during the check does not discard it.
+    if (stopReason === cancellationError) throw cancellationError;
     if (!terminal) throw new CursorReviewError("protocol", "Cursor worker returned no result.");
     const inspection = inspectReviewText(terminal.text);
     const closed = inspection.kind === "open" ? inspection.ifFinished : inspection;

@@ -423,24 +423,31 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     expect(await readFile(ignored, "utf8")).toBe("changed\n");
   });
 
-  it("allows a successful final repository check to use the review deadline", async () => {
-    const setup = await repository();
-    const capture = repositoryGuard.captureRepositoryState;
-    let snapshots = 0;
-    const spy = vi
-      .spyOn(repositoryGuard, "captureRepositoryState")
-      .mockImplementation(async (...args) => {
-        if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
-        return capture(...args);
-      });
-    try {
-      await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
-        review: { report: { summary: "Synthetic review" } },
-      });
-    } finally {
-      spy.mockRestore();
-    }
-  }, 20_000);
+  it.each([
+    { name: "use the review deadline", timeout: 30, checkMs: 5_250 },
+    { name: "finish just after the review deadline", timeout: 4, checkMs: 4_100 },
+  ])(
+    "allows a successful final repository check to $name",
+    async ({ timeout, checkMs }) => {
+      const setup = await repository();
+      const capture = repositoryGuard.captureRepositoryState;
+      let snapshots = 0;
+      const spy = vi
+        .spyOn(repositoryGuard, "captureRepositoryState")
+        .mockImplementation(async (...args) => {
+          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, checkMs));
+          return capture(...args);
+        });
+      try {
+        await expect(run(setup, "success", {}, { timeout })).resolves.toMatchObject({
+          review: { report: { summary: "Synthetic review" } },
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    20_000,
+  );
 
   it("checks for changes when cancelled during the final snapshot", async () => {
     const setup = await repository();

@@ -99,13 +99,28 @@ describe("createCursorReviewExecutor", () => {
     }
   });
 
-  it("keeps a finished review when the final repository check outlasts the cleanup allowance", async () => {
+  it.each([
+    { name: "outlasts the cleanup allowance", timeout: 30, closeTimeoutMs: 500, checkMs: 1_000 },
+    {
+      name: "is running at the review deadline",
+      timeout: 3,
+      closeTimeoutMs: 5_000,
+      checkMs: 3_100,
+    },
+  ])("keeps a finished review when the final repository check $name", async (limits) => {
     const directory = await createRepository("slow-check");
-    const spy = slowFinalCheck(1_000);
+    const spy = slowFinalCheck(limits.checkMs);
     try {
       await expect(
-        createFixtureExecutor("success", undefined, { closeTimeoutMs: 500 }).execute({
-          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        createFixtureExecutor("success", undefined, {
+          closeTimeoutMs: limits.closeTimeoutMs,
+        }).execute({
+          review: {
+            target: { kind: "staged" },
+            directory,
+            config: { ...config, timeout: limits.timeout },
+            depth: "default",
+          },
         }),
       ).resolves.toMatchObject({ review: { report: { findings: [] } } });
     } finally {
