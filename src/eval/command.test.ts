@@ -441,7 +441,11 @@ describe("runEvalCommand", () => {
     const metrics = (id: string) =>
       document.cases.find((entry) => entry.id === id)?.diffowl?.metrics;
     expect(metrics("missing-validation")?.recall?.values).toEqual([1]);
-    expect(metrics("harmless-trim")).toMatchObject({ precision: null, emptyOnCleanRate: null });
+    expect(metrics("harmless-trim")).toMatchObject({
+      precision: null,
+      repeatedFpRate: null,
+      emptyOnCleanRate: null,
+    });
     expect(document.aggregate.diffowl).toMatchObject({
       precision: { values: [1, 0] },
       emptyOnCleanRate: 0,
