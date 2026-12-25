@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ReviewCancelledError } from "./errors.js";
 import { getReadiness, verifyPreExistingFinding } from "./readiness.js";
+import { renderReadiness } from "../output/readiness.js";
 import { getBranchDiff } from "../git/diff.js";
 import { persistTestReview } from "../state/test-helpers.js";
 import { computeDiffHash } from "../state/persist.js";
@@ -317,7 +318,7 @@ describe("review readiness", () => {
     });
   });
 
-  it("accepts a successful exact-commit retry outside the selected checkpoint", async () => {
+  it("identifies a failed execution before publication and clears it after a compatible retry", async () => {
     const checkpoint = await reviewBranch();
     const commitReview = await reviewCommit(head);
     const state = await openStateDatabase(join(root, ".diffowl"));
@@ -339,15 +340,88 @@ describe("review readiness", () => {
       assignment,
       telemetry: createReviewExecutionTelemetry(),
     });
-    journal.finish(createFailedReviewExecutionProvenance(assignment, "failed"));
+    journal.record({ type: "phase", phase: "provider-work", attempt: 1 });
+    const failedExecution = journal.finish(
+      createFailedReviewExecutionProvenance(assignment, "failed"),
+    );
     journal.close();
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+    const failed = await getReadiness({ projectRoot: root, base: "main" });
+    expect(failed).toMatchObject({
       reason: "review-failed",
+      next_action: "inspect-failure",
+      failure: {
+        source: "execution",
+        kind: "failed-execution",
+        execution_id: journal.executionId,
+        target: { kind: "commit", head_commit: head },
+        terminal_outcome: "failed",
+        timestamp: failedExecution.updatedAt,
+        last_phase: "provider-work",
+        exit_code: null,
+      },
     });
+    expect(renderReadiness(failed)).toContain(
+      `Review execution ${journal.executionId} for commit target ${head} ended with failed at ${failedExecution.updatedAt}; last phase: provider-work.`,
+    );
+    expect(renderReadiness(failed)).toContain(
+      "Match the execution ID and last phase above to runner output.",
+    );
     await pipelineReview([], { kind: "commit", ref: head });
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
+      failure: null,
       coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [] },
+    });
+  });
+
+  it("identifies a completed execution that did not publish a review", async () => {
+    const reviewId = await reviewBranch();
+    const state = await openStateDatabase(join(root, ".diffowl"));
+    const operation = getReviewOperationById(
+      state.db,
+      getReviewById(state.db, reviewId)!.operationId,
+    )!;
+    closeStateDatabase(state);
+    const assignment = createSingleReviewAssignment(
+      {
+        backend: "codex",
+        requestedModel: "test",
+        source: { backend: "command", model: "command" },
+      },
+      { kind: "backend-default" },
+    );
+    const journal = await startReviewExecutionJournal(join(root, ".diffowl"), {
+      operation,
+      assignment,
+      telemetry: createReviewExecutionTelemetry(),
+    });
+    journal.record({ type: "phase", phase: "persistence" });
+    const execution = journal.finish({
+      cohortId: assignment.cohortId,
+      reviewerId: assignment.reviewerId,
+      role: assignment.role,
+      backend: assignment.selection.backend,
+      requestedModel: assignment.selection.requestedModel,
+      effectiveModel: "test/model",
+      preferenceSource: assignment.selection.source,
+      reasoningEffort: null,
+      sessionId: "missing-publication",
+      terminalOutcome: "completed",
+    });
+    journal.close();
+
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+      reason: "review-failed",
+      failure: {
+        source: "execution",
+        kind: "missing-publication",
+        execution_id: journal.executionId,
+        target: { kind: "base", head_commit: head },
+        terminal_outcome: "completed",
+        timestamp: execution.updatedAt,
+        last_phase: "completion",
+        exit_code: null,
+      },
     });
   });
 
@@ -356,9 +430,10 @@ describe("review readiness", () => {
     const queue = join(root, ".diffowl", "pending-reviews");
     await mkdir(queue);
     const marker = JSON.stringify({ sha: head, queuedAt: new Date().toISOString() });
+    const timestamp = new Date().toISOString();
     const failure = JSON.stringify({
       exitCode: 1,
-      timestamp: new Date().toISOString(),
+      timestamp,
       commit: head,
     });
     await writeFile(join(queue, head), marker);
@@ -392,19 +467,70 @@ describe("review readiness", () => {
       next_action: "wait",
     });
     expect(await readFile(join(queue, "orphan.result.json"), "utf8")).toBe("preserve");
+    const rawTimestamp = "provider output token: never expose";
     await writeFile(
       join(queue, `${head}.result.json`),
-      JSON.stringify({ exitCode: 1, timestamp: new Date().toISOString(), commit: head }),
+      JSON.stringify({ exitCode: 1, timestamp: rawTimestamp, commit: head }),
     );
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+    const failed = await getReadiness({ projectRoot: root, base: "main" });
+    expect(failed).toMatchObject({
       reason: "review-failed",
       next_action: "inspect-failure",
+      failure: {
+        source: "hook-queue",
+        kind: "failed-hook",
+        execution_id: null,
+        target: { kind: "hook", head_commit: head },
+        terminal_outcome: null,
+        timestamp: null,
+        last_phase: null,
+        exit_code: 1,
+      },
     });
+    expect(failed.diagnostic).toContain("unknown time");
+    expect(JSON.stringify(failed)).not.toContain(rawTimestamp);
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toEqual(failed);
     await writeFile(join(queue, head), "broken JSON");
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "error",
       exit_code: 2,
     });
+  });
+
+  it("selects the newest relevant hook failure deterministically", async () => {
+    const olderCommit = head;
+    await writeFile(join(root, "price.ts"), "export const price = 13;\n");
+    await git("commit", "-am", "another change");
+    await recordHead();
+    const newerCommit = head;
+    await reviewBranch();
+    const queue = join(root, ".diffowl", "pending-reviews");
+    await mkdir(queue);
+    const failures = [
+      { commit: olderCommit, timestamp: new Date(Date.now() + 60_000).toISOString() },
+      { commit: newerCommit, timestamp: new Date(Date.now() + 120_000).toISOString() },
+    ];
+    for (const failure of failures) {
+      await writeFile(
+        join(queue, failure.commit),
+        JSON.stringify({ sha: failure.commit, queuedAt: failure.timestamp }),
+      );
+      await writeFile(
+        join(queue, `${failure.commit}.result.json`),
+        JSON.stringify({ exitCode: 1, timestamp: failure.timestamp, commit: failure.commit }),
+      );
+    }
+
+    const result = await getReadiness({ projectRoot: root, base: "main" });
+    expect(result).toMatchObject({
+      reason: "review-failed",
+      failure: {
+        source: "hook-queue",
+        target: { head_commit: newerCommit },
+        timestamp: failures[1]!.timestamp,
+      },
+    });
+    expect(await getReadiness({ projectRoot: root, base: "main" })).toEqual(result);
   });
 
   it("does not hide a newer running or failed execution behind an older success", async () => {
@@ -674,13 +800,26 @@ describe("review readiness", () => {
       assignment,
       telemetry: createReviewExecutionTelemetry(),
     });
+    journal.record({ type: "phase", phase: "provider-work", attempt: 1 });
     journal.close();
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
+    const abandoned = await getReadiness({ projectRoot: root, base: "main" });
+    expect(abandoned).toMatchObject({
       reason: "review-failed",
+      failure: {
+        source: "execution",
+        kind: "abandoned-runner",
+        execution_id: journal.executionId,
+        target: { kind: "base", head_commit: head },
+        terminal_outcome: "running",
+        last_phase: "provider-work",
+      },
     });
+    expect(renderReadiness(abandoned)).toContain(`from base ${base} (merge base ${base})`);
+    expect(renderReadiness(abandoned)).toContain("No live owner or terminal result is recorded.");
     await reviewBranch();
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
+      failure: null,
     });
   });
 
