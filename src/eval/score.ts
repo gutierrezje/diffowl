@@ -1,6 +1,7 @@
 import { computeFindingFingerprint } from "../state/fingerprint.js";
 import { toFindingCandidate } from "../state/persist.js";
 import type { ReviewFinding, ReviewSeverity } from "../review/types.js";
+import { SEVERITY_RANK } from "../state/types.js";
 import type { EvalExpectedFinding } from "./case-types.js";
 import type { EvalCaseRunResult } from "./runner-types.js";
 import { collectEvalCaseExpected, type EvalCase } from "./case-types.js";
@@ -14,12 +15,6 @@ import {
   type RepeatedFalsePositive,
 } from "./score-types.js";
 import type { EvalTrialResult } from "./runner-types.js";
-
-const SEVERITY_RANK = {
-  error: 3,
-  warning: 2,
-  info: 1,
-} satisfies Record<ReviewSeverity, number>;
 
 export function severityRank(severity: ReviewSeverity): number {
   return SEVERITY_RANK[severity];

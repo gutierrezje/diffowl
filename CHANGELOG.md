@@ -46,6 +46,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- When a review reports several findings on the same quoted code, DiffOwl keeps the most
+  severe one. It used to keep the first, so a note could hide an error and the branch
+  could reach `ready`.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
   saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
   when Git tracks it. If you committed yours on purpose, choose your backend and model again.
