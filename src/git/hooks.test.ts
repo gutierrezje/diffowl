@@ -574,16 +574,21 @@ describe("installPushHook", () => {
     expect(await readFile(hookPath)).toEqual(hook);
   });
 
-  it.skipIf(process.platform === "win32")("does not turn on a hook that Git ignores", async () => {
+  // Git skips the hook when its owner cannot run it, even if others can.
+  it.skipIf(process.platform === "win32").each([
+    ["nobody can run", 0o644],
+    ["only others can run", 0o655],
+  ])("does not turn on a hook that %s", async (_, mode) => {
     const root = await createGitRepo();
     const hookPath = join(root, ".git", "hooks", "pre-push");
     const disabled = "#!/bin/sh\nexit 1\n";
     await mkdir(dirname(hookPath), { recursive: true });
-    await writeFile(hookPath, disabled, { mode: 0o644 });
+    await writeFile(hookPath, disabled);
+    await chmod(hookPath, mode);
     process.chdir(root);
     await expect(installPushHook()).rejects.toThrow("not executable");
     expect(await readFile(hookPath, "utf8")).toBe(disabled);
-    expect((await stat(hookPath)).mode & 0o111).toBe(0);
+    expect((await stat(hookPath)).mode & 0o777).toBe(mode);
   });
 
   it("stays in a hooks directory that other repositories share", async () => {

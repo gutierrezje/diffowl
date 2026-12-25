@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
-import { ensureDiffOwlDir, getProjectRoot, loadConfig } from "../config.js";
+import { ensureDiffOwlDir, getProjectRoot } from "../config.js";
 import { childEnvironment } from "../git/environment.js";
 import {
   acquireHookReviewLock,
@@ -13,7 +13,6 @@ import {
   loggedStdio,
   releaseHookReviewLock,
 } from "../git/hooks.js";
-import { trimHookLog } from "../review/retention.js";
 import { loadPublishPreferences } from "../review-preference.js";
 import { autoUpdateComment } from "./auto-update.js";
 
@@ -38,7 +37,6 @@ export async function requestCommentUpdate(trigger: CommentUpdateTrigger): Promi
     if (!(await loadPublishPreferences()).auto) return;
     await followProject(trigger);
     logFile = join(await ensureDiffOwlDir(), "hook.log");
-    await trimHookLog(logFile, (await loadConfig()).retention.hook_log_kb * 1024);
     const queue = await getQueueDir();
     await mkdir(queue, { recursive: true });
     // One file per trigger: repeating a trigger that is still waiting asks for nothing new.

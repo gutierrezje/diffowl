@@ -1,8 +1,8 @@
 import { execa } from "execa";
 import { resolveCommitRef } from "../git/diff.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
-import { withFindingDatabase } from "../state/findings-query.js";
-import { listFindingsDecidedAt } from "../state/repositories/events.js";
+import { readStateSnapshot } from "../state/read-snapshot.js";
+import { hasDecisionAt } from "../state/repositories/events.js";
 import { GitHubClient, repositoryOf, type PullRequest } from "./client.js";
 import { hasUnmarkedFindings, postedFindings, type FindingsSection } from "./comment.js";
 import {
@@ -90,16 +90,13 @@ export async function autoUpdateComment(options: AutoUpdateOptions): Promise<Aut
 }
 
 /**
- * Whether a decision about one of the branch's findings was recorded at this commit. It can rest on
- * code that is still uncommitted. The database keeps the commit with the decision, so an update that
- * reads the decision sees this too.
+ * Whether a decision was recorded at this commit. It can rest on code that is still uncommitted.
+ * The database keeps the commit with the decision, so an update that reads the decision sees this
+ * too. It counts every finding, because readiness no longer lists some once they are handled.
  */
-async function hasDecisionAtHead(snapshot: PublishSnapshot): Promise<boolean> {
-  const stateDir = await resolveSharedDiffOwlDir(snapshot.projectRoot);
-  const decided = await withFindingDatabase(stateDir, (db) =>
-    listFindingsDecidedAt(db, snapshot.headCommit),
-  );
-  return snapshot.branch.findings.some(({ id }) => decided.has(id));
+async function hasDecisionAtHead({ projectRoot, headCommit }: PublishSnapshot): Promise<boolean> {
+  const stateDir = await resolveSharedDiffOwlDir(projectRoot);
+  return (await readStateSnapshot(stateDir, (db) => hasDecisionAt(db, headCommit))) ?? false;
 }
 
 async function chooseFindings(

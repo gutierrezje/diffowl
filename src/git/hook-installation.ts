@@ -1,4 +1,14 @@
-import { chmod, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  constants,
+  mkdir,
+  readFile,
+  realpath,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +70,7 @@ async function installNamedHook(name: HookName): Promise<HookInstallResult> {
     name === "pre-push" &&
     target.kind === "git" &&
     previous !== undefined &&
-    !hasExecutableMode((await stat(hookPath)).mode)
+    !(await canExecute(hookPath))
   ) {
     throw new Error(
       `Cannot add DiffOwl to ${hookPath}: Git ignores this hook because it is not executable, and adding DiffOwl would turn it on. Make it executable or remove it first.`,
@@ -607,6 +617,14 @@ function isManagedLauncher(content: string): boolean {
     lines.at(-1) === HOOK_END_MARKER &&
     lines.filter((line) => line === HOOK_MARKER).length === 1 &&
     lines.filter((line) => line === HOOK_END_MARKER).length === 1
+  );
+}
+
+/** The check Git makes before it runs a hook. Windows has no such permission, so it always passes. */
+async function canExecute(path: string): Promise<boolean> {
+  return access(path, constants.X_OK).then(
+    () => true,
+    () => false,
   );
 }
 

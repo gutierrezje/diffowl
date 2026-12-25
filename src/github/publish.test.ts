@@ -798,6 +798,17 @@ describe.skipIf(process.platform === "win32")(
         expect(await autoUpdate()).toMatchObject({ kind: "updated" });
       });
 
+      it("holds back a decision about a finding from a rewritten commit too", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        await git("commit", "--amend", "-m", "reworded");
+        head = await git("rev-parse", "HEAD");
+        await changeGitHub({ pullRequests: [pullRequest()] });
+        await writeFile(join(root, "price.ts"), "export const price = 10;\n");
+        await dismiss(id!);
+        expect(await autoUpdate()).toMatchObject({ kind: "skipped" });
+      });
+
       it("does not post a second first comment when a manual publish overlaps", async () => {
         await reviewBranch([finding("bug")]);
         const results = await Promise.allSettled([publish(), autoUpdate(), publish()]);

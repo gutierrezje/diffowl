@@ -15,7 +15,6 @@ import {
   rm,
   symlink,
   unlink,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -3125,7 +3124,7 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
     await git("remote", "add", "origin", remote);
     const project = join(repo, "app");
     await mkdir(project);
-    await writeFile(join(project, ".diffowl.yml"), "retention:\n  hook_log_kb: 1\n");
+    await writeFile(join(project, ".diffowl.yml"), "timeout: 60\n");
     await writeFile(join(project, ".gitignore"), ".diffowl/\n");
     await git("add", "app");
     await git("commit", "-m", "add app");
@@ -3133,13 +3132,11 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
     expect((await publish("auto", "on")).exitCode).toBe(0);
     const id = await reviewWithFinding(project, base, head);
     const projectLog = join(project, ".diffowl/hook.log");
-    await writeFile(projectLog, "x".repeat(5_000));
     expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
     await vi.waitFor(
       async () => expect(await readFile(projectLog, "utf8")).toContain("no open pull request"),
       { timeout: 15_000, interval: 100 },
     );
-    expect((await stat(projectLog)).size).toBeLessThan(2_000);
 
     await changeGitHub((state) => {
       state.pullRequests[0]!.headRefOid = head;
