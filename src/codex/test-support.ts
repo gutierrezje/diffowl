@@ -23,3 +23,9 @@ export async function readCodexRequestLog(path: string) {
       return RequestLogEntrySchema.parse(entry);
     });
 }
+
+/** The PID of a `hang-generate` fixture that has started to hang, or undefined until then. */
+export async function readHungGenerator(commandLog: string): Promise<number | undefined> {
+  const pid = /^ready (\d+)$/m.exec(await readFile(commandLog, "utf8"))?.[1];
+  return pid === undefined ? undefined : Number(pid);
+}
