@@ -530,7 +530,9 @@ function hasExited(pid: number): boolean {
     return execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" })
       .trim()
       .startsWith("Z");
-  } catch {
+  } catch (error) {
+    // `ps` fails for a process that is gone, but also when it cannot run at all.
+    if (isRunning(pid)) throw error;
     return true;
   }
 }

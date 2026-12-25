@@ -202,23 +202,26 @@ describe("inspectCodexProtocol", () => {
     const directory = await mkdtemp(join(tmpdir(), "codex-protocol-cancelled-"));
     const commandLog = join(directory, "commands.log");
     const controller = new AbortController();
+    const inspection = inspectCodexProtocol({
+      executable: process.execPath,
+      prefixArgs: [fixture],
+      env: {
+        MOCK_CLI_MODE: "hang-generate",
+        MOCK_CLI_COMMAND_LOG: commandLog,
+      },
+      timeoutMs: REVIEW_LIMIT_MS,
+      signal: controller.signal,
+    });
     try {
-      const inspection = inspectCodexProtocol({
-        executable: process.execPath,
-        prefixArgs: [fixture],
-        env: {
-          MOCK_CLI_MODE: "hang-generate",
-          MOCK_CLI_COMMAND_LOG: commandLog,
-        },
-        timeoutMs: REVIEW_LIMIT_MS,
-        signal: controller.signal,
-      });
       const pid = await waitDuring(inspection, () => readHungGenerator(commandLog));
       controller.abort();
 
       await expect(inspection).rejects.toMatchObject({ kind: "cancelled", phase: "generate-ts" });
       expect(isRunning(pid)).toBe(false);
     } finally {
+      // If the generator never reported ready, it is still running.
+      controller.abort();
+      await inspection.catch(() => {});
       await rm(directory, { recursive: true, force: true });
     }
   });

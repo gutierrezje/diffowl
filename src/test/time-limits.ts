@@ -33,7 +33,12 @@ export function holdTimeLimits() {
       const timer = start(callback, ms);
       if (ms > HOUR_MS) {
         timer.unref();
-        armed.set(timer, { limit: limitFor(ms), pass: callback });
+        const pass = () => {
+          // Without this, the real timer would call back a second time.
+          stop(timer);
+          callback();
+        };
+        armed.set(timer, { limit: limitFor(ms), pass });
       }
       return timer;
     }, start),
