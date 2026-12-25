@@ -390,6 +390,23 @@ export async function resolveCommitRef(ref: string, cwd?: string): Promise<strin
   }
 }
 
+/** The ID of each commit's files as a whole. Commits that Git no longer has are left out. */
+export async function readCommitTrees(
+  commits: string[],
+  cwd: string,
+): Promise<Map<string, string>> {
+  const { stdout } = await execa("git", ["cat-file", "--batch-check"], {
+    cwd,
+    input: commits.map((commit) => `${commit}^{tree}\n`).join(""),
+  });
+  const trees = new Map<string, string>();
+  for (const [index, line] of stdout.split("\n").entries()) {
+    const [id, type] = line.split(" ");
+    if (id !== undefined && type === "tree") trees.set(commits[index]!, id);
+  }
+  return trees;
+}
+
 async function resolveParents(commit: string, cwd?: string): Promise<string[]> {
   const { stdout } = await execa(
     "git",

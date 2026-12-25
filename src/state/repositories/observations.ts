@@ -158,6 +158,20 @@ export function listReportedFindingIds(db: SqliteDatabase, reviewId: string): st
     .map((row) => z.object({ findingId: z.string() }).parse(row).findingId);
 }
 
+/** The commits whose code a review reported the finding in. Staged reviews have none. */
+export function listReportedCommits(db: SqliteDatabase, findingId: string): string[] {
+  return db
+    .prepare(`
+      SELECT DISTINCT op.head_commit AS headCommit
+      FROM finding_observations AS obs
+      JOIN reviews ON reviews.id = obs.review_id
+      JOIN review_operations AS op ON op.id = reviews.operation_id
+      WHERE obs.finding_id = ? AND op.head_commit IS NOT NULL
+    `)
+    .all(findingId)
+    .map((row) => z.object({ headCommit: z.string() }).parse(row).headCommit);
+}
+
 export function getObservationById(
   db: SqliteDatabase,
   observationId: number,

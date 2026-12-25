@@ -121,14 +121,19 @@ DiffOwl does not store these notes, so check each one when the review finishes. 
 A deferred finding blocks readiness unless it has a matching pre-existing
 verification. To fix or dismiss it, reopen it first.
 
-`--verified-by` can repeat. `fix` also accepts `--commit <ref>`. Every disposition command accepts `--actor user` or `--actor agent`, and prints JSON by default.
+`--verified-by` can repeat. Every disposition command prints JSON by default, and records two facts about the decision:
+
+- **Commit.** DiffOwl stores the full ID of the commit at `HEAD` as `commitRef`. If an earlier commit contains the fix, name it with `fix --commit <ref>`.
+- **Actor.** `--actor user` means that a person decided, and needs an interactive terminal. `--actor agent` works anywhere. Without `--actor`, DiffOwl records `user` in an interactive terminal and `agent` everywhere else, including when you pipe the output.
+
+`fix` fails if `HEAD`, or the commit you name, has exactly the same files as a commit where a review reported the finding. Commit the fix first. If the finding is wrong, dismiss it. DiffOwl cannot check a finding that only a staged review reported, or whose reviewed commit Git has deleted.
 
 ### Verify a pre-existing finding
 
 `diffowl findings verify-pre-existing <id> --base <ref> --evidence <path>` records
 an operator's attestation for an open or deferred actionable finding. Use the
 full finding ID. The checkout must be clean. The command accepts
-`--depth default|shallow`, `--actor user|agent`, and `--format json|text`.
+`--depth default|shallow`, `--actor user|agent` as above, and `--format json|text`.
 
 The operator reproduces the same failure on the merge base and `HEAD`, checks
 the expected result, and tracks the issue separately. DiffOwl reads the evidence

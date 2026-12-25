@@ -67,10 +67,10 @@ SQLite is the source of truth.
 1. Run `diffowl findings` before resolving to capture the current unresolved backlog.
 2. Use durable `fnd_*` IDs from the backlog or review output for lifecycle commands. Use `latest:N` only when a durable ID is not practical.
 3. Inspect details as needed with `diffowl findings show <locator> --format json`. For the full backlog, prefer `diffowl findings list --format json`.
-4. For a confirmed fix, run verification first, then record:
+4. For a confirmed fix, run verification and commit the fix first, then record it. DiffOwl refuses a fix while `HEAD` has the same files as a commit where a review reported the finding:
 
 ```bash
-diffowl findings fix <locator> --note <text> --verified-by <command> --commit <ref> --actor agent
+diffowl findings fix <locator> --note <text> --verified-by <command> --actor agent
 ```
 
 5. For a false positive:
@@ -98,7 +98,7 @@ diffowl findings reopen <locator> --reason <why it is actionable now> --actor ag
    selected findings does not itself prove branch readiness. Deferred findings
    still block; report them explicitly rather than claiming ready.
 
-Do not mark a durable finding fixed unless at least one relevant verification command completed successfully. Include `--commit` only after the commit exists.
+Do not mark a durable finding fixed unless at least one relevant verification command completed successfully. DiffOwl records `HEAD` as the commit of the fix; add `--commit <ref>` to name an earlier one. If you are not allowed to commit, leave the finding open and say so.
 
 **Do not** modify 0.3+ Markdown reports, append `## Resolution`, or archive reports as a proxy for durable lifecycle state.
 

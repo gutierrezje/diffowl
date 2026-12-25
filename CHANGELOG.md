@@ -7,6 +7,19 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
+  exactly the same files as a commit where a review reported it. Commit the fix first, or
+  dismiss the finding if it is wrong.
+- Only an interactive terminal can record a decision about a finding as yours. Without
+  `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
+  left it out looked like you. They now record `agent` outside a terminal, and `--actor user`
+  fails there. Scripts that pass `--actor user` need `--actor agent`.
+- Every decision about a finding records the full ID of the commit it was made on.
+  `diffowl findings fix --commit` now stores the full commit ID instead of the text you
+  typed, and fails if the commit does not exist.
+
 ## [0.7.0] - 2026-12-24
 
 DiffOwl can now show its review on your GitHub pull request. It also supports
