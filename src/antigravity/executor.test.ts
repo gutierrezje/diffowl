@@ -64,14 +64,64 @@ afterEach(async () => {
 });
 
 describe("Antigravity review executor", () => {
-  it("reports the configured executable version", async () => {
+  it("reports the configured executable version or why the workspace cannot be used", async () => {
     const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
     // Only macOS and Linux refuse a temporary directory because of what surrounds it.
     setTemporaryRoot(setup.directory);
-    expect(await runtime.getInstalledAntigravityVersion()).toBe(
-      WINDOWS ? process.versions.node : null,
+    if (WINDOWS) expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
+    else
+      await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
+        "outside any Git worktree",
+      );
+  });
+
+  it("keeps a missing agy quiet even when the temporary directory does not exist", async () => {
+    const setup = await repository();
+    setTemporaryRoot(join(setup.root, "missing"));
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+    vi.stubEnv("PATH", setup.home);
+    expect(await runtime.getInstalledAntigravityVersion()).toBeNull();
+  });
+
+  it.skipIf(WINDOWS)("leaves executable selection on PATH to the operating system", async () => {
+    const setup = await repository();
+    await writeFile(join(setup.home, "agy"), "not executable", { mode: 0o644 });
+    await writeFile(join(setup.root, "agy"), "#!/bin/sh\necho 1.6.3\n", { mode: 0o755 });
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
+    vi.stubEnv("PATH", `${setup.home}:${setup.root}`);
+    expect(await runtime.getInstalledAntigravityVersion()).toBe("1.6.3");
+  });
+
+  it("identifies a configured executable that cannot be found", async () => {
+    const setup = await repository();
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", join(setup.home, "missing.exe"));
+    await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
+      "DIFFOWL_ANTIGRAVITY_EXECUTABLE",
+    );
+  });
+
+  it.skipIf(WINDOWS)("distinguishes a missing interpreter from a missing agy", async () => {
+    const setup = await repository();
+    const executable = join(setup.home, "agy");
+    await writeFile(executable, "#!/missing-diffowl-interpreter\n", { mode: 0o755 });
+    vi.stubEnv("PATH", setup.home);
+    for (const override of [undefined, executable, "../home/agy"]) {
+      vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", override);
+      await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
+        "interpreter or dynamic loader",
+      );
+    }
+  });
+
+  it.skipIf(WINDOWS)("reports a failed version command without echoing its output", async () => {
+    const setup = await repository();
+    const executable = join(setup.home, "agy");
+    await writeFile(executable, "#!/bin/sh\necho private >&2\nexit 7\n", { mode: 0o755 });
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", executable);
+    await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
+      /^agy --version exited with code 7\.$/,
     );
   });
 
