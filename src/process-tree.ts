@@ -22,6 +22,7 @@ export async function stopProcessTree(pid: number, timeoutMs = 5_000): Promise<v
   }
   // Only the group's absence proves that it stopped. macOS answers EPERM when every member has
   // exited but is not reaped yet, so a refused signal proves nothing.
+  // Resend instead of only probing: a process that is forking can escape a single SIGKILL.
   const deadline = performance.now() + timeoutMs;
   for (;;) {
     const result = signalGroup(pid, "SIGKILL");

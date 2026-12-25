@@ -469,7 +469,7 @@ async function cancel(adapter, runIdInput, dryRun) {
   }
   for (const owned of ownedProcesses) {
     assertOwnedProcess(owned, "cancel");
-    signalOwnedProcess(owned, "SIGINT");
+    await signalOwnedProcess(owned, "SIGINT");
   }
   const receipt = await updateReceipt(run, (current) => {
     current.actions.push({
@@ -549,7 +549,7 @@ async function cleanup(adapter, runIdInput, dryRun) {
 
   for (const owned of running.filter(({ role }) => role !== "opencode-server")) {
     assertOwnedProcess(owned, "cleanup");
-    signalOwnedProcess(owned, "SIGINT");
+    await signalOwnedProcess(owned, "SIGINT");
   }
   for (const owned of running.filter(({ role }) => role === "opencode-server")) {
     assertOwnedProcess(owned, "cleanup");
@@ -716,11 +716,19 @@ function assertOwnedProcess(owned, command) {
   });
 }
 
-function signalOwnedProcess(owned, signal) {
-  try {
-    process.kill(owned.processGroup ? -owned.launchProcessGroupId : owned.pid, signal);
-  } catch (error) {
-    // The process can exit after it was inspected. macOS answers EPERM until it is reaped.
-    if (error.code !== "ESRCH" && error.code !== "EPERM") throw error;
+async function signalOwnedProcess(owned, signal) {
+  const target = owned.processGroup ? -owned.launchProcessGroupId : owned.pid;
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      process.kill(target, signal);
+      return;
+    } catch (error) {
+      // The process can exit after it was inspected. macOS answers EPERM until it is reaped, so
+      // only ESRCH proves that a refused signal had nothing left to stop.
+      if (error.code === "ESRCH") return;
+      if (error.code !== "EPERM" || Date.now() >= deadline) throw error;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
   }
 }

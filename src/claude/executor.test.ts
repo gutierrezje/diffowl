@@ -298,7 +298,16 @@ describe("Claude review executor", () => {
     if (process.platform === "win32") return;
     reportUnreapedGroup();
     const directory = await repository();
-    await expect(execute(directory, "descendant")).rejects.toThrow("descendants");
+    const evidence = join(dirname(directory), `${basename(directory)}-unreaped.txt`);
+    try {
+      await expect(
+        execute(directory, "descendant", { MOCK_CLAUDE_EVIDENCE: evidence }),
+      ).rejects.toThrow("descendants");
+      const { descendant } = await readEvidence(evidence);
+      expect(isRunning(descendant)).toBe(false);
+    } finally {
+      await rm(evidence, { force: true });
+    }
   });
 
   it.each(["timeout", "cancel"] as const)(
