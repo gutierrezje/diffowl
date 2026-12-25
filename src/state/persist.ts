@@ -137,17 +137,10 @@ export function formatLifecycleSuppressedSummary(counts: {
   dismissed: number;
   deferred: number;
 }): string | null {
-  const parts: string[] = [];
-  if (counts.dismissed > 0) {
-    parts.push(`${counts.dismissed} dismissed`);
-  }
-  if (counts.deferred > 0) {
-    parts.push(`${counts.deferred} deferred`);
-  }
-  if (parts.length === 0) {
+  if (counts.dismissed === 0 && counts.deferred === 0) {
     return null;
   }
-  return `Suppressed ${parts.join(" and ")} previously resolved finding(s).`;
+  return `Hidden findings: ${counts.deferred} deferred, ${counts.dismissed} dismissed. Check diffowl readiness --format json for deferred IDs on this branch.`;
 }
 
 export function splitFindingsByLifecycleSuppression(

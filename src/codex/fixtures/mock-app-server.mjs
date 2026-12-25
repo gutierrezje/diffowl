@@ -119,7 +119,7 @@ const spikeReport = {
       severity: "error",
       file: "src.ts",
       line: 1,
-      evidence: null,
+      evidence: process.env.MOCK_APP_SERVER_EVIDENCE ?? null,
       title: "In-scope finding",
       body: "A useful finding.",
       confidence: "high",

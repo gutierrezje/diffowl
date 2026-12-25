@@ -80,7 +80,7 @@ Found 1 error, 1 warning`);
     expect(output).toContain(
       "- warning docs/guide.md:42 Untracked issue\n   medium confidence\n   Evidence:\n   old text\n   Stale.",
     );
-    expect(output).toContain("No issues found. Clean commit!");
+    expect(output).toContain("No actionable findings were reported for this review.");
   });
 
   it("keeps a path or title with line breaks from passing for another finding", () => {
@@ -112,7 +112,48 @@ Found 1 error, 1 warning`);
       "Diagnostics\n- Raw binary contents were not reviewed.",
     );
     expect(format({ outsideChangedFiles: [], suppressedFindings: [], diagnostics: [] })).toBe(
-      "Summary.\n\n✓ No issues found. Clean commit!",
+      "Summary.\n\nNo actionable findings were reported for this review.",
+    );
+  });
+
+  it("prints the review scope and actionable count without calling incomplete input clean", () => {
+    const output = stripVTControlCharacters(
+      formatReview(
+        {
+          summary: "Summary.",
+          findings: [],
+          diagnostics: [
+            "Review input is incomplete: render-diff-truncated=1. Findings cover only the available input.",
+          ],
+        },
+        { target: { kind: "base", ref: "main" } },
+      ),
+    );
+
+    expect(output).toContain("Review scope: branch changes relative to main");
+    expect(output).toContain("Actionable findings: 0.");
+    expect(output).toContain("render-diff-truncated=1");
+    expect(output).not.toContain("Clean commit!");
+  });
+
+  it("names deferred findings without including their bodies", () => {
+    const output = stripVTControlCharacters(
+      formatReview(
+        {
+          summary: "Summary.",
+          findings: [],
+          diagnostics: [
+            "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
+          ],
+        },
+        { target: { kind: "staged" } },
+      ),
+    );
+
+    expect(output).toContain("Review scope: staged changes");
+    expect(output).toContain("Actionable findings: 0.");
+    expect(output).toContain(
+      "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
     );
   });
 });

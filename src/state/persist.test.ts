@@ -523,7 +523,7 @@ describe("persist helpers", () => {
 
   it("formats lifecycle suppression diagnostics", () => {
     expect(formatLifecycleSuppressedSummary({ dismissed: 2, deferred: 1 })).toBe(
-      "Suppressed 2 dismissed and 1 deferred previously resolved finding(s).",
+      "Hidden findings: 1 deferred, 2 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
     );
     expect(formatLifecycleSuppressedSummary({ dismissed: 0, deferred: 0 })).toBeNull();
   });

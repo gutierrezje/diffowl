@@ -128,10 +128,10 @@ describe("durable 0.3 lifecycle flow", () => {
     expect(dismissedReview.lifecycleSuppressedFindings).toHaveLength(1);
     expect(deferredReview.lifecycleSuppressedFindings).toHaveLength(1);
     expect(formatLifecycleSuppressedSummary(dismissedReview.reconcile.suppressedCounts)).toBe(
-      "Suppressed 1 dismissed previously resolved finding(s).",
+      "Hidden findings: 0 deferred, 1 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
     );
     expect(formatLifecycleSuppressedSummary(deferredReview.reconcile.suppressedCounts)).toBe(
-      "Suppressed 1 deferred previously resolved finding(s).",
+      "Hidden findings: 1 deferred, 0 dismissed. Check diffowl readiness --format json for deferred IDs on this branch.",
     );
 
     const stateAfter = await openStateDatabase(diffOwlDir);
