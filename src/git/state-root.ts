@@ -46,29 +46,14 @@ export async function resolveSharedDiffOwlDir(
     throw error;
   }
   const localDir = join(projectRoot, ".diffowl");
-  let insideWorkTree: string;
-  try {
-    ({ stdout: insideWorkTree } = await execa("git", ["rev-parse", "--is-inside-work-tree"], {
-      cwd: projectRoot,
-    }));
-  } catch (error) {
-    const parsedError = GitLookupErrorSchema.safeParse(error);
-    if (parsedError.success && isRecoverableGitLookupError(parsedError.data)) {
-      return localDir;
-    }
-    throw error;
-  }
-  if (insideWorkTree.trim() !== "true") {
-    return localDir;
-  }
 
   let toplevelRaw: string;
   let commonRaw: string;
   try {
-    [{ stdout: toplevelRaw }, { stdout: commonRaw }] = await Promise.all([
-      gitRevParse(projectRoot, ["--show-toplevel"]),
-      gitRevParse(projectRoot, ["--git-common-dir"]),
-    ]);
+    // Outside a work tree, `--show-toplevel` fails and the state stays local. Finish it first:
+    // a Git process left running would keep Windows from deleting the directory.
+    ({ stdout: toplevelRaw } = await gitRevParse(projectRoot, ["--show-toplevel"]));
+    ({ stdout: commonRaw } = await gitRevParse(projectRoot, ["--git-common-dir"]));
   } catch (error) {
     const parsedError = GitLookupErrorSchema.safeParse(error);
     if (parsedError.success && isRecoverableGitLookupError(parsedError.data)) {
