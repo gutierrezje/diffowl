@@ -45,6 +45,38 @@ export type RepositoryStateOptions = {
   signal?: AbortSignal;
 };
 
+export interface RepositoryCheckDeadline {
+  signal: AbortSignal;
+  clear: () => void;
+}
+
+/**
+ * Limits the repository check that follows a review. After a successful review, the check can use
+ * the rest of the review's deadline. Once the review has failed, or when it is stopped, the check
+ * has `cleanupMs` left to finish.
+ */
+export function startRepositoryCheckDeadline(options: {
+  review: AbortSignal;
+  failed: boolean;
+  cleanupMs: number;
+  error: Error;
+}): RepositoryCheckDeadline {
+  const check = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const start = () => {
+    timer ??= setTimeout(() => check.abort(options.error), options.cleanupMs);
+  };
+  if (options.failed || options.review.aborted) start();
+  else options.review.addEventListener("abort", start, { once: true });
+  return {
+    signal: check.signal,
+    clear: () => {
+      clearTimeout(timer);
+      options.review.removeEventListener("abort", start);
+    },
+  };
+}
+
 export async function captureRepositoryState(
   directory: string,
   options: RepositoryStateOptions = {},

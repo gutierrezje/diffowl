@@ -444,6 +444,29 @@ describe("review output persistence", () => {
   });
 });
 
+describe("merged findings", () => {
+  it("stores the severity and symbol of the finding it kept", async () => {
+    const dir = await createTempDir();
+    const info: ReviewFinding = { ...sampleFinding, severity: "info" };
+    const error: ReviewFinding = { ...sampleFinding, severity: "error", line: 40 };
+
+    const result = await persistReviewRun(dir, {
+      ...basePersistInput([info, error]),
+      symbolKeys: ["first", "second"],
+    });
+
+    expect(result.actionableFindings).toEqual([error]);
+    const state = await openStateDatabase(dir);
+    try {
+      expect(
+        state.db.prepare("SELECT severity, line, symbol_key FROM finding_observations").all(),
+      ).toEqual([{ severity: "error", line: 40, symbol_key: "second" }]);
+    } finally {
+      closeStateDatabase(state);
+    }
+  });
+});
+
 describe("persist helpers", () => {
   it("maps a resolved base target without encoding it as a commit review", () => {
     expect(mapReviewTarget({ kind: "base", ref: "origin/main" })).toEqual({
@@ -461,6 +484,15 @@ describe("persist helpers", () => {
       body: "The handler does not validate the payload.",
       evidence: "if (!payload) return;",
     });
+  });
+
+  it("keeps the most severe of the findings that share a code anchor", () => {
+    const info: ReviewFinding = { ...sampleFinding, severity: "info", title: "Naming nit" };
+    const error: ReviewFinding = { ...sampleFinding, severity: "error", line: 40 };
+    const other: ReviewFinding = { ...sampleFinding, evidence: "return payload;" };
+
+    expect(deduplicateReviewFindings([info, other, error])).toEqual([error, other]);
+    expect(deduplicateReviewFindings([error, other, info])).toEqual([error, other]);
   });
 
   it("keeps unquoted findings while merging quoted duplicates", () => {

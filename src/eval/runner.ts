@@ -129,7 +129,7 @@ export async function runEvalCaseTrial(
       summary: "",
       diagnostics: [],
       durationMs: Math.round(performance.now() - startedAt),
-      error: error instanceof Error ? error.message : String(error),
+      error: (error instanceof Error && error.message) || String(error),
     };
   } finally {
     if (workDir) {
@@ -190,7 +190,7 @@ async function runMultiStepBaselineTrial(
       summary: "",
       diagnostics: [],
       durationMs: Math.round(performance.now() - startedAt),
-      error: error instanceof Error ? error.message : String(error),
+      error: (error instanceof Error && error.message) || String(error),
     };
   } finally {
     if (workDir) {

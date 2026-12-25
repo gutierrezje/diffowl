@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
+import { slowFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { openStagedIndex } from "../git/diff.js";
 import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
@@ -513,22 +514,35 @@ describe("Antigravity review executor", () => {
     expect(await readFile(ignored, "utf8")).toBe("changed\n");
   });
 
-  it(
-    "allows a successful final repository check to use the review deadline",
-    async () => {
+  it.each([
+    { name: "use the review deadline", timeout: 30, checkMs: 5_250 },
+    { name: "finish just after the review deadline", timeout: 5, checkMs: 5_100 },
+  ])(
+    "allows a successful final repository check to $name",
+    async ({ timeout, checkMs }) => {
       const setup = await repository();
-      const capture = repositoryGuard.captureRepositoryState;
-      let snapshots = 0;
-      const spy = vi
-        .spyOn(repositoryGuard, "captureRepositoryState")
-        .mockImplementation(async (...args) => {
-          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, 5_250));
-          return capture(...args);
-        });
+      const spy = slowFinalCheck(checkMs);
       try {
-        await expect(run(setup, "success", {}, { timeout: 30 })).resolves.toMatchObject({
+        await expect(run(setup, "success", {}, { timeout })).resolves.toMatchObject({
           review: { report: { summary: "Synthetic review" } },
         });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    LONG_TEST_MS,
+  );
+
+  it(
+    "reports cancellation during the final repository check after the review deadline",
+    async () => {
+      const setup = await repository();
+      const controller = new AbortController();
+      const spy = slowFinalCheck(5_500, () => setTimeout(() => controller.abort(), 5_100));
+      try {
+        await expect(
+          run(setup, "success", {}, { timeout: 5, signal: controller.signal }),
+        ).rejects.toBeInstanceOf(ReviewCancelledError);
       } finally {
         spy.mockRestore();
       }

@@ -8,7 +8,7 @@ import { closeStateDatabase, getStateDbPath, openStateDatabaseForRead } from "./
 import { trimHookLog } from "../review/retention.js";
 import { computeDiffHash } from "./persist.js";
 import type { SqliteDatabase } from "./sqlite.js";
-import type { FindingStatus, ReviewSeverity } from "./types.js";
+import { SEVERITY_RANK, type FindingStatus, type ReviewSeverity } from "./types.js";
 
 const INSPECT_COMMAND = "diffowl findings list";
 
@@ -56,15 +56,6 @@ const STAGED_DIFF_TIMEOUT_MS = 800;
  * post-commit hook path still honours the configured value (src/git/hooks.ts).
  */
 const SUMMARY_LOG_MAX_BYTES = 1024 * 1024;
-
-// Duplicated locally rather than imported from src/eval/score.ts: .planning/codebase/
-// ARCHITECTURE.md places eval/ as a sibling layer to state/, so importing it here would create a
-// backwards layer dependency for a three-line constant.
-const SEVERITY_RANK = {
-  error: 3,
-  warning: 2,
-  info: 1,
-} satisfies Record<ReviewSeverity, number>;
 
 export interface FindingSummary {
   openCount: number;

@@ -24,7 +24,7 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 
 OpenCode model IDs have the form `provider/model`. Reviews and the model picker start the local OpenCode server as needed. Once running, the server stays available to other reviews even if model discovery fails. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
-Both OpenCode 1 and 2 use the same `opencode` backend. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
+Both OpenCode 1 and 2 use the same `opencode` backend. Reviews need version 1.3.0 or later, because older versions cannot keep the reviewer read-only. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
 For status, model discovery and reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. Use the native OpenCode binary or a current npm install of `opencode-ai` or `@opencode/cli`. DiffOwl requires the process it starts to own the listening socket. Upgrade older launchers that spawn a separate server process.
 
@@ -210,6 +210,8 @@ To check or remove the hook:
 diffowl hook status
 diffowl hook uninstall
 ```
+
+DiffOwl adds its section to an existing shell hook. If your post-commit hook is written in another language, run `diffowl hook-run` from it instead.
 
 If your repository uses Husky, the first install adds a portable bridge to the tracked `.husky/post-commit` file. Commit that bridge if every contributor should run DiffOwl. The paths to Node and DiffOwl on your machine stay in local Git hook state, so later installs and upgrades do not change the tracked file. A linked worktree without its own launcher uses the one from the main checkout. Uninstalling in a linked worktree removes only that worktree's launcher.
 

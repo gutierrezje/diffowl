@@ -29,7 +29,7 @@ import {
 import { loadEvalCorpus } from "./corpus.js";
 import { parseEvalGateThresholds } from "./gates-types.js";
 import { parseEvalJson } from "./json-types.js";
-import { readDiffOwlVersion } from "./manifest.js";
+import { buildEvalManifestCaseHashes, readDiffOwlVersion } from "./manifest.js";
 import {
   buildEvalReport,
   dualRunToBundles,
@@ -37,8 +37,11 @@ import {
   type BuildEvalReportInput,
   type EvalCaseRunBundle,
 } from "./report.js";
-import { compareEvalResults, renderEvalComparisonSummary } from "./compare.js";
-import type { EvalResultsComparison } from "./compare-types.js";
+import {
+  assertComparableReference,
+  compareEvalResults,
+  renderEvalComparisonSummary,
+} from "./compare.js";
 import { parseEvalResultsDocument } from "./report-types.js";
 import { resolveEvalRunnerConfig, runEvalCase, runEvalCaseBoth } from "./runner.js";
 import type { EvalRunnerOptions } from "./runner-types.js";
@@ -209,9 +212,23 @@ export async function runEvalCommand(
       runnerOptions.focus = options.focus;
     }
 
-    // Reject an unusable backend and model before any case spends a review.
+    // Reject an unusable backend, model, gate, or reference before any case spends a review.
     const { backend } = resolveEvalRunnerConfig(config, runnerOptions).executor.assignment
       .selection;
+
+    const gateThresholds = options.gatePath
+      ? await loadEvalGateThresholds(options.gatePath)
+      : undefined;
+    const reference = options.comparePath
+      ? parseEvalResultsDocument(parseEvalJson(await readFile(options.comparePath, "utf8")))
+      : undefined;
+    if (reference) {
+      assertComparableReference(reference, {
+        corpus_version: corpus.version,
+        cases: await buildEvalManifestCaseHashes(cases),
+        mode: options.mode,
+      });
+    }
 
     const bundles = await runEvalCases(cases, options, runnerOptions, deps, spinner);
     const finishedAt = deps.now();
@@ -230,18 +247,13 @@ export async function runEvalCommand(
       },
       trials: options.trials,
     };
-    if (options.gatePath) {
-      reportInput.gateThresholds = await loadEvalGateThresholds(options.gatePath);
+    if (gateThresholds) {
+      reportInput.gateThresholds = gateThresholds;
     }
     const document = await buildEvalReport(reportInput);
 
     const gatePassed = document.gates?.passed ?? true;
-    let comparison: EvalResultsComparison | undefined;
-    if (options.comparePath) {
-      const referenceRaw = parseEvalJson(await readFile(options.comparePath, "utf8"));
-      const reference = parseEvalResultsDocument(referenceRaw);
-      comparison = compareEvalResults(reference, document);
-    }
+    const comparison = reference ? compareEvalResults(reference, document) : undefined;
 
     let exitCode = gatePassed ? 0 : 1;
     if (comparison?.hasRegressions && options.failOnRegression) {

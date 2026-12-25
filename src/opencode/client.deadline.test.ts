@@ -1,3 +1,4 @@
+import type { ServerResponse } from "node:http";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
@@ -7,6 +8,35 @@ import { runReview } from "./client.js";
 import { createFixtureExecutor, json, startServer, type SendEvent } from "./client.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("OpenCode session permissions", () => {
+  // Before 1.3.0, OpenCode stored these permissions but still ran plugin tools.
+  it.each([
+    { name: "an old version", reported: { version: "1.2.27" }, message: "OpenCode 1.3.0 or later" },
+    { name: "no version", reported: {}, message: "OpenCode 1.3.0 or later" },
+    { name: "no permissions", ignorePermissions: true, message: "read-only permissions" },
+  ])(
+    "sends nothing to a server that reports $name",
+    async ({ reported, ignorePermissions = false, message }) => {
+      const onPrompt = vi.fn((response: ServerResponse) => json(response, true));
+      const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ignorePermissions });
+      try {
+        const config = DiffOwlConfigSchema.parse({
+          server: { port: fixture.port, auto_start: false },
+          timeout: 4,
+        });
+        await expect(
+          createFixtureExecutor(fixture.port, reported).execute({
+            review: { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
+          }),
+        ).rejects.toThrow(message);
+        expect(onPrompt).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+});
 
 describe("OpenCode review deadline", () => {
   it.each([false, true])("performs the final read with user cancellation = %s", async (cancel) => {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { DiffOwlConfig } from "../config.js";
 import { collectEvalCaseExpected, type EvalCase, type EvalCorpus } from "./case-types.js";
 import { hashCase } from "./corpus.js";
-import { computeCaseModeDelta, computeCorpusModeDelta } from "./delta.js";
+import { computeCaseModeDelta, computeCorpusModeDelta, type EvalModeDeltaMetric } from "./delta.js";
 import { evaluateEvalGates } from "./gates.js";
 import type { EvalGateThresholds } from "./gates-types.js";
 import { buildEvalManifest, type BuildEvalManifestInput } from "./manifest.js";
@@ -239,17 +239,28 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push("");
   lines.push("| Metric | DiffOwl | Baseline | Delta |");
   lines.push("| --- | --- | --- | --- |");
+  // With both modes, compare only the cases that each of them completed.
+  const { diffowl, baseline, delta } = aggregate;
+  for (const [label, key] of [
+    ["Precision", "precision"],
+    ["Recall", "recall"],
+    ["F-beta", "fBeta"],
+  ] as const) {
+    lines.push(
+      delta
+        ? formatPairedRow(label, delta[key])
+        : `| ${label} | ${formatStatSummary(diffowl?.[key] ?? null)} | ${formatStatSummary(baseline?.[key] ?? null)} | n/a |`,
+    );
+  }
   lines.push(
-    `| Precision | ${formatStatSummary(aggregate.diffowl?.precision ?? null)} | ${formatStatSummary(aggregate.baseline?.precision ?? null)} | ${formatDelta(aggregate.delta?.precision.delta)} |`,
-  );
-  lines.push(
-    `| Recall | ${formatStatSummary(aggregate.diffowl?.recall ?? null)} | ${formatStatSummary(aggregate.baseline?.recall ?? null)} | ${formatDelta(aggregate.delta?.recall.delta)} |`,
-  );
-  lines.push(
-    `| F-beta | ${formatStatSummary(aggregate.diffowl?.fBeta ?? null)} | ${formatStatSummary(aggregate.baseline?.fBeta ?? null)} | ${formatDelta(aggregate.delta?.fBeta.delta)} |`,
-  );
-  lines.push(
-    `| Repeated FP rate | ${formatNullableNumber(aggregate.diffowl?.repeatedFpRate)} | ${formatNullableNumber(aggregate.baseline?.repeatedFpRate)} | ${formatDelta(aggregate.delta?.repeatedFpRate.delta)} |`,
+    formatPairedRow(
+      "Repeated FP rate",
+      delta?.repeatedFpRate ?? {
+        diffowl: diffowl?.repeatedFpRate ?? null,
+        baseline: baseline?.repeatedFpRate ?? null,
+        delta: null,
+      },
+    ),
   );
   lines.push(
     `| Empty-on-clean rate | ${formatNullableNumber(aggregate.diffowl?.emptyOnCleanRate)} | ${formatNullableNumber(aggregate.baseline?.emptyOnCleanRate)} | n/a |`,
@@ -308,9 +319,8 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push("| --- | --- | --- | --- | --- |");
   for (const entry of document.cases) {
     const metrics = entry.diffowl?.metrics ?? entry.baseline?.metrics;
-    const errors = (entry.diffowl?.run.trials ?? entry.baseline?.run.trials ?? []).filter(
-      (trial) => trial.error,
-    ).length;
+    const errors =
+      countErrors(entry.diffowl?.run.trials ?? []) + countErrors(entry.baseline?.run.trials ?? []);
     lines.push(
       `| ${entry.id} | ${entry.category} | ${formatStatSummary(metrics?.precision ?? null)} | ${formatStatSummary(metrics?.recall ?? null)} | ${errors} |`,
     );
@@ -385,6 +395,10 @@ function toEvalMetricsDocument(document: EvalResultsDocumentV1): EvalMetricsDocu
 
 function countErrors(trials: Array<{ error?: string | undefined }>): number {
   return trials.filter((trial) => trial.error).length;
+}
+
+function formatPairedRow(label: string, metric: EvalModeDeltaMetric): string {
+  return `| ${label} | ${formatNullableNumber(metric.diffowl)} | ${formatNullableNumber(metric.baseline)} | ${formatDelta(metric.delta)} |`;
 }
 
 function formatNullableNumber(value: number | null | undefined): string {

@@ -49,7 +49,7 @@ export const EvalCaseMetricsSchema = z.object({
   precision: StatSummarySchema.nullable(),
   recall: StatSummarySchema.nullable(),
   fBeta: StatSummarySchema.nullable(),
-  repeatedFpRate: z.number(),
+  repeatedFpRate: z.number().nullable(),
   emptyOnCleanRate: z.number().nullable(),
   latencyMs: EvalLatencyMetricsSchema,
   usage: EvalUsageMetricsSchema,

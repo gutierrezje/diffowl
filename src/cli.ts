@@ -1463,7 +1463,12 @@ hookCmd
       process.exit(1);
     }
 
-    await installPostCommitHookFromCli();
+    try {
+      await installPostCommitHookFromCli();
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
   });
 
 hookCmd
@@ -1487,7 +1492,7 @@ hookCmd
     } else if (status.stale) {
       console.log(chalk.yellow("⚠ Hook is installed but stale"));
       console.log(chalk.dim(`Reason: ${status.reason}`));
-      console.log(chalk.dim("Run `diffowl hook install` to update it."));
+      console.log(chalk.dim(status.nextStep ?? "Run `diffowl hook install` to update it."));
     } else {
       console.log(chalk.green("✓ Hook is installed and up to date"));
     }

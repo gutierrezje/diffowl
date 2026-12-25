@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 
@@ -20,6 +20,8 @@ export type HookInstallResult =
 export interface HookStatus {
   installed: boolean;
   stale: boolean;
+  /** What to do about a stale hook when reinstalling does not fix it. */
+  nextStep?: string;
   reason?: string;
 }
 
@@ -33,6 +35,12 @@ export interface HookCommand {
 export async function installHook(): Promise<HookInstallResult> {
   const target = await getHookTarget();
   const { hookPath } = target;
+  const previous = existsSync(hookPath) ? await readFile(hookPath, "utf-8") : undefined;
+  if (previous !== undefined && !isShellHook(previous)) {
+    throw new Error(
+      `Cannot install DiffOwl hook: ${hookPath} is not a shell script. Run \`diffowl hook-run\` from it instead.`,
+    );
+  }
   await mkdir(dirname(hookPath), { recursive: true });
   const command = await resolveHookCommand();
   const hookSection =
@@ -52,19 +60,17 @@ export async function installHook(): Promise<HookInstallResult> {
     await chmod(target.launcherPath, 0o755);
   }
 
-  let previous: string | undefined;
   let updated: string;
   let hookWasExecutable = false;
   // Preserve non-DiffOwl hook content around the managed section.
-  if (existsSync(hookPath)) {
+  if (previous !== undefined) {
     hookWasExecutable = hasExecutableMode((await stat(hookPath)).mode);
-    previous = await readFile(hookPath, "utf-8");
     const base = previous.includes(HOOK_MARKER)
       ? removeManagedSection(previous)
       : previous.trimEnd();
     updated =
       base && !isOnlyShebangs(base)
-        ? `${base}\n\n${hookSection}`
+        ? insertManagedSection(base, hookSection)
         : `${HOOK_SHEBANG}\n${hookSection}`;
   } else {
     updated = `${HOOK_SHEBANG}\n${hookSection}`;
@@ -142,6 +148,19 @@ export async function checkHookStale(): Promise<HookStatus> {
 
   if (!content.includes(HOOK_MARKER)) {
     return { installed: false, stale: false, reason: "Hook exists but is not diffowl-managed" };
+  }
+
+  if (!isShellHook(content)) {
+    return {
+      installed: true,
+      stale: true,
+      reason: "The hook is not a shell script, so the DiffOwl section cannot run",
+      nextStep:
+        "Run `diffowl hook uninstall`, then run `diffowl hook-run` from the hook in its own language.",
+    };
+  }
+  if (finalExitIndex(content.slice(0, content.indexOf(HOOK_MARKER)).split("\n")) !== -1) {
+    return { installed: true, stale: true, reason: "The hook exits before the DiffOwl section" };
   }
 
   let command: HookCommand;
@@ -245,6 +264,8 @@ fi`;
 
   return `${HOOK_MARKER}
 # Run diffowl review in the background (non-blocking)
+# The subshell keeps this PATH, and any failure here, from the rest of the hook.
+(
 ${generateHookLogSetup()}
 ${
   pathPrefix
@@ -253,8 +274,8 @@ export PATH
 `
     : ""
 }
-
 ${runBlock}
+) || :
 ${HOOK_END_MARKER}
 `;
 }
@@ -392,6 +413,42 @@ mkdir -p "$DIFFOWL_LOG_DIR"`;
 function generateHookScript(command: HookCommand): string {
   return `${HOOK_SHEBANG}
 ${generateManagedSection(command)}`;
+}
+
+/** Git runs a hook that has no shebang with `sh`, unless it is a compiled program. */
+function isShellHook(content: string): boolean {
+  const shebang = /^#!(.*)/.exec(content)?.[1];
+  if (shebang === undefined) return !content.includes("\0");
+  const [interpreter = "", ...args] = shebang.trim().split(/\s+/);
+  const program =
+    posix.basename(interpreter) === "env"
+      ? (args.find((arg) => !arg.startsWith("-") && !arg.includes("=")) ?? "")
+      : interpreter;
+  return /^(?:ba|da|a|k|mk|z)?sh(?:\.exe)?$/.test(posix.basename(program));
+}
+
+function insertManagedSection(base: string, section: string): string {
+  const lines = base.split("\n");
+  const exit = finalExitIndex(lines);
+  if (exit === -1) return `${base}\n\n${section}`;
+  const beforeExit = lines.slice(0, exit).join("\n").trimEnd();
+  return `${beforeExit}\n\n${section}${lines.slice(exit).join("\n")}\n`;
+}
+
+/**
+ * Index of an `exit` or `exec` that always ends the script, or -1. Nothing after it runs. An `exec`
+ * that only redirects output does not end the script.
+ */
+function finalExitIndex(lines: string[]): number {
+  const last = lines.map((line) => !/^\s*(?:#|$)/.test(line)).lastIndexOf(true);
+  if (!/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? "")) return -1;
+  // Remove escaped characters, closed strings, and comments from the code before it.
+  const before = lines
+    .slice(0, last)
+    .join("\n")
+    .replace(/\\.|'[^']*'|"(?:\\[^]|[^"\\])*"|(?<=^|[\s;&|()])#.*/gm, "");
+  // After an open quote, `test … &&`, a pipe, or a line continuation, it is part of that command.
+  return /['"]|(?:&&|\|&?|\\)\s*$/.test(before) ? -1 : last;
 }
 
 function removeManagedSection(content: string): string {

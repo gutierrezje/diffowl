@@ -892,6 +892,24 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
+  it("explains what to do about a hook that is not a shell script", async () => {
+    const repo = await createRepo("diffowl-cli-hook-refusal-");
+    const hookPath = join(repo, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, "#!/usr/bin/env python3\n", "utf8");
+
+    const result = await execa("node", [cliPath, "hook", "install"], { cwd: repo, reject: false });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/^Cannot install DiffOwl hook: .+ from it instead\.$/);
+
+    // Older versions added their section to such hooks. Reinstalling cannot fix one.
+    await writeFile(hookPath, "#!/usr/bin/env python3\n# diffowl-managed\n", "utf8");
+    const status = await execa("node", [cliPath, "hook", "status"], { cwd: repo });
+    expect(status.stdout).toContain("diffowl hook uninstall");
+    expect(status.stdout).not.toContain("diffowl hook install");
+  });
+
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails when a runtime check leaves its workspace behind, after listing every backend",
