@@ -113,8 +113,8 @@ function aggregateStatSummaries(values: Array<StatSummary | null>): StatSummary 
   return computeStatSummary(means);
 }
 
-/** Averages the cases that have a rate. A case has none when all its trials failed to run. */
-function averageRate(rates: Array<number | null>): number | null {
+/** Averages the cases that have a value. A case has none when all its trials failed to run. */
+export function averageRate(rates: Array<number | null>): number | null {
   return computeStatSummary(rates.filter((rate): rate is number => rate !== null))?.mean ?? null;
 }
 

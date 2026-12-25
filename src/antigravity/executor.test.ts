@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
+import { slowFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { openStagedIndex } from "../git/diff.js";
 import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context.js";
@@ -430,14 +431,7 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     "allows a successful final repository check to $name",
     async ({ timeout, checkMs }) => {
       const setup = await repository();
-      const capture = repositoryGuard.captureRepositoryState;
-      let snapshots = 0;
-      const spy = vi
-        .spyOn(repositoryGuard, "captureRepositoryState")
-        .mockImplementation(async (...args) => {
-          if (++snapshots === 2) await new Promise((resolve) => setTimeout(resolve, checkMs));
-          return capture(...args);
-        });
+      const spy = slowFinalCheck(checkMs);
       try {
         await expect(run(setup, "success", {}, { timeout })).resolves.toMatchObject({
           review: { report: { summary: "Synthetic review" } },
@@ -448,6 +442,19 @@ describe.skipIf(process.platform === "win32")("Antigravity review executor", () 
     },
     20_000,
   );
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const setup = await repository();
+    const controller = new AbortController();
+    const spy = slowFinalCheck(4_500, () => setTimeout(() => controller.abort(), 4_100));
+    try {
+      await expect(
+        run(setup, "success", {}, { timeout: 4, signal: controller.signal }),
+      ).rejects.toBeInstanceOf(ReviewCancelledError);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
 
   it("checks for changes when cancelled during the final snapshot", async () => {
     const setup = await repository();

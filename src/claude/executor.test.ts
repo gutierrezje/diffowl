@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as repositoryGuard from "../codex/repository-guard.js";
+import { slowFinalCheck } from "../codex/repository-guard.test-support.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewOptions } from "../review/types.js";
@@ -165,6 +165,19 @@ describe("Claude review executor", () => {
     const spy = slowFinalCheck(100, () => controller.abort());
     try {
       await expect(execute(directory, "success", {}, controller.signal, 30)).rejects.toBeInstanceOf(
+        ReviewCancelledError,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("reports cancellation during the final repository check after the review deadline", async () => {
+    const directory = await repository();
+    const controller = new AbortController();
+    const spy = slowFinalCheck(3_500, () => setTimeout(() => controller.abort(), 3_100));
+    try {
+      await expect(execute(directory, "success", {}, controller.signal, 3)).rejects.toBeInstanceOf(
         ReviewCancelledError,
       );
     } finally {
@@ -487,21 +500,6 @@ async function repository(): Promise<string> {
   await writeFile(join(directory, "sample.ts"), "export const value = 1;\n");
   await execa("git", ["add", "sample.ts"], { cwd: directory });
   return directory;
-}
-
-/** Delays the second repository snapshot, and stops early when its signal aborts, as Git does. */
-function slowFinalCheck(ms: number, onStart?: () => void) {
-  const capture = repositoryGuard.captureRepositoryState;
-  let snapshots = 0;
-  return vi
-    .spyOn(repositoryGuard, "captureRepositoryState")
-    .mockImplementation(async (directory, options) => {
-      if (++snapshots === 2) {
-        onStart?.();
-        await delay(ms, undefined, { signal: options?.signal });
-      }
-      return capture(directory, options);
-    });
 }
 
 function execute(

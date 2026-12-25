@@ -159,6 +159,19 @@ describe("compareEvalResults", () => {
     ).toBe(false);
   });
 
+  it("averages only the cases that both runs measured", async () => {
+    const reference = await buildV1BaselineDocument();
+    const current = cloneDocument(reference);
+    const measured = reference.cases.filter((entry) => entry.diffowl?.metrics.recall);
+    // The hardest case fails to run, which must not look like better recall.
+    setCaseRecall(reference, measured[0]!.id, 0);
+    extractDiffowlCaseMetrics(current, measured[0]!.id).recall = null;
+
+    const { recall } = compareEvalResults(reference, current).aggregate;
+    expect(recall.reference).toBe(recall.current);
+    expect(recall.delta).toBe(0);
+  });
+
   it("reports no regressions when results are unchanged", async () => {
     const reference = await buildV1BaselineDocument();
     const comparison = compareEvalResults(reference, reference);

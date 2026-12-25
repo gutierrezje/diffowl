@@ -59,9 +59,11 @@ increments that may include backward-compatible features and fixes.
   can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that
   finish just before the `timeout` are also kept.
 - `diffowl hook install` no longer breaks a post-commit hook written in another language, such
-  as Python. It stops and tells you to run `diffowl hook-run` from that hook. In a shell hook
-  that ends with `exit` or `exec`, reviews now start before that line. They never started
-  before. `diffowl hook status` reports hooks already affected by either problem.
+  as Python, or a compiled one. It stops and tells you to run `diffowl hook-run` from that
+  hook. In a shell hook that ends with `exit` or `exec`, reviews now start before that line.
+  They never started before. `diffowl hook status` reports hooks already affected by either
+  problem. It also asks you to run `diffowl hook install` once, because the installed script
+  changed.
 - Two DiffOwl commands that start together no longer fail with `table … already exists` or
   `database is locked` while creating or upgrading the findings database.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your

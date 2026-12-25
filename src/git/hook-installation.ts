@@ -20,6 +20,8 @@ export type HookInstallResult =
 export interface HookStatus {
   installed: boolean;
   stale: boolean;
+  /** What to do about a stale hook when reinstalling does not fix it. */
+  nextStep?: string;
   reason?: string;
 }
 
@@ -152,8 +154,9 @@ export async function checkHookStale(): Promise<HookStatus> {
     return {
       installed: true,
       stale: true,
-      reason:
-        "The hook is not a shell script, so the DiffOwl section cannot run; run `diffowl hook uninstall`",
+      reason: "The hook is not a shell script, so the DiffOwl section cannot run",
+      nextStep:
+        "Run `diffowl hook uninstall`, then run `diffowl hook-run` from the hook in its own language.",
     };
   }
   if (finalExitIndex(content.slice(0, content.indexOf(HOOK_MARKER)).split("\n")) !== -1) {
@@ -262,6 +265,8 @@ fi`;
   return `${HOOK_MARKER}
 # Run diffowl review in the background (non-blocking)
 ${generateHookLogSetup()}
+# The subshell keeps this PATH from the rest of the hook.
+(
 ${
   pathPrefix
     ? `PATH=${shellQuote(pathPrefix)}":$PATH"
@@ -269,8 +274,8 @@ export PATH
 `
     : ""
 }
-
 ${runBlock}
+)
 ${HOOK_END_MARKER}
 `;
 }
@@ -410,10 +415,10 @@ function generateHookScript(command: HookCommand): string {
 ${generateManagedSection(command)}`;
 }
 
-/** Git runs a hook that has no shebang with `sh`. */
+/** Git runs a hook that has no shebang with `sh`, unless it is a compiled program. */
 function isShellHook(content: string): boolean {
   const shebang = /^#!(.*)/.exec(content)?.[1];
-  if (shebang === undefined) return true;
+  if (shebang === undefined) return !content.includes("\0");
   const [interpreter = "", ...args] = shebang.trim().split(/\s+/);
   const program =
     posix.basename(interpreter) === "env"
@@ -437,7 +442,8 @@ function insertManagedSection(base: string, section: string): string {
 function finalExitIndex(lines: string[]): number {
   const code = lines.flatMap((line, index) => (/^\s*(?:#|$)/.test(line) ? [] : [index]));
   const [previous, last] = code.length > 1 ? code.slice(-2) : [undefined, code[0]];
-  if (last === undefined || !/^(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? "")) return -1;
+  if (last === undefined || !/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? ""))
+    return -1;
   // After `test … &&` or a line continuation, it is part of the previous command.
   const continued = previous !== undefined && /(?:&&|\||\\)\s*$/.test(lines[previous] ?? "");
   return continued ? -1 : last;

@@ -308,9 +308,8 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push("| --- | --- | --- | --- | --- |");
   for (const entry of document.cases) {
     const metrics = entry.diffowl?.metrics ?? entry.baseline?.metrics;
-    const errors = (entry.diffowl?.run.trials ?? entry.baseline?.run.trials ?? []).filter(
-      (trial) => trial.error,
-    ).length;
+    const errors =
+      countErrors(entry.diffowl?.run.trials ?? []) + countErrors(entry.baseline?.run.trials ?? []);
     lines.push(
       `| ${entry.id} | ${entry.category} | ${formatStatSummary(metrics?.precision ?? null)} | ${formatStatSummary(metrics?.recall ?? null)} | ${errors} |`,
     );

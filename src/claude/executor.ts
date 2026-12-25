@@ -145,7 +145,7 @@ async function execute(
     }
     if ("error" in outcome) throw outcome.error;
     // The review finished in time, so a deadline that passed during the check does not discard it.
-    if (controller.signal.reason instanceof ReviewCancelledError) throw controller.signal.reason;
+    if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
     return outcome.result;
   } finally {
     clearTimeout(timer);

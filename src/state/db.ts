@@ -12,11 +12,10 @@ import { MIGRATION_005_REVIEW_INPUT_IDENTITY } from "./migrations/005-review-inp
 import { MIGRATION_006_REVIEW_OPERATIONS } from "./migrations/006-review-operations.js";
 import { MIGRATION_007_REVIEW_RUNTIME_AND_MIGRATION_IDENTITY } from "./migrations/007-review-runtime-and-migration-identity.js";
 import { MIGRATION_008_REVIEW_COVERAGE } from "./migrations/008-review-coverage.js";
-import { openSqliteDatabase, type SqliteDatabase } from "./sqlite.js";
+import { openSqliteDatabase, SQLITE_BUSY, type SqliteDatabase } from "./sqlite.js";
 import { CURRENT_SCHEMA_VERSION } from "./types.js";
 
 const BUSY_TIMEOUT_MS = 5000;
-const SQLITE_BUSY = 5;
 const MIGRATION_IDENTITY_SCHEMA_VERSION = 7;
 
 interface MigrationDefinition {

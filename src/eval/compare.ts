@@ -3,6 +3,7 @@ import type { EvalCaseMetrics } from "./metrics-types.js";
 import type { EvalRunManifest } from "./manifest-types.js";
 import type { EvalCaseResultV1, EvalResultsDocumentV1 } from "./report-types.js";
 import { computeModeDeltaMetric } from "./delta.js";
+import { averageRate } from "./metrics.js";
 import { computeCaseMustDetectRecall } from "./gates.js";
 import type {
   EvalCaseRunComparison,
@@ -312,52 +313,24 @@ function countTrialErrors(entry: EvalCaseResultV1): number {
 function computeCorpusRunComparison(
   caseComparisons: EvalCaseRunComparison[],
 ): EvalCorpusRunComparison {
-  const average = (values: Array<number | null>): number | null => {
-    const present = values.filter((value): value is number => value !== null);
-    if (present.length === 0) {
-      return null;
-    }
-    return present.reduce((sum, value) => sum + value, 0) / present.length;
+  // A case that only one run measured would shift that run's average.
+  const average = (metrics: EvalRunDeltaMetric[]): EvalRunDeltaMetric => {
+    const paired = metrics.filter((metric) => metric.delta !== null);
+    return compareMetricSides(
+      averageRate(paired.map((metric) => metric.reference)),
+      averageRate(paired.map((metric) => metric.current)),
+    );
   };
 
   return {
     caseCount: caseComparisons.length,
-    precision: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.precision.reference)),
-      average(caseComparisons.map((entry) => entry.precision.current)),
-    ),
-    recall: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.recall.reference)),
-      average(caseComparisons.map((entry) => entry.recall.current)),
-    ),
-    fBeta: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.fBeta.reference)),
-      average(caseComparisons.map((entry) => entry.fBeta.current)),
-    ),
-    repeatedFpRate: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.repeatedFpRate.reference)),
-      average(caseComparisons.map((entry) => entry.repeatedFpRate.current)),
-    ),
-    emptyOnCleanRate: compareMetricSides(
-      average(
-        caseComparisons
-          .filter((entry) => entry.category === "clean")
-          .map((entry) => entry.emptyOnCleanRate.reference),
-      ),
-      average(
-        caseComparisons
-          .filter((entry) => entry.category === "clean")
-          .map((entry) => entry.emptyOnCleanRate.current),
-      ),
-    ),
-    latencyP50: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.latencyP50.reference)),
-      average(caseComparisons.map((entry) => entry.latencyP50.current)),
-    ),
-    usageMeanCost: compareMetricSides(
-      average(caseComparisons.map((entry) => entry.usageMeanCost.reference)),
-      average(caseComparisons.map((entry) => entry.usageMeanCost.current)),
-    ),
+    precision: average(caseComparisons.map((entry) => entry.precision)),
+    recall: average(caseComparisons.map((entry) => entry.recall)),
+    fBeta: average(caseComparisons.map((entry) => entry.fBeta)),
+    repeatedFpRate: average(caseComparisons.map((entry) => entry.repeatedFpRate)),
+    emptyOnCleanRate: average(caseComparisons.map((entry) => entry.emptyOnCleanRate)),
+    latencyP50: average(caseComparisons.map((entry) => entry.latencyP50)),
+    usageMeanCost: average(caseComparisons.map((entry) => entry.usageMeanCost)),
     cases: caseComparisons,
   };
 }

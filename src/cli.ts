@@ -1477,7 +1477,7 @@ hookCmd
     } else if (status.stale) {
       console.log(chalk.yellow("⚠ Hook is installed but stale"));
       console.log(chalk.dim(`Reason: ${status.reason}`));
-      console.log(chalk.dim("Run `diffowl hook install` to update it."));
+      console.log(chalk.dim(status.nextStep ?? "Run `diffowl hook install` to update it."));
     } else {
       console.log(chalk.green("✓ Hook is installed and up to date"));
     }

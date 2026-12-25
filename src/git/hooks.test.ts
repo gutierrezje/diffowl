@@ -91,10 +91,24 @@ describe("installHook", () => {
     },
   );
 
+  it("refuses to add shell code to a compiled hook", async () => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "post-commit");
+    const hook = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01]);
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, hook);
+    process.chdir(root);
+
+    await expect(installHook()).rejects.toThrow("not a shell script");
+    await expect(readFile(hookPath)).resolves.toEqual(hook);
+  });
+
   it.each([
     ["#!/bin/sh\necho done >> hook-ran\nexit 0\n", true],
     ["#!/usr/bin/env bash\necho done >> hook-ran\nexec true\n\n# end of hook\n", true],
     ["echo done >> hook-ran\nexit\n", true],
+    ["#!/bin/sh\necho done >> hook-ran\n  exit 0\n", true],
+    ['#!/bin/sh\necho done >> hook-ran\nexec test "$PATH" = "$ORIGINAL_PATH"\n', true],
     ['#!/bin/sh\necho done >> hook-ran\ntest -n "$NEVER_SET" &&\nexit 0\n', true],
     ["#!/bin/sh\necho done >> hook-ran\nif true; then\nexit 0\nfi\n", false],
   ])("runs the review from an existing shell hook %j: %s", async (hook, runs) => {
@@ -115,7 +129,11 @@ describe("installHook", () => {
     const command = /^ {2}.* hook-run$/gm;
     expect(installed).toMatch(command);
     await writeFile(hookPath, installed.replace(command, "  echo review >> review-ran"), "utf-8");
-    await execa(hookPath, { cwd: root, shell: "/bin/sh" });
+    await execa(hookPath, {
+      cwd: root,
+      shell: "/bin/sh",
+      env: { ORIGINAL_PATH: process.env["PATH"] },
+    });
     expect(existsSync(join(root, "hook-ran"))).toBe(true);
     expect(existsSync(join(root, "review-ran"))).toBe(runs);
 
