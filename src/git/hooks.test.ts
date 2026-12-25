@@ -70,6 +70,73 @@ describe("installHook", () => {
     expect(hook).not.toContain("diffowl review --hook &");
   });
 
+  it.each(["#!/usr/bin/env python3", "#!/usr/bin/env -S node --no-warnings", "#!/usr/bin/fish"])(
+    "refuses to add shell code to a hook that starts with %s",
+    async (shebang) => {
+      const root = await createGitRepo();
+      const hookPath = join(root, ".git", "hooks", "post-commit");
+      const hook = `${shebang}\nprint("committed")\n`;
+      await mkdir(dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, hook, "utf-8");
+      process.chdir(root);
+
+      await expect(installHook()).rejects.toThrow("diffowl hook-run");
+      await expect(readFile(hookPath, "utf-8")).resolves.toBe(hook);
+
+      // Older versions added their section to these hooks anyway.
+      await writeFile(hookPath, `${hook}\n${generateManagedSection(await getHookCommand())}`);
+      await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: true });
+      await expect(uninstallHook()).resolves.toBe(true);
+      await expect(readFile(hookPath, "utf-8")).resolves.toBe(hook);
+    },
+  );
+
+  it.each([
+    ["#!/bin/sh\necho done >> hook-ran\nexit 0\n", true],
+    ["#!/usr/bin/env bash\necho done >> hook-ran\nexec true\n\n# end of hook\n", true],
+    ["echo done >> hook-ran\nexit\n", true],
+    ['#!/bin/sh\necho done >> hook-ran\ntest -n "$NEVER_SET" &&\nexit 0\n', true],
+    ["#!/bin/sh\necho done >> hook-ran\nif true; then\nexit 0\nfi\n", false],
+  ])("runs the review from an existing shell hook %j: %s", async (hook, runs) => {
+    if (process.platform === "win32") return;
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, hook, "utf-8");
+    process.chdir(root);
+
+    await installHook();
+    const installed = await readFile(hookPath, "utf-8");
+    await installHook();
+    await expect(readFile(hookPath, "utf-8")).resolves.toBe(installed);
+    await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
+
+    // Run the real script, with the review command replaced by a marker.
+    const command = /^ {2}.* hook-run$/gm;
+    expect(installed).toMatch(command);
+    await writeFile(hookPath, installed.replace(command, "  echo review >> review-ran"), "utf-8");
+    await execa(hookPath, { cwd: root, shell: "/bin/sh" });
+    expect(existsSync(join(root, "hook-ran"))).toBe(true);
+    expect(existsSync(join(root, "review-ran"))).toBe(runs);
+
+    await uninstallHook();
+    const remaining = await readFile(hookPath, "utf-8");
+    expect(remaining.split("\n").filter(Boolean)).toEqual(hook.split("\n").filter(Boolean));
+  });
+
+  it("reports a managed section that an earlier exit keeps from running", async () => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    const section = generateManagedSection(await getHookCommand());
+    process.chdir(root);
+    await writeFile(hookPath, `#!/bin/sh\necho done\nexit 0\n\n${section}`, "utf-8");
+
+    await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: true });
+    await installHook();
+    await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
+  });
+
   it("uses a relative core.hooksPath for install, status, and uninstall", async () => {
     const root = await createGitRepo();
     await execa("git", ["config", "core.hooksPath", ".githooks"], { cwd: root });

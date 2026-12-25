@@ -205,6 +205,8 @@ diffowl hook status
 diffowl hook uninstall
 ```
 
+DiffOwl adds its section to an existing shell hook. If your post-commit hook is written in another language, run `diffowl hook-run` from it instead.
+
 If your repository uses Husky, the first install adds a portable bridge to the tracked `.husky/post-commit` file. Commit that bridge if every contributor should run DiffOwl. The paths to Node and DiffOwl on your machine stay in local Git hook state, so later installs and upgrades do not change the tracked file. A linked worktree without its own launcher uses the one from the main checkout. Uninstalling in a linked worktree removes only that worktree's launcher.
 
 To show the open finding summary when a Claude Code session starts, install the agent hook:
