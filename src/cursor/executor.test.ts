@@ -1,6 +1,7 @@
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { describe, expect, it, vi } from "vitest";
@@ -92,6 +93,21 @@ describe("createCursorReviewExecutor", () => {
         }),
       ).rejects.toBeInstanceOf(ReviewCancelledError);
       expect(settled).toBe(true);
+    } finally {
+      spy.mockRestore();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a finished review when the final repository check outlasts the cleanup allowance", async () => {
+    const directory = await createRepository("slow-check");
+    const spy = slowFinalCheck(1_000);
+    try {
+      await expect(
+        createFixtureExecutor("success", undefined, { closeTimeoutMs: 500 }).execute({
+          review: { target: { kind: "staged" }, directory, config, depth: "default" },
+        }),
+      ).resolves.toMatchObject({ review: { report: { findings: [] } } });
     } finally {
       spy.mockRestore();
       await rm(directory, { recursive: true, force: true });
@@ -365,6 +381,18 @@ describe("createCursorReviewExecutor", () => {
     });
   }
 });
+
+/** Delays the second repository snapshot, and stops early when its signal aborts, as Git does. */
+function slowFinalCheck(ms: number) {
+  const capture = repositoryGuard.captureRepositoryState;
+  let snapshots = 0;
+  return vi
+    .spyOn(repositoryGuard, "captureRepositoryState")
+    .mockImplementation(async (directory, options) => {
+      if (++snapshots === 2) await delay(ms, undefined, { signal: options?.signal });
+      return capture(directory, options);
+    });
+}
 
 function createFixtureExecutor(
   scenario: string,

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as repositoryGuard from "../codex/repository-guard.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import type { ReviewOptions } from "../review/types.js";
@@ -137,6 +138,38 @@ describe("Claude review executor", () => {
     const promise = execute(directory, "cleanup-failure");
     await expect(promise).rejects.toThrow("invalid protocol");
     await expect(promise).rejects.toThrow("Repository check failed");
+  });
+
+  it.each([
+    { name: "outlasts the cleanup allowance", timeout: 30, closeMs: 500, checkMs: 1_000 },
+    { name: "is running at the review deadline", timeout: 3, closeMs: 5_000, checkMs: 3_100 },
+  ])(
+    "keeps a finished review when the final repository check $name",
+    async ({ timeout, closeMs, checkMs }) => {
+      const directory = await repository();
+      const spy = slowFinalCheck(checkMs);
+      try {
+        const review = execute(directory, "success", {}, undefined, timeout, undefined, closeMs);
+        await expect(review).resolves.toMatchObject({
+          review: { sessionId: "claude-fixture-session" },
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it("reports cancellation during the final repository check", async () => {
+    const directory = await repository();
+    const controller = new AbortController();
+    const spy = slowFinalCheck(100, () => controller.abort());
+    try {
+      await expect(execute(directory, "success", {}, controller.signal, 30)).rejects.toBeInstanceOf(
+        ReviewCancelledError,
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("uses one total deadline for a hung review", async () => {
@@ -456,6 +489,21 @@ async function repository(): Promise<string> {
   return directory;
 }
 
+/** Delays the second repository snapshot, and stops early when its signal aborts, as Git does. */
+function slowFinalCheck(ms: number, onStart?: () => void) {
+  const capture = repositoryGuard.captureRepositoryState;
+  let snapshots = 0;
+  return vi
+    .spyOn(repositoryGuard, "captureRepositoryState")
+    .mockImplementation(async (directory, options) => {
+      if (++snapshots === 2) {
+        onStart?.();
+        await delay(ms, undefined, { signal: options?.signal });
+      }
+      return capture(directory, options);
+    });
+}
+
 function execute(
   directory: string,
   mode: string,
@@ -463,6 +511,9 @@ function execute(
   signal?: AbortSignal,
   timeout = 5,
   effort?: string,
+  // This also limits the final repository check, which runs Git several times. Keep it short only
+  // where a descendant holds the CLI's output open and the review waits out the whole limit.
+  closeTimeoutMs = mode.startsWith("descendant") ? 250 : 5_000,
 ) {
   const review: ReviewOptions = {
     target: { kind: "staged" },
@@ -483,8 +534,6 @@ function execute(
       prefixArgs: [fixture],
       env: { ...env, MOCK_CLAUDE_MODE: mode },
     },
-    // This also limits the final repository check, which runs Git several times. Keep it short only
-    // where a descendant holds the CLI's output open and the review waits out the whole limit.
-    closeTimeoutMs: mode.startsWith("descendant") ? 250 : 5_000,
+    closeTimeoutMs,
   }).execute({ review });
 }

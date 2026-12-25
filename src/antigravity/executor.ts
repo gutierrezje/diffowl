@@ -4,7 +4,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { z } from "zod";
-import { captureRepositoryState, compareRepositoryStates } from "../codex/repository-guard.js";
+import {
+  captureRepositoryState,
+  compareRepositoryStates,
+  startRepositoryCheckDeadline,
+} from "../codex/repository-guard.js";
 import { getReviewPreferenceSources } from "../review-preference.js";
 import {
   decideReviewAttempt,
@@ -139,22 +143,16 @@ async function execute(
       outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
     const primaryError = () => ("error" in outcome ? outcome.error : controller.signal.reason);
-    const cleanup = new AbortController();
-    let cleanupTimer: NodeJS.Timeout | undefined;
-    const startCleanupDeadline = () => {
-      cleanupTimer ??= setTimeout(
-        () => cleanup.abort(new Error("Antigravity repository check deadline exceeded.")),
-        5_000,
-      );
-    };
-    // A successful check uses the review deadline. After cancellation or failure,
-    // finish the integrity check within a separate, bounded cleanup allowance.
-    if ("error" in outcome || controller.signal.aborted) startCleanupDeadline();
-    else controller.signal.addEventListener("abort", startCleanupDeadline, { once: true });
+    const checkDeadline = startRepositoryCheckDeadline({
+      review: controller.signal,
+      failed: "error" in outcome,
+      cleanupMs: 5_000,
+      error: new Error("Antigravity repository check deadline exceeded."),
+    });
     try {
       const after = await captureRepositoryState(input.review.directory, {
         ...snapshotOptions,
-        signal: cleanup.signal,
+        signal: checkDeadline.signal,
       }).catch((error: Error) => {
         const failure = primaryError();
         if (failure instanceof Error) {
@@ -175,8 +173,7 @@ async function execute(
         );
       }
     } finally {
-      clearTimeout(cleanupTimer);
-      controller.signal.removeEventListener("abort", startCleanupDeadline);
+      checkDeadline.clear();
     }
     if ("error" in outcome) throw primaryError();
     controller.signal.throwIfAborted();
