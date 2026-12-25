@@ -436,7 +436,7 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
     const intact =
       (await hasOnly(root, [".git", "home", "work"], [])) &&
       (await hasOnly(git, ["objects", "refs"], ["HEAD"])) &&
-      (await lstat(join(git, "HEAD"))).size === GIT_HEAD.length;
+      (await hasContents(join(git, "HEAD"), GIT_HEAD));
     if (!intact) throw changed;
     await checkGlobalCustomizations(join(root, "home")).catch(() => {
       throw changed;
@@ -456,10 +456,13 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
     if (name === file ? !entry.isFile() : !entry.isDirectory()) throw changed;
     path = join(path, name);
   }
+  if (!(await hasContents(path, instructions))) throw changed;
+}
+
+async function hasContents(path: string, contents: string): Promise<boolean> {
   // The end offset is inclusive. One extra byte detects appended content.
-  const expected = Buffer.from(instructions);
-  const actual = await buffer(createReadStream(path, { end: expected.length }));
-  if (!expected.equals(actual)) throw changed;
+  const expected = Buffer.from(contents);
+  return expected.equals(await buffer(createReadStream(path, { end: expected.length })));
 }
 
 /**

@@ -11,7 +11,7 @@ if (args.includes("--version")) {
   if (mode === "login-write") await writeFile("AGENTS.md", "unexpected");
   if (mode === "parent-write") await writeFile("../AGENTS.md", "unexpected");
   if (mode === "boundary-move") await rename("../.git/HEAD", "../HEAD");
-  if (mode === "boundary-change") await writeFile("../.git/HEAD", "");
+  if (mode === "boundary-change") await writeFile("../.git/HEAD", "x".repeat(21));
   if (mode === "profile-write") {
     await mkdir("../home/.agents/skills/unexpected", { recursive: true });
   }
