@@ -81,7 +81,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
    diffowl init
    ```
 
-   DiffOwl prints the selected backend, lists the models from your connected providers, and asks you to pick one. It saves your model choice in the gitignored `.diffowl/preferences.yml`. It writes review policy to `.diffowl.yml`, which you can commit. It then offers to add DiffOwl instructions to `AGENTS.md` and to install hooks.
+   DiffOwl prints the selected backend, lists the models from your connected providers, and asks you to pick one. It saves your model choice in `.git/diffowl/preferences.yml`, which Git never commits. It writes review policy to `.diffowl.yml`, which you can commit. It then offers to add DiffOwl instructions to `AGENTS.md` and to install hooks.
 
 4. Review the last commit:
 

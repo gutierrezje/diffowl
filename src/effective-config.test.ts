@@ -9,6 +9,7 @@ import {
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
+  saveReviewers,
 } from "./review-preference.js";
 
 const originalCwd = process.cwd();
@@ -27,13 +28,13 @@ describe("effective config", () => {
     process.chdir(root);
     await execa("git", ["init"]);
     await mkdir(join(root, ".git", "diffowl"));
-    const path = join(root, ".git", "diffowl", "reviewers.yml");
-    await writeFile(path, "- {backend: claude, model: opus}\n");
+    const path = join(root, ".git", "diffowl", "preferences.yml");
+    await writeFile(path, "reviewers:\n  - {backend: claude, model: opus}\n");
     const fallback = await loadEffectiveReviewConfig({ author: "anthropic" }, {});
     expect(fallback.warnings.join(" ")).toContain("same-family");
-    await writeFile(path, "[]\n");
+    await writeFile(path, "reviewers: [{backend: claude}]\n");
     await expect(loadEffectiveReviewConfig({ author: "openai" }, {})).rejects.toThrow(
-      "diffowl reviewers --reset",
+      "Fix or remove the file",
     );
     const explicit = await loadEffectiveReviewConfig(
       { author: "openai", backend: "codex", model: "astra" },
@@ -50,10 +51,10 @@ describe("effective config", () => {
     await saveReviewBackendPreference("codex");
     await saveReviewBackendModel("codex", "gpt-6.2-astra");
     await saveReviewBackendReasoning("codex", "high");
-    await writeFile(
-      join(root, ".git", "diffowl", "reviewers.yml"),
-      "- { backend: codex, model: gpt-6.2-astra }\n- { backend: claude, model: opus }\n",
-    );
+    await saveReviewers([
+      { backend: "codex", model: "gpt-6.2-astra" },
+      { backend: "claude", model: "opus" },
+    ]);
     const opus = await loadEffectiveReviewConfig({ author: "openai" }, {});
     expect(opus.selection).toEqual({
       backend: "claude",
@@ -161,7 +162,7 @@ describe("effective config", () => {
       selection: {
         backend: "opencode",
         requestedModel: "provider/legacy",
-        source: { backend: "legacy", model: "legacy" },
+        source: { backend: "local", model: "local" },
       },
     });
   });
@@ -226,7 +227,7 @@ describe("effective config", () => {
       reasoning: { kind: "variant", value: "saved-value" },
       warnings: [
         'Deprecated .diffowl.yml model "provider/project" is ignored; this review uses "provider/local". To keep the legacy value as your OpenCode preference, run `diffowl backend opencode` and then `diffowl model provider/project`; then remove model from .diffowl.yml.',
-        'Deprecated .diffowl.yml reasoning.effort "legacy-value" is ignored because the selected model already uses reasoning.variant "saved-value" from .diffowl/preferences.yml. Remove only the deprecated reasoning block from .diffowl.yml; run `diffowl reasoning --reset` only if you want the backend default.',
+        'Deprecated .diffowl.yml reasoning.effort "legacy-value" is ignored because the selected model already uses reasoning.variant "saved-value" from your saved preferences. Remove only the deprecated reasoning block from .diffowl.yml; run `diffowl reasoning --reset` only if you want the backend default.',
       ],
     });
   });
@@ -317,7 +318,7 @@ describe("effective config", () => {
       reasoning: { kind: "backend-default" },
       warnings: [
         'Deprecated .diffowl.yml model "provider/project" is ignored; this review uses "provider/local". To keep the legacy value as your OpenCode preference, run `diffowl backend opencode` and then `diffowl model provider/project`; then remove model from .diffowl.yml.',
-        'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in .diffowl/preferences.yml, then remove the deprecated reasoning block from .diffowl.yml.',
+        'Deprecated .diffowl.yml reasoning.effort is "auto" (the backend default). Run `diffowl reasoning --reset` to clear any local override in your saved preferences, then remove the deprecated reasoning block from .diffowl.yml.',
       ],
     });
   });
@@ -366,7 +367,7 @@ describe("effective config", () => {
     });
     expect(commandSelection.warnings).toEqual([
       expect.stringContaining(
-        "Invalid .diffowl/preferences.yml was ignored because backend and model were selected outside the preferences file",
+        "Invalid saved preferences were ignored because backend and model were selected outside the preferences file",
       ),
     ]);
 
@@ -381,7 +382,7 @@ describe("effective config", () => {
       },
       warnings: [
         expect.stringContaining(
-          "Invalid .diffowl/preferences.yml was ignored because backend and model were selected outside the preferences file",
+          "Invalid saved preferences were ignored because backend and model were selected outside the preferences file",
         ),
       ],
     });
