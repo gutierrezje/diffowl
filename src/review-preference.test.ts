@@ -88,7 +88,7 @@ describe("review preferences", () => {
     await resetReviewBackendPreference();
     await expect(loadPublishPreferences()).resolves.toEqual({ auto: true, includeFindings: true });
 
-    // DiffOwl 0.7.0 rejects a file with this section, so turning both off removes it.
+    // Some builds from before 0.7.0's release reject a file with this section, so turning both off removes it.
     await savePublishPreferences({ auto: false, includeFindings: false });
     await expect(
       readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8"),
