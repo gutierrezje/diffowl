@@ -10,9 +10,14 @@ export interface ExitedCommand {
 
 // Leaves time for the repository check within the 30 seconds the CLI allows after Ctrl+C.
 export const CLEANUP_MS = 10_000;
+// The first PowerShell start on a busy machine can take more than ten seconds. After Ctrl+C the
+// caller stops waiting sooner.
+const POWERSHELL_START_MS = 20_000;
 // A little more than one Windows clock tick, which is about 16ms. Date.now() can run that far
 // behind process creation times.
 const CLOCK_LAG_MS = 20;
+// PowerShell itself exits with 1 when a script fails.
+const UNCONFIRMED_EXIT_CODE = 3;
 
 /**
  * Stops everything an exited command left running. Returns whether there was anything.
@@ -49,37 +54,37 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
   # Creation times below are cut to the microsecond, so step back by one.
   $seen = [DateTimeOffset]::Now.AddTicks(-10)
   $children = @{}
-  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process').Get()) {
+  foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate FROM Win32_Process').Get()) {
     if ($p.ProcessId -eq $PID) { continue }
     if (-not $p.CreationDate) {
-      $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $null })
+      $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; Name = $p.Name; From = $null })
       continue
     }
     $created = [DateTimeOffset][Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)
     if ($stopped.ContainsKey("$($p.ProcessId) $($created.Ticks)")) { continue }
     # Windows passes a handle to the hosts that it attaches. Any other host was started to run a command.
     $isHost = $p.ExecutablePath -eq $consoleHost -and $p.CommandLine -match 'conhost\\.exe"?\\s+(0x|.*--server\\s+0x)'
-    $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; From = $created; IsHost = $isHost })
+    $children[[int]$p.ParentProcessId] += @(@{ Id = [int]$p.ProcessId; Name = $p.Name; From = $created; IsHost = $isHost })
   }
   $running = [Collections.ArrayList]@()
-  $unsure = $false
+  $unsure = [Collections.ArrayList]@()
   foreach ($parent in $parents) {
     foreach ($child in $children[$parent.Id]) {
       # Windows can withhold the creation time, which leaves nothing to tell the owners apart.
-      if ($null -eq $child.From) { $unsure = $true }
+      if ($null -eq $child.From) { [void]$unsure.Add($child) }
       elseif ($child.From -ge $parent.From -and $child.From -le $parent.To) { [void]$running.Add($child) }
-      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo) { $unsure = $true }
+      elseif ($child.From -ge $parent.UnsureFrom -and $child.From -le $parent.UnsureTo -and -not $child.IsHost) { [void]$unsure.Add($child) }
     }
   }
   for ($i = 0; $i -lt $running.Count; $i++) {
     foreach ($child in $children[$running[$i].Id]) {
       # The parent may have exited while the list was read. Leave newer children for the next pass.
-      if ($null -eq $child.From -or $child.From -ge $seen) { $unsure = $true }
+      if ($null -eq $child.From -or $child.From -ge $seen) { [void]$unsure.Add($child) }
       elseif ($child.From -ge $running[$i].From) { [void]$running.Add($child) }
     }
   }
   $left = @($running | Where-Object { -not $_.IsHost })
-  if (-not $left.Count -and -not $unsure) {
+  if (-not $left.Count -and -not $unsure.Count) {
     $found
     exit 0
   }
@@ -105,16 +110,24 @@ while ($clock.ElapsedMilliseconds -lt ${CLEANUP_MS}) {
     [void]$parents.Add($target)
   }
 }
-exit 1`;
+(@($left) + @($unsure) | ForEach-Object { "$($_.Name) ($($_.Id))" } | Select-Object -Unique) -join ', '
+exit ${UNCONFIRMED_EXIT_CODE}`;
   const cleanup = execa(
     windowsSystemTool("powershell"),
     ["-NoProfile", "-NonInteractive", "-Command", script],
-    { reject: false, timeout: CLEANUP_MS + 1_000 },
+    { reject: false, timeout: POWERSHELL_START_MS + CLEANUP_MS },
   );
   // Hold the PID until the tick is over, so that another process using it cannot have a child with
   // the cleanup's creation time.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CLOCK_LAG_MS);
   const result = await cleanup;
-  if (result.failed) throw new Error("Could not confirm Antigravity process shutdown.");
+  if (result.failed) {
+    const detail = result.timedOut
+      ? `PowerShell did not finish within ${(POWERSHELL_START_MS + CLEANUP_MS) / 1_000} seconds.`
+      : result.exitCode === UNCONFIRMED_EXIT_CODE
+        ? `After ${CLEANUP_MS / 1_000} seconds these processes were still running or could not be identified: ${result.stdout.trim()}.`
+        : `PowerShell failed. ${result.stderr.trim() || result.shortMessage}`;
+    throw new Error(`Could not confirm Antigravity process shutdown. ${detail}`);
+  }
   return result.stdout.trim() === "True";
 }

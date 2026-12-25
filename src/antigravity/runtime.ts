@@ -126,8 +126,8 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
   if (cwd === undefined) return null;
   // Runtime discovery needs neither the user's profile nor their sign-in.
   const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
-  // The check for leftover processes takes about a second on Windows.
-  const signal = AbortSignal.timeout(process.platform === "win32" ? 15_000 : 5_000);
+  // On Windows this includes the check for leftover processes, which can take 30 seconds.
+  const signal = AbortSignal.timeout(process.platform === "win32" ? 40_000 : 5_000);
   const result = await runCommand(undefined, ["--version"], cwd, env, signal).catch(
     (error: Error) => error,
   );
@@ -255,7 +255,9 @@ export async function runCommand(
       stopping ??= Promise.race([
         windowsCleanup,
         delay(CLEANUP_MS + 2_000, undefined, { ref: false }).then(() => {
-          throw new Error("Could not confirm Antigravity process shutdown.");
+          throw new Error(
+            "Could not confirm Antigravity process shutdown. The check for leftover processes had not finished when the review had to stop.",
+          );
         }),
       ]);
     } else {

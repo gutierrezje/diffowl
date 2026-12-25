@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa, execaSync } from "execa";
 import { describe, expect, it, vi } from "vitest";
-import { windowsSystemTool } from "../opencode/windows-tools.js";
+import * as windowsTools from "../opencode/windows-tools.js";
 import { stopWindowsDescendants } from "./windows-processes.js";
 
 it.runIf(process.platform === "win32")(
@@ -16,7 +16,7 @@ it.runIf(process.platform === "win32")(
       reject: false,
     });
     try {
-      const { stdout } = await execa(windowsSystemTool("powershell"), [
+      const { stdout } = await execa(windowsTools.windowsSystemTool("powershell"), [
         "-NoProfile",
         "-Command",
         `([DateTimeOffset](Get-Process -Id ${child.pid}).StartTime).ToUnixTimeMilliseconds()`,
@@ -41,7 +41,7 @@ it.runIf(process.platform === "win32")(
         await newer;
       }
       // An earlier process with the same PID could have started it before the command replaced it.
-      await expect(check(created - 5, created + 5)).rejects.toThrow("Could not confirm");
+      await expect(check(created - 5, created + 5)).rejects.toThrow(`node.exe (${child.pid})`);
       expect(child.exitCode ?? child.signalCode).toBeNull();
 
       await expect(check(created - 60, created - 50)).resolves.toBe(true);
@@ -60,7 +60,7 @@ it.runIf(process.platform === "win32")(
     const held = await new Promise((resolve) => {
       child.once("exit", () => {
         // Windows opens an exited process only while someone still holds a handle to it.
-        const { stdout } = execaSync(windowsSystemTool("powershell"), [
+        const { stdout } = execaSync(windowsTools.windowsSystemTool("powershell"), [
           "-NoProfile",
           "-Command",
           `Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);'
@@ -73,6 +73,19 @@ it.runIf(process.platform === "win32")(
   },
   30_000,
 );
+
+it.runIf(process.platform === "win32")("says why PowerShell failed", async () => {
+  // Node rejects PowerShell's options, as a broken PowerShell would fail with its own message.
+  const tool = vi.spyOn(windowsTools, "windowsSystemTool").mockReturnValue(process.execPath);
+  try {
+    const now = Date.now();
+    await expect(
+      stopWindowsDescendants({ pid: process.pid, launchedAt: now, startedAt: now }),
+    ).rejects.toThrow(/Could not confirm.* PowerShell failed\. .*bad option/);
+  } finally {
+    tool.mockRestore();
+  }
+});
 
 const helper = `require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)`;
 

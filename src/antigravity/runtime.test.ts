@@ -15,7 +15,8 @@ import {
 import * as windowsProcesses from "./windows-processes.js";
 
 // Each command on Windows also starts PowerShell to look for leftover processes.
-if (process.platform === "win32") vi.setConfig({ testTimeout: 30_000 });
+// The first start can take many seconds on a busy machine.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 60_000 });
 
 describe("streamed Antigravity commands", () => {
   const run = (script: string, onLine: (line: string) => Promise<void>) =>
@@ -24,7 +25,7 @@ describe("streamed Antigravity commands", () => {
       ["-e", script],
       process.cwd(),
       antigravityEnvironment(),
-      AbortSignal.timeout(5_000),
+      AbortSignal.timeout(process.platform === "win32" ? 40_000 : 5_000),
       undefined,
       onLine,
     );
@@ -149,7 +150,7 @@ describe("streamed Antigravity commands", () => {
           ["-e", script],
           process.cwd(),
           antigravityEnvironment(),
-          AbortSignal.timeout(12_000),
+          AbortSignal.timeout(40_000),
           undefined,
           async () => undefined,
         );
@@ -161,7 +162,7 @@ describe("streamed Antigravity commands", () => {
         cleanup.mockRestore();
       }
     },
-    30_000,
+    60_000,
   );
 
   it.runIf(process.platform === "win32")(
