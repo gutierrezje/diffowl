@@ -64,6 +64,8 @@ export function holdTimeLimits() {
     clearSpy.mockRestore();
     sleepSpy.mockRestore();
     syncBuiltinESMExports();
+    // A test that failed early can leave a review waiting on a process. Let its limits stop both.
+    for (const { pass } of armed.values()) pass();
   });
 
   async function passWhenArmed(limit: TimeLimit, before?: () => void): Promise<void> {
@@ -99,12 +101,17 @@ export function holdTimeLimits() {
 
 /**
  * Waits for something `running` does, however long that takes. Fails at once if `running` settles
- * first, because then it can no longer happen. A check that throws counts as "not yet".
+ * first, because then it can no longer happen. A check that throws counts as "not yet". Also stops
+ * when the test ends, so that a test that timed out does not run on into the next one.
  */
 export async function waitDuring<T>(
   running: Promise<unknown>,
   check: () => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
+  let finished = false;
+  onTestFinished(() => {
+    finished = true;
+  });
   let settled = false;
   void Promise.allSettled([running]).then(() => (settled = true));
   for (;;) {
@@ -122,6 +129,7 @@ export async function waitDuring<T>(
       await running;
       throw new Error("It settled before the expected event.", { cause: failure });
     }
+    if (finished) throw new Error("The test ended before the expected event.", { cause: failure });
     await delay(5);
   }
 }
@@ -131,7 +139,9 @@ export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Any other error, such as an invalid PID, says nothing about the process.
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
   }
 }

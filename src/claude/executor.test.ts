@@ -237,7 +237,12 @@ describe("Claude review executor", () => {
       // deadline passes.
       await limits.expire(CLEANUP_LIMIT_MS, () => {
         const { pid } = JSON.parse(readFileSync(evidence, "utf8"));
-        while (!hasExited(pid));
+        process.kill(pid, "SIGUSR2");
+        // Vitest cannot stop a loop that blocks its own timers.
+        const giveUp = performance.now() + 30_000;
+        while (!hasExited(pid)) {
+          if (performance.now() > giveUp) throw new Error("The CLI did not exit.");
+        }
       });
       const result = await promise;
       expect(result.review.sessionId).toBe("claude-fixture-session");

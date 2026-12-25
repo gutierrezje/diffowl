@@ -1,6 +1,5 @@
 import { closeSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -144,7 +143,8 @@ if (mode !== "missing-result")
 if (mode === "after-result") emit({ type: "assistant", message: { content: [] } });
 if (mode === "nonzero") process.exitCode = 7;
 if (mode === "slow-exit") {
+  // Exits only when the test says so. The handler must exist before the test can see stdout close.
+  process.once("SIGUSR2", () => process.exit(0));
   closeSync(1);
-  await delay(100);
-  process.exit(0);
+  await new Promise(() => setInterval(() => {}, 1_000));
 }
