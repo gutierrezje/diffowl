@@ -362,13 +362,22 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     let pending = false;
     let failed = false;
-    /** Whether a later review covers where an attempt is, or repeats the review of its commit. */
+    /** Failed attempts at commits that the branch replaced, which the output has to name. */
+    const failedElsewhere = new Set<string>();
+    const recordFailure = (commit: string | null) => {
+      if (commit !== null && !onBranch(commit)) failedElsewhere.add(commit);
+    };
+    /**
+     * Whether a later review covers where an attempt is, or repeats the review of its commit or of
+     * the commit that replaced it.
+     */
     const superseded = (located: string, createdAt: string, commit: string | null) =>
       standing.some(
         ({ review, commit: reached }) =>
           review.createdAt >= createdAt && containsCommit(ancestry, located, reached),
       ) ||
-      (commit !== null && isRetried(reviews, policy, commit, createdAt));
+      (commit !== null &&
+        [commit, located].some((target) => isRetried(reviews, policy, target, createdAt)));
     // A commit is covered when the checkpoint reached it, when it is on the chain, or when a merge
     // on the chain brought it in: reachable from the merge but not from its first parent.
     const { chain } = selected;
@@ -398,16 +407,16 @@ async function inspectReadiness(options: ReadinessOptions) {
       if (execution.outcome === "running") {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
-        else failed = true;
+        else {
+          failed = true;
+          recordFailure(execution.input.headCommit);
+        }
       } else {
         if (superseded(located, execution.createdAt, commit)) continue;
-        if (execution.outcome !== "completed") {
-          failed = true;
-          continue;
-        }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
-        if (publication === undefined || publication.published !== 1) {
+        if (execution.outcome !== "completed" || publication?.published !== 1) {
           failed = true;
+          recordFailure(execution.input.headCommit);
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
@@ -437,7 +446,10 @@ async function inspectReadiness(options: ReadinessOptions) {
       if (superseded(located, failure.timestamp, failure.commit)) {
         // Its marker still waits for the hook, which matters only for a commit of this branch.
         if (onBranch(failure.commit)) pending = true;
-      } else reason = "review-failed";
+      } else {
+        reason = "review-failed";
+        recordFailure(failure.commit);
+      }
     }
     if (pending || queue.pending.some((commit) => locate(commit) !== null))
       reason = "review-pending";
@@ -462,7 +474,9 @@ async function inspectReadiness(options: ReadinessOptions) {
           ? selected.diagnostic
           : reason === "finding-blocked"
             ? describeCarriedBlockers(replacedReports, carriedUntracked)
-            : null;
+            : reason === "review-failed" && failedElsewhere.size > 0
+              ? describeReplacedFailures([...failedElsewhere])
+              : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
       result.diagnostic = describePolicyChange(
@@ -758,6 +772,10 @@ function describeCarriedBlockers(
   return concerns.length === 0
     ? null
     : `Reviewed commits are no longer in this branch's history, but the branch still has the change they flagged: ${concerns.join(", ")}. A later review that omits a finding does not resolve it.`;
+}
+
+function describeReplacedFailures(commits: string[]): string {
+  return `A review did not finish on ${commits.map((commit) => commit.slice(0, 12)).join(", ")}, which this branch has replaced. Run that review on the commit that replaced it, or run a new branch review.`;
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {

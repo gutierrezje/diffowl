@@ -101,8 +101,13 @@ the base.
 
 While a review covers a branch that was rewritten or whose base moved, unfinished
 and queued reviews of replaced commits count too, if the branch still has a commit
-that makes the same whole change. When a newer review reaches as far as an older
-one, only the newer one counts.
+that makes the same whole change. A later review of that commit counts as the retry.
+When a newer review reaches as far as an older one, only the newer one counts.
+
+A review that read the branch exactly as it is, from the current merge base to a
+commit in its history, always counts and comes before any other. When it reaches as
+far as they do, attempts at other versions of the branch, or at another branch with
+the same change, do not matter.
 
 Limits:
 
@@ -113,6 +118,11 @@ Limits:
   as after a rebase or base move. With an older Git, readiness asks for a new branch
   review and says why. Rewrites that keep the merge base usually work with any
   supported Git.
+- A fix counts as present while the branch or its base has the recorded commit's
+  change. If the base fixed the cause in another file and later takes that back,
+  readiness does not notice.
+- A fix that another branch records can ask for one new review here, when this
+  branch adds the same quoted code to the same file.
 - A failed review of a clean merge of the base can block after a rebase drops that
   merge. Retry it or review the branch.
 

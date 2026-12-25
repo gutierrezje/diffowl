@@ -45,8 +45,21 @@ export async function replayChanges(
   const wanted = new Map(ranges.map((range) => [rangeKey(range), range]));
   if (wanted.size === 0) return result;
   try {
+    const commits = [
+      ...parts.flatMap(({ onto, commits }) => [onto, ...commits]),
+      ...[...wanted.values()].flatMap(({ from, to }) => [from, to]),
+    ];
+    const trees = await readCommitTrees(commits, cwd);
+    // Git deletes replaced commits after a while.
+    const available = [...wanted].filter(([, { from, to }]) => trees.has(from) && trees.has(to));
+    const made = await compareTrees(
+      cwd,
+      available.map(([, { from, to }]) => [trees.get(from)!, trees.get(to)!]),
+      includes,
+    );
+    const changes = available.map(([key, range], index) => ({ key, range, made: made[index]! }));
     const matches = await Promise.all(
-      parts.map((part) => matchChanges(cwd, part, wanted, includes)),
+      parts.map((part) => matchChanges(cwd, part, trees, changes, includes)),
     );
     for (const [key, commit] of matches.flatMap((match) => [...match]))
       if (!found.has(key)) found.set(key, commit);
@@ -64,16 +77,19 @@ export function rangeKey({ from, to }: CommitRange): string {
 /** Included files that differ from `onto`, each with its mode and object. */
 type ChangedFiles = Map<string, string>;
 
+interface Change {
+  key: string;
+  range: CommitRange;
+  made: FileChange[];
+}
+
 async function matchChanges(
   cwd: string,
   { onto, commits }: BranchPart,
-  wanted: Map<string, CommitRange>,
+  trees: ReadonlyMap<string, string>,
+  changes: Change[],
   includes: (path: string) => boolean,
 ): Promise<Map<string, string>> {
-  const trees = await readCommitTrees(
-    [onto, ...commits, ...[...wanted.values()].flatMap(({ from, to }) => [from, to])],
-    cwd,
-  );
   const treeOf = (commit: string) => {
     const tree = trees.get(commit);
     if (tree === undefined) throw new Error(`Git cannot read the files in ${commit}.`);
@@ -86,41 +102,24 @@ async function matchChanges(
     includes,
   );
 
-  // Git deletes replaced commits after a while.
-  const available = [...wanted].filter(([, { from, to }]) => trees.has(from) && trees.has(to));
-  const made = await compareTrees(
-    cwd,
-    available.map(([, { from, to }]) => [treeOf(from), treeOf(to)]),
-    includes,
-  );
   const targets = new Map<string, ChangedFiles>();
-  const existing = new Set(await listFiles(cwd, onto));
-  interface Replay {
-    range: CommitRange;
-    names: Set<string>;
+  const undecided = new Set<Change>();
+  for (const change of changes) {
+    if (change.range.from === onto) targets.set(change.key, changedFiles(change.made));
+    else undecided.add(change);
   }
-  const elsewhere: (Replay & { key: string })[] = [];
-  const undecided = new Map<string, Replay & { spare: number }>();
-  for (const [index, [key, range]] of available.entries()) {
-    const files = changedFiles(made[index]!);
-    if (range.from === onto) targets.set(key, files);
-    else {
-      const names = new Set(files.keys());
-      const spare = [...names].filter((name) => !existing.has(name)).length;
-      undecided.set(key, { range, names, spare });
-    }
+  const elsewhere: Change[] = [];
+  if (undecided.size > 0) {
+    // The state holds reviews of every branch, and merging them all is slow.
+    const existing = await listFiles(cwd, onto);
+    walkBack(commits, newest, steps, (_, files) => {
+      for (const change of undecided) {
+        if (!canGive(change.made, files, existing)) continue;
+        elsewhere.push(change);
+        undecided.delete(change);
+      }
+    });
   }
-  // The state holds reviews of every branch, and merging them all is slow. The merge gives files
-  // that the change does not have only where the base renamed one, which `onto` then lacks.
-  walkBack(commits, newest, steps, (_, files) => {
-    for (const [key, { range, names, spare }] of undecided) {
-      let left = spare;
-      for (const name of files.keys()) if (!names.has(name) && --left < 0) break;
-      if (left < 0) continue;
-      elsewhere.push({ key, range, names });
-      undecided.delete(key);
-    }
-  });
   if (elsewhere.length > 0) {
     await withScratchObjectStore(cwd, async (env) => {
       const merges = await mergeOnto(
@@ -129,8 +128,9 @@ async function matchChanges(
         onto,
         elsewhere.map(({ range }) => range),
       );
-      const merged = elsewhere.flatMap(({ key, range, names }, index) => {
+      const merged = elsewhere.flatMap(({ key, range, made }, index) => {
         const { tree, conflicts } = merges[index]!;
+        const names = new Set(made.map(({ name }) => name));
         return conflicts.some(includes) ? [] : [{ key, range, names, tree }];
       });
       const replayed = await compareTrees(
@@ -165,6 +165,31 @@ async function matchChanges(
     }
   });
   return found;
+}
+
+/**
+ * Whether merging the change onto a commit with the `existing` files could give exactly `files`.
+ * It cannot when a file that the base left alone would come out differently.
+ */
+function canGive(
+  made: FileChange[],
+  files: ChangedFiles,
+  existing: ReadonlyMap<string, string>,
+): boolean {
+  let spare = 0;
+  let shared = 0;
+  for (const { name, before, after } of made) {
+    const content = files.get(name);
+    if (content !== undefined) shared++;
+    if (before.startsWith(ABSENT_MODE)) {
+      // The base can have changed the content, when the change renames a file.
+      if (content === undefined && !existing.has(name)) return false;
+    } else if (existing.get(name) === before) {
+      if (content !== after) return false;
+    } else if (!existing.has(name)) spare++;
+  }
+  // The merge gives other files only where the base renamed one, which `onto` then lacks.
+  return files.size - shared <= spare;
 }
 
 /** Visits the commits that change any included file, newest first. */
@@ -239,6 +264,9 @@ async function mergeOnto(
   });
 }
 
+/** The mode of a file that a commit does not have. Its object ID is as long as the others. */
+const ABSENT_MODE = "000000";
+
 // Names stay in Latin-1, one character per byte, so that two names that are not valid UTF-8 differ.
 interface FileChange {
   name: string;
@@ -288,11 +316,19 @@ async function compareTrees(
   return results;
 }
 
-async function listFiles(cwd: string, commit: string): Promise<string[]> {
-  const { stdout } = await execa(
-    "git",
-    ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
-    { cwd, encoding: "latin1" },
+/** The mode and object of every file in a commit. */
+async function listFiles(cwd: string, commit: string): Promise<Map<string, string>> {
+  const { stdout } = await execa("git", ["ls-tree", "-r", "-z", "--full-tree", commit], {
+    cwd,
+    encoding: "latin1",
+  });
+  return new Map(
+    stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => {
+        const [mode, , object] = entry.split("\t", 1)[0]!.split(" ");
+        return [entry.slice(entry.indexOf("\t") + 1), `${mode} ${object}`] as const;
+      }),
   );
-  return stdout.split("\0");
 }

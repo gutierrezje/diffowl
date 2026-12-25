@@ -118,16 +118,27 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     return compared;
   }
 
+  const readFiles = memoize(async (commit: string) => new Set(await listFiles(cwd, commit)));
   const readChangedPaths = memoize((from: string) => listChangedPaths(cwd, from, head));
 
   return {
     hasQuote: (commit: string, { file, evidence }: Pick<ReportedFinding, "file" | "evidence">) =>
       quotes(commit, file, evidence),
 
-    /** Whether the branch itself adds the code that a finding quotes. */
+    /**
+     * Whether the branch itself adds the code that a finding quotes, in its file or, when the
+     * branch lacks that file, in any new one. The state can hold many fixed findings, so this
+     * starts no Git process for one in a file that the branch leaves alone.
+     */
     async addsQuote({ file, evidence }: Pick<ReportedFinding, "file" | "evidence">) {
-      if (!(await readChangedPaths(mergeBase)).has(file)) return false;
-      return (await quotes(head, file, evidence)) && !(await quotes(mergeBase, file, evidence));
+      const [changed, files] = [await readChangedPaths(mergeBase), await readFiles(head)];
+      const names = files.has(file)
+        ? [file].filter((name) => changed.has(name))
+        : [...changed].filter((name) => files.has(name));
+      for (const name of names)
+        if ((await quotes(head, name, evidence)) && !(await quotes(mergeBase, name, evidence)))
+          return true;
+      return false;
     },
 
     /** Each finding once, in order, if its flagged code or change is still part of the branch. */
@@ -228,6 +239,15 @@ async function listChangedPaths(cwd: string, from: string, to: string): Promise<
     { cwd },
   );
   return new Set(stdout.split("\0").filter(Boolean));
+}
+
+async function listFiles(cwd: string, commit: string): Promise<string[]> {
+  const { stdout } = await execa(
+    "git",
+    ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+    { cwd },
+  );
+  return stdout.split("\0");
 }
 
 async function listMissingPaths(

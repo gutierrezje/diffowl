@@ -20,6 +20,7 @@ import {
   base,
   git,
   head,
+  pipelineReview,
   recordBase,
   recordHead,
   reviewBranch,
@@ -920,6 +921,47 @@ describe("review readiness", () => {
         await expectReplayed(reviewId);
       });
 
+      it.each<[string, string | undefined, Rewrite]>([
+        ["renamed the flagged file", "feature", () => git("mv", "feature.ts", "feat.ts")],
+        ["only reworded, for a removed line", "line 5", async () => undefined],
+        ["only reworded, for an unchanged line", "line 6", async () => undefined],
+      ])(
+        "notices an undone fix of a finding from before an amend that %s",
+        async (_, evidence, amend) => {
+          await startFeature();
+          const file = evidence === "feature" ? "feature.ts" : "list.ts";
+          await reviewCommit(head, { findings: [{ ...defect(evidence), file }] });
+          await amend();
+          await git("commit", "--amend", "-m", "amended");
+          await recordHead();
+          await reviewBranch();
+          await commit({ "list.ts": lines(40, { 5: "FIVE", 6: "SIX" }) }, "fix");
+          await markFixed(head);
+          await reviewCommit(head);
+          expect(await readiness()).toMatchObject({ result: "ready" });
+          await git("revert", "--no-edit", "HEAD");
+          const result = await readiness();
+          expect(result).toMatchObject({ reason: "stale-coverage" });
+          expect(result.diagnostic).toContain("recorded fix for fnd_");
+        },
+      );
+
+      it("does not count the review again when it was running while the undone fix was recorded", async () => {
+        await startFeature();
+        await reviewCommit(head, { findings: [defect("five")] });
+        await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "fix");
+        const fix = head;
+        await git("reset", "--hard", "HEAD~1");
+        await pipelineReview([], undefined, undefined, () => markFixed(fix));
+        await git("reset", "--hard", fix);
+        await reviewCommit(fix);
+        expect(await readiness()).toMatchObject({ result: "ready" });
+        await git("revert", "--no-edit", "HEAD");
+        const result = await readiness();
+        expect(result).toMatchObject({ reason: "stale-coverage" });
+        expect(result.diagnostic).toContain("recorded fix for fnd_");
+      });
+
       it("needs a new review when the state does not say which commit has the fix", async () => {
         await startFeature();
         await reviewBranch([defect("five")]);
@@ -1203,6 +1245,120 @@ describe("review readiness", () => {
         expect(await countCalls()).toBeLessThanOrEqual(few);
       },
     );
+
+    it("waits for a review of a squashed commit that began before the branch review", async () => {
+      await startFeature();
+      const part = head;
+      const fail = await retry(await reviewCommit(part));
+      await commit({ "second.ts": "second\n" }, "second");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ reason: "review-pending" });
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      expect(await readiness()).toMatchObject(needsReview);
+      await fail();
+    });
+
+    it("does not hide a review without a coverage record when its commit is reworded", async () => {
+      await startFeature();
+      await reviewBranch();
+      await git("commit", "--amend", "-m", "reworded");
+      await recordHead();
+      await reviewCommit(head, { legacy: "unpublished" });
+      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+      await git("commit", "--amend", "-m", "reworded again");
+      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+    });
+
+    it("accepts a review of the reworded commit as the retry of a failed one", async () => {
+      await startFeature();
+      await reviewBranch();
+      await commit({ "second.ts": "second\n" }, "second");
+      const replaced = head;
+      await reviewBranch();
+      await (
+        await retry(await reviewCommit(head))
+      )();
+      await git("commit", "--amend", "-m", "reworded");
+      await recordHead();
+      const failed = await readiness();
+      expect(failed).toMatchObject({ reason: "review-failed" });
+      expect(failed.diagnostic).toContain(replaced.slice(0, 12));
+      await reviewCommit(head);
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
+    describe("when a review read this exact branch", () => {
+      /** Copies the first commit of the branch, or all of it, to another branch. */
+      async function copyToOther(commits: string) {
+        await git("checkout", "-B", "other", "main");
+        await git("cherry-pick", commits);
+        await git("commit", "--amend", "-m", "copied");
+        await recordHead();
+      }
+      async function returnToFeature() {
+        await git("checkout", "feature");
+        await recordHead();
+      }
+
+      it.each(["first commit", "whole change"])(
+        "ignores attempts at another branch with its %s",
+        async (part) => {
+          await startFeature();
+          if (part === "first commit") await commit({ "second.ts": "second\n" }, "second");
+          const reviewId = await reviewBranch();
+          await copyToOther(part === "first commit" ? "feature~1" : "feature");
+          const fail = await retry(await reviewBranch([], "0".repeat(64)));
+          await returnToFeature();
+          await expectReplayed(reviewId);
+          await fail();
+          await expectReplayed(reviewId);
+        },
+      );
+
+      it("ignores a failed attempt at a copy of it when later commits have their own reviews", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch();
+        await commit({ "second.ts": "second\n" }, "second");
+        await reviewCommit(head);
+        await copyToOther("feature~1");
+        await (
+          await retry(await reviewBranch([], "0".repeat(64)))
+        )();
+        await returnToFeature();
+        await expectReplayed(reviewId);
+      });
+
+      it.each(["a finding", "a concern that quoted no code"])(
+        "ignores %s about code that only the other branch still has",
+        async (problem) => {
+          await startFeature();
+          await commit({ "list.ts": lines(40, { 5: "replaced" }) }, "replace the line");
+          const reviewId = await reviewBranch();
+          await copyToOther("feature~1");
+          await reviewBranch([problem === "a finding" ? defect("five") : defect()]);
+          await returnToFeature();
+          await expectReplayed(reviewId);
+        },
+      );
+
+      it("still counts it when a newer review of the same change does not count", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch();
+        await commit({ "list.ts": lines(40, { 5: "five", 9: "defect" }) }, "add a defect");
+        await reviewCommit(head, { findings: [defect("defect")] });
+        await commit({ "list.ts": lines(40, { 5: "five", 9: "nine" }) }, "replace it");
+        await reviewBranch();
+        await git("reset", "--soft", "HEAD~2");
+        await git("commit", "-m", "squashed repair");
+        await recordHead();
+        const repair = await reviewCommit(head);
+        expect(await readiness()).toMatchObject({
+          result: "ready",
+          coverage: { checkpoint_review_id: reviewId, repair_review_ids: [repair] },
+        });
+      });
+    });
 
     it("is not confused by a later review of an unrelated history", async () => {
       await startFeature();
