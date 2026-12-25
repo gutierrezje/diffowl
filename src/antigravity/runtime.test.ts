@@ -12,7 +12,7 @@ import {
   removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
-import { launcherError, windowsJobCommand } from "./windows-job.js";
+import { LAUNCH_FAILED_EXIT_CODE, launcherError, windowsJobCommand } from "./windows-job.js";
 
 // Each command on Windows runs under a PowerShell launcher.
 // The first start can take many seconds on a busy machine.
@@ -218,6 +218,21 @@ describe("streamed Antigravity commands", () => {
   );
 });
 
+it("identifies a version check that timed out", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agy-timeout-test-"));
+  for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
+  vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
+  const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+  try {
+    await expect(getInstalledAntigravityVersion()).rejects.toThrow("agy --version timed out");
+    expect(await readdir(root)).toEqual([]);
+  } finally {
+    deadline.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("reports a version check that leaves its workspace behind", async () => {
   const root = await mkdtemp(join(tmpdir(), "agy-version-test-"));
   for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
@@ -292,12 +307,66 @@ describe("a command", () => {
       );
   });
 
+  it.runIf(process.platform === "win32")(
+    "reports the Add-Type error in Constrained Language mode",
+    async () => {
+      const launch = windowsJobCommand({
+        executable: process.execPath,
+        args: ["--version"],
+        cwd,
+        env: {},
+      });
+      // Ask this PowerShell for the policy message in its own language.
+      const script = `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
+try { Add-Type -TypeDefinition 'public class Probe {}' -ErrorAction Stop }
+catch { Write-Output $_.Exception.Message }
+${launch.args.at(-1)}`;
+      const result = await execa(launch.executable, [...launch.args.slice(0, -1), script], {
+        cwd: launch.cwd,
+        env: launch.env,
+        extendEnv: false,
+        reject: false,
+      });
+      expect(result.exitCode).toBe(LAUNCH_FAILED_EXIT_CODE);
+      expect(result.stdout).not.toBe("");
+      expect(launcherError(result.stderr)).toBe(result.stdout);
+    },
+  );
+
   it("reports only the launcher's part of the error output", () => {
     expect(launcherError("DIFFOWL_JOB_ERROR:agy textDIFFOWL_JOB_ERROR:Access is denied\r\n")).toBe(
       "Access is denied",
     );
     expect(launcherError("only agy text")).not.toContain("agy text");
   });
+
+  it.runIf(process.platform === "win32")(
+    "replaces inherited launcher variables regardless of case",
+    () => {
+      onTestFinished(() => void vi.unstubAllEnvs());
+      vi.stubEnv("PSMODULEANALYSISCACHEPATH", "inherited");
+      vi.stubEnv("diffowl_job_file", "inherited");
+      vi.stubEnv("Diffowl_Job_ARGUMENTS", "inherited");
+      vi.stubEnv("DIFFOWL_job_directory", "inherited");
+      vi.stubEnv("diffowl_JOB_env_PATH", "inherited");
+      const launch = windowsJobCommand({
+        executable: process.execPath,
+        args: ["--version"],
+        cwd,
+        env: { PATH: "child" },
+      });
+      const controls = Object.entries(launch.env).filter(([key]) =>
+        /^(?:DIFFOWL_JOB_|PSModuleAnalysisCachePath$)/i.test(key),
+      );
+      expect(Object.fromEntries(controls)).toEqual({
+        DIFFOWL_JOB_FILE: process.execPath,
+        DIFFOWL_JOB_ARGUMENTS: "--version",
+        DIFFOWL_JOB_DIRECTORY: cwd,
+        DIFFOWL_JOB_ENV_PATH: "child",
+        PSModuleAnalysisCachePath: "NUL",
+      });
+    },
+  );
 
   // PowerShell can write its caches to its own directory, and a review rejects any new file.
   it.runIf(process.platform === "win32")("does not run the launcher in the workspace", () => {

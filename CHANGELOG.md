@@ -34,6 +34,11 @@ increments that may include backward-compatible features and fixes.
 - On macOS, cancelling an Antigravity review no longer sometimes reports `Cleanup failed: kill EPERM`,
   and stopping a Cursor worker no longer reports that it could not be stopped when it had. macOS
   gives that error for processes that have already exited.
+- On Windows, `diffowl review` now shows the PowerShell policy message when
+  `Add-Type` is blocked. `diffowl backend` explains why a configured or installed
+  `agy` could not start or timed out. On macOS and Linux, both commands now
+  flag a possible missing interpreter or dynamic loader when `agy` exists
+  but cannot start. A missing `agy` still shows as unavailable.
 - Cancelling a commit or branch review while its temporary checkout is being created no
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the

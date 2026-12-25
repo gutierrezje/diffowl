@@ -913,6 +913,44 @@ describe("diffowl CLI", () => {
     expect(status.stdout).not.toContain("diffowl hook install");
   });
 
+  it.runIf(process.platform === "win32")(
+    "explains a rejected agy override without failing the active backend",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-override-");
+      const result = await execa(process.execPath, [cliPath, "backend"], {
+        cwd: repo,
+        env: { DIFFOWL_ANTIGRAVITY_EXECUTABLE: ".\\agy.exe" },
+      });
+      expect(result.stdout).toContain("Current backend: OpenCode");
+      expect(result.stdout).toContain("Antigravity runtime: unavailable");
+      expect(result.stdout).toContain("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "explains why an installed agy with a missing interpreter cannot review",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-interpreter-");
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
+      tempDirs.push(home);
+      const executable = join(home, "agy");
+      await writeFile(executable, "#!/missing-diffowl-interpreter\n", { mode: 0o755 });
+      await stageCodeChange(repo);
+      const result = await execa(
+        process.execPath,
+        [cliPath, "review", "--staged", "--backend", "antigravity", "--model", "gemini-neon-high"],
+        {
+          cwd: repo,
+          env: { HOME: home, TMPDIR: home, DIFFOWL_ANTIGRAVITY_EXECUTABLE: executable },
+          reject: false,
+        },
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("interpreter or dynamic loader");
+    },
+  );
+
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails when a runtime check leaves its workspace behind, after listing every backend",
