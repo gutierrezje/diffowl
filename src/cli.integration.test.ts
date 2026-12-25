@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
+import { windowsSystemTool } from "./opencode/windows-tools.js";
 import { antigravityTemporaryRoot, removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
@@ -3517,7 +3518,29 @@ await import(${JSON.stringify(pathToFileURL(fixture).href)});
 `,
     { mode: 0o755 },
   );
-  return executable;
+  return process.platform === "win32" ? createNativeWrapper(executable) : executable;
+}
+
+// DiffOwl starts only native programs as Antigravity on Windows.
+async function createNativeWrapper(script: string): Promise<string> {
+  const wrapper = join(dirname(script), "agy.exe");
+  const source = `using System; using System.Diagnostics;
+    public static class Wrapper {
+      public static int Main() {
+        string line = Environment.CommandLine;
+        string rest = line.Substring(line.IndexOf('"', 1) + 1);
+        var start = new ProcessStartInfo(@"${process.execPath}", '"' + @"${script}" + '"' + rest);
+        start.UseShellExecute = false;
+        using (var node = Process.Start(start)) { node.WaitForExit(); return node.ExitCode; }
+      }
+    }`;
+  await execa(windowsSystemTool("powershell"), [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `Add-Type -OutputType ConsoleApplication -OutputAssembly '${wrapper.replaceAll("'", "''")}' -TypeDefinition @'\n${source}\n'@`,
+  ]);
+  return wrapper;
 }
 
 async function stageCodeChange(repo: string): Promise<void> {

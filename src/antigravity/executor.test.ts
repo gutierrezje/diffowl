@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as repositoryGuard from "../codex/repository-guard.js";
 import { DiffOwlConfigSchema } from "../config.js";
 import { openStagedIndex } from "../git/diff.js";
@@ -14,13 +14,13 @@ import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
 import { antigravityTemporaryRoot } from "../test/helpers.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import * as runtime from "./runtime.js";
-import * as windowsProcesses from "./windows-processes.js";
+import * as windowsJob from "./windows-job.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
 const temporaryRoot = antigravityTemporaryRoot();
-// Starting processes is slower on Windows, and each command adds a descendant check.
+// Starting processes is slower on Windows.
 const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
 vi.setConfig({ testTimeout: WINDOWS ? 90_000 : 5_000 });
@@ -31,7 +31,33 @@ async function stagedSnapshot(root: string) {
   return loadReviewSnapshot(root, { kind: "staged" }, { indexFile: index.path });
 }
 
+// The launcher takes about a second for each command and does not affect how a review is judged.
+// The tests that call useWindowsJob run whole reviews with it.
+beforeEach(() => {
+  if (WINDOWS) vi.spyOn(windowsJob, "windowsJobCommand").mockImplementation((command) => command);
+});
+
+function useWindowsJob(): void {
+  if (WINDOWS) vi.mocked(windowsJob.windowsJobCommand).mockRestore();
+}
+
+/** Makes DiffOwl unable to confirm that the review command's processes stopped. */
+function failProcessCleanup() {
+  const { runCommand } = runtime;
+  const failure = new Error("synthetic cleanup failure.");
+  return vi.spyOn(runtime, "runCommand").mockImplementation(async (...args) => {
+    const isReview = args[6] !== undefined;
+    if (!isReview) return runCommand(...args);
+    const error = await runCommand(...args).then(
+      () => failure,
+      (cause: Error) => cause,
+    );
+    throw new runtime.AntigravityCleanupError(error, failure);
+  });
+}
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   vi.unstubAllEnvs();
 });
@@ -46,6 +72,7 @@ describe("Antigravity review executor", () => {
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
+    useWindowsJob();
     const setup = await repository();
     const evidence = join(setup.root, "request.json");
     vi.stubEnv("MOCK_AGY_MODE", "signed-out");
@@ -511,7 +538,7 @@ describe("Antigravity review executor", () => {
         { MOCK_AGY_EVIDENCE: path },
         {
           signal: controller.signal,
-          timeout: (termination === "timeout" ? 3 : 5) * (WINDOWS ? 6 : 1),
+          timeout: (termination === "timeout" ? 3 : 5) * (WINDOWS ? 2 : 1),
         },
       );
       const outcome = pending.catch((error: Error) => error);
@@ -535,6 +562,7 @@ describe("Antigravity review executor", () => {
   );
 
   it("honors cancellation before starting and while the CLI is active", async () => {
+    useWindowsJob();
     const setup = await repository();
     await expect(run(setup, "success", {}, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
       ReviewCancelledError,
@@ -561,16 +589,12 @@ describe("Antigravity review executor", () => {
     }
   });
 
-  it.runIf(WINDOWS).each(["tool", "hang"])(
+  it.each(["tool", "hang"])(
     "reports failed process cleanup along with why a %s review stopped",
     async (mode) => {
       const setup = await repository();
       const controller = new AbortController();
-      const spy = vi
-        .spyOn(windowsProcesses, "stopWindowsDescendants")
-        .mockResolvedValueOnce(false)
-        .mockResolvedValueOnce(false)
-        .mockRejectedValue(new Error("synthetic cleanup failure"));
+      const spy = failProcessCleanup();
       const options: Parameters<typeof run>[3] = { signal: controller.signal };
       if (mode === "hang") options.onProgress = () => controller.abort();
       try {
@@ -587,13 +611,9 @@ describe("Antigravity review executor", () => {
     },
   );
 
-  it.runIf(WINDOWS)("reports failed process cleanup along with a changed repository", async () => {
+  it("reports failed process cleanup along with a changed repository", async () => {
     const setup = await repository();
-    const spy = vi
-      .spyOn(windowsProcesses, "stopWindowsDescendants")
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(false)
-      .mockRejectedValue(new Error("synthetic cleanup failure."));
+    const spy = failProcessCleanup();
     const remove = vi
       .spyOn(runtime, "removeAntigravityWorkspace")
       .mockRejectedValue(new Error("synthetic removal failure."));
@@ -609,27 +629,22 @@ describe("Antigravity review executor", () => {
     }
   });
 
-  it.runIf(WINDOWS)(
-    "keeps a failed process cleanup when the review is cancelled during workspace removal",
-    async () => {
-      const setup = await repository();
-      const controller = new AbortController();
-      const stop = vi
-        .spyOn(windowsProcesses, "stopWindowsDescendants")
-        .mockRejectedValue(new Error("synthetic cleanup failure"));
-      const remove = vi
-        .spyOn(runtime, "removeAntigravityWorkspace")
-        .mockImplementation(async () => controller.abort());
-      try {
-        await expect(
-          run(setup, "success", {}, { signal: controller.signal }),
-        ).rejects.toMatchObject({ message: expect.stringContaining("synthetic cleanup failure") });
-      } finally {
-        stop.mockRestore();
-        remove.mockRestore();
-      }
-    },
-  );
+  it("keeps a failed process cleanup when the review is cancelled during workspace removal", async () => {
+    const setup = await repository();
+    const controller = new AbortController();
+    const stop = failProcessCleanup();
+    const remove = vi
+      .spyOn(runtime, "removeAntigravityWorkspace")
+      .mockImplementation(async () => controller.abort());
+    try {
+      await expect(run(setup, "success", {}, { signal: controller.signal })).rejects.toMatchObject({
+        message: expect.stringContaining("synthetic cleanup failure"),
+      });
+    } finally {
+      stop.mockRestore();
+      remove.mockRestore();
+    }
+  });
 
   it("reports a workspace that cannot be removed along with why the review stopped", async () => {
     const setup = await repository();
@@ -658,6 +673,7 @@ describe("Antigravity review executor", () => {
   });
 
   it("stops a descendant left behind by the CLI", async () => {
+    useWindowsJob();
     const setup = await repository();
     const evidence = join(setup.root, "pid");
     try {

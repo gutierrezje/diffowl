@@ -17,7 +17,11 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
-import { CLEANUP_MS, stopWindowsDescendants } from "./windows-processes.js";
+import {
+  LAUNCH_FAILED_EXIT_CODE,
+  LEFT_RUNNING_EXIT_CODE,
+  windowsJobCommand,
+} from "./windows-job.js";
 
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 export const MISSING_EXECUTABLE =
@@ -126,8 +130,8 @@ export async function getInstalledAntigravityVersion(): Promise<string | null> {
   if (cwd === undefined) return null;
   // Runtime discovery needs neither the user's profile nor their sign-in.
   const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
-  // On Windows this includes the check for leftover processes, which can take 30 seconds.
-  const signal = AbortSignal.timeout(process.platform === "win32" ? 40_000 : 5_000);
+  // On Windows this includes the first PowerShell start, which can be slow on a busy machine.
+  const signal = AbortSignal.timeout(process.platform === "win32" ? 30_000 : 5_000);
   const result = await runCommand(undefined, ["--version"], cwd, env, signal).catch(
     (error: Error) => error,
   );
@@ -213,9 +217,16 @@ export async function runCommand(
 ) {
   signal.throwIfAborted();
   const windows = process.platform === "win32";
+  const direct = {
+    executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
+    args: [...(command?.prefixArgs ?? []), ...args],
+    env,
+  };
+  signal.throwIfAborted();
+  const launch = windows ? windowsJobCommand(direct) : direct;
   const childOptions = {
     cwd,
-    env,
+    env: launch.env,
     extendEnv: false,
     cancelSignal: signal,
     reject: false,
@@ -226,43 +237,14 @@ export async function runCommand(
     stderr: onLine ? ("ignore" as const) : ("pipe" as const),
   };
   if (input !== undefined) Object.assign(childOptions, { input });
-  const executable =
-    command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal));
-  signal.throwIfAborted();
-  const launchedAt = Date.now();
-  const child = execa(executable, [...(command?.prefixArgs ?? []), ...args], childOptions);
-  const startedAt = Date.now();
+  const child = execa(launch.executable, launch.args, childOptions);
   const completion = child.then((exit) => exit);
   void completion.catch(() => undefined);
-  let windowsCleanup: Promise<boolean> | undefined;
-  if (windows && child.pid !== undefined) {
-    const { pid } = child;
-    // Starts on exit, not when output ends: a leftover process can hold the output open.
-    windowsCleanup = new Promise((resolve) => {
-      child.once("exit", () => resolve(stopWindowsDescendants({ pid, launchedAt, startedAt })));
-    });
-    // A process that could not be stopped may never close the output, so stop reading it.
-    void windowsCleanup.catch((error: Error) => {
-      child.stdout.destroy(error);
-      child.stderr?.destroy(error);
-    });
-  }
   let stopping: Promise<unknown> | undefined;
   const stopGroup = () => {
     if (child.pid === undefined) return Promise.resolve();
-    if (windowsCleanup) {
-      child.kill("SIGKILL");
-      stopping ??= Promise.race([
-        windowsCleanup,
-        delay(CLEANUP_MS + 2_000, undefined, { ref: false }).then(() => {
-          throw new Error(
-            "Could not confirm Antigravity process shutdown. The check for leftover processes had not finished when the review had to stop.",
-          );
-        }),
-      ]);
-    } else {
-      stopping ??= stopProcessGroup(child.pid, completion);
-    }
+    if (windows) child.kill("SIGKILL");
+    stopping ??= windows ? confirmJobStopped(completion) : stopProcessGroup(child.pid, completion);
     return stopping;
   };
   let rejectAbort: () => void = () => undefined;
@@ -305,8 +287,10 @@ export async function runCommand(
       }
     }
     const exit = await Promise.race([completion, aborted]);
-    const left = windowsCleanup
-      ? await Promise.race([windowsCleanup, aborted])
+    if (windows && exit.exitCode === LAUNCH_FAILED_EXIT_CODE)
+      throw new Error(`Could not run Antigravity in a Windows job. ${exit.stderr ?? ""}`.trim());
+    const left = windows
+      ? exit.exitCode === LEFT_RUNNING_EXIT_CODE
       : child.pid !== undefined && processGroupAlive(child.pid);
     if (left) throw new Error("Antigravity left running descendants after exit.");
     signal.throwIfAborted();
@@ -329,6 +313,15 @@ export async function runCommand(
   } finally {
     signal.removeEventListener("abort", stop);
   }
+}
+
+// Windows stops the whole job when the launcher ends. The output closes only once no process has it.
+async function confirmJobStopped(completion: Promise<unknown>): Promise<void> {
+  const timeout = new AbortController();
+  const settled = () => timeout.abort();
+  void completion.then(settled, settled);
+  const expired = await delay(5_000, true, { signal: timeout.signal }).catch(() => false);
+  if (expired) throw new Error("Could not confirm Antigravity process shutdown.");
 }
 
 function processGroupAlive(pid: number): boolean {

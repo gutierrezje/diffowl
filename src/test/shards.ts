@@ -8,7 +8,7 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
  * only need to be roughly right: a stale number makes the shards uneven, never incomplete.
  */
 const FILE_SECONDS = new Map([
-  ["src/antigravity/executor.test.ts", 250],
+  ["src/antigravity/executor.test.ts", 90],
   ["src/cli.integration.test.ts", 140],
   ["src/review/context.test.ts", 130],
   ["src/review/readiness.test.ts", 116],
@@ -26,7 +26,6 @@ const FILE_SECONDS = new Map([
   ["src/cursor/worker.test.ts", 19],
   ["src/review/readiness.merges.test.ts", 19],
   ["src/eval/identity-runner.test.ts", 17],
-  ["src/antigravity/windows-processes.test.ts", 16],
   ["src/git/reachability.test.ts", 15],
   ["src/experiments/codex-app-server/spike.test.ts", 14],
   ["src/codex/repository-guard.test.ts", 11],

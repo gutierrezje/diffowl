@@ -58,7 +58,7 @@ The model can be an alias such as `sonnet` or a full model ID. See the [Claude a
 
 ### Antigravity
 
-Antigravity reviews require a trusted installation of `agy`. DiffOwl checks that the CLI left nothing running before it accepts a review. On macOS and Linux it checks the CLI’s process group, so it cannot track helpers that detach into a separate session. On Windows it looks for processes the CLI started, which adds one or two seconds for each `agy` command, usually three per review. It cannot track a helper there once the process that started it has exited.
+Antigravity reviews require a trusted installation of `agy`. DiffOwl checks that the CLI left nothing running before it accepts a review. On macOS and Linux it checks the CLI’s process group, so it cannot track helpers that detach into a separate session. On Windows it runs the CLI in a Job Object, so Windows tracks every process the CLI starts and stops them all when the command ends or you cancel. This adds about a second for each `agy` command, usually three per review. A helper that a Windows service starts for the CLI, such as a scheduled task, is not tracked.
 
 On Windows, the directory that contains `agy.exe` must be on `PATH`, or `DIFFOWL_ANTIGRAVITY_EXECUTABLE` must hold the full path of that file. DiffOwl runs that file directly and does not use a wrapper such as `agy.cmd`, even if `agy` works in your terminal.
 

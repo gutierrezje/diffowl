@@ -12,9 +12,8 @@ import {
   removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
-import * as windowsProcesses from "./windows-processes.js";
 
-// Each command on Windows also starts PowerShell to look for leftover processes.
+// Each command on Windows runs under a PowerShell launcher.
 // The first start can take many seconds on a busy machine.
 if (process.platform === "win32") vi.setConfig({ testTimeout: 60_000 });
 
@@ -89,7 +88,8 @@ describe("streamed Antigravity commands", () => {
       ),
     ).rejects.toBe(reason);
     expect(pids).toHaveLength(2);
-    expect(pids.filter(isRunning)).toEqual([]);
+    // Windows can take a moment to finish removing a stopped process.
+    await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([]), { timeout: 5_000 });
   }, 30_000);
 
   it("stops processes that a child starts while it is being stopped", async () => {
@@ -134,94 +134,27 @@ describe("streamed Antigravity commands", () => {
     }
   }, 30_000);
 
+  // On other systems the output stays open until the review is cancelled.
   it.runIf(process.platform === "win32")(
-    "reports a leftover process that holds the output open without waiting for the limit",
+    "stops and reports a helper that holds the output open after its own parent exited",
     async () => {
-      const script = `require("node:child_process").spawn(process.execPath,
-        ["-e", "setInterval(() => {}, 1000)"],
-        { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
-      // Node's clock can run behind the one that Windows uses for process creation times.
-      const { now } = Date;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() - 1_000);
-      const cleanup = vi.spyOn(windowsProcesses, "stopWindowsDescendants");
-      try {
-        const command = runCommand(
-          { executable: process.execPath },
-          ["-e", script],
-          process.cwd(),
-          antigravityEnvironment(),
-          AbortSignal.timeout(40_000),
-          undefined,
-          async () => undefined,
-        );
-        await expect(command).rejects.toThrow("left running descendants after exit");
-      } finally {
-        clock.mockRestore();
-        // Says whether cleanup missed the process if this fails.
-        expect(await cleanup.mock.results[0]?.value).toBe(true);
-        cleanup.mockRestore();
-      }
+      const start = (script: string) => `const child = require("node:child_process").spawn(
+        process.execPath, ["-e", ${JSON.stringify(script)}],
+        { stdio: ["ignore", "inherit", "ignore"], detached: true });`;
+      const helper = "console.log(process.pid); setInterval(() => {}, 1000)";
+      const middle = `${start(helper)} child.unref();`;
+      let pid = 0;
+      await expect(
+        run(
+          `${start(middle)} child.on("exit", () => setTimeout(() => process.exit(), 500));`,
+          async (line) => {
+            pid = Number(line);
+          },
+        ),
+      ).rejects.toThrow("left running descendants after exit");
+      expect(pid).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: 5_000 });
     },
-    60_000,
-  );
-
-  it.runIf(process.platform === "win32")(
-    "reports a failed cleanup while a leftover process still holds the output open",
-    async () => {
-      const failure = new Error("synthetic cleanup failure");
-      const spy = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(failure);
-      const script = `const child = require("node:child_process").spawn(process.execPath,
-        ["-e", "setInterval(() => {}, 1000)"],
-        { stdio: ["ignore", "inherit", "inherit"], detached: true });
-        child.unref();
-        require("node:fs").writeFileSync(process.argv[1], String(child.pid));`;
-      const directory = await mkdtemp(join(tmpdir(), "agy-runtime-test-"));
-      try {
-        for (const onLine of [undefined, async () => undefined]) {
-          const log = join(directory, "pid");
-          await expect(
-            runCommand(
-              { executable: process.execPath },
-              ["-e", script, log],
-              process.cwd(),
-              antigravityEnvironment(),
-              AbortSignal.timeout(8_000),
-              undefined,
-              onLine,
-            ),
-          ).rejects.toMatchObject({ message: failure.message, errors: [failure] });
-          process.kill(Number(await readFile(log, "utf8")));
-        }
-      } finally {
-        spy.mockRestore();
-        await rm(directory, { recursive: true, force: true, maxRetries: 5 });
-      }
-    },
-  );
-
-  it.runIf(process.platform === "win32")(
-    "limits the wait when it is cancelled while checking for leftover processes",
-    async () => {
-      const controller = new AbortController();
-      const spy = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockImplementation(() => {
-        setTimeout(() => controller.abort(new Error("cancelled")), 500);
-        return new Promise(() => {});
-      });
-      try {
-        await expect(
-          runCommand(
-            { executable: process.execPath },
-            ["-e", "0"],
-            process.cwd(),
-            antigravityEnvironment(),
-            controller.signal,
-          ),
-        ).rejects.toThrow(/^cancelled Cleanup failed: Could not confirm/);
-      } finally {
-        spy.mockRestore();
-      }
-    },
-    20_000,
   );
 
   it("aborts when a descendant keeps stdout open after the command exits", async () => {
@@ -261,7 +194,7 @@ describe("streamed Antigravity commands", () => {
   });
 });
 
-it("reports a version check that leaves its workspace or a process behind", async () => {
+it("reports a version check that leaves its workspace behind", async () => {
   const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
   for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
   vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
@@ -270,20 +203,61 @@ it("reports a version check that leaves its workspace or a process behind", asyn
   syncBuiltinESMExports();
   try {
     await expect(getInstalledAntigravityVersion()).rejects.toBe(removalError);
-    if (process.platform === "win32") {
-      const cleanup = new Error("synthetic cleanup failure");
-      const stop = vi.spyOn(windowsProcesses, "stopWindowsDescendants").mockRejectedValue(cleanup);
-      await expect(getInstalledAntigravityVersion()).rejects.toMatchObject({
-        cleanupMessage: `${cleanup.message} ${removalError.message}`,
-      });
-      stop.mockRestore();
-    }
   } finally {
     remove.mockRestore();
     syncBuiltinESMExports();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+describe("a command", () => {
+  const execute = (executable: string, args: string[], env: NodeJS.ProcessEnv, input?: string) =>
+    runCommand({ executable }, args, process.cwd(), env, AbortSignal.timeout(40_000), input);
+
+  it("gets its exact arguments, input and environment, and returns its exit code", async () => {
+    const args = [
+      "",
+      "a b",
+      'q"q',
+      "end\\",
+      "end \\",
+      'b\\"x',
+      "é🐥",
+      "$env:PATH `n 'x'",
+      "%PATH%",
+      "a\nb",
+    ];
+    const input = "é\r\n🐥\0".repeat(100_000);
+    const env = antigravityEnvironment();
+    const result = await execute(
+      process.execPath,
+      [
+        "-e",
+        `const input = require("node:fs").readFileSync(0, "utf8");
+         console.log(JSON.stringify({ args: process.argv.slice(1), input, env: process.env }));
+         process.exitCode = 7;`,
+        "--",
+        ...args,
+      ],
+      env,
+      input,
+    );
+    expect(result).toMatchObject({ failed: true, exitCode: 7 });
+    const seen = JSON.parse(result.stdout);
+    expect(seen.args).toEqual(args);
+    expect(seen.input === input).toBe(true);
+    expect(seen.env).toMatchObject(env);
+    // PowerShell adds this to its own environment.
+    expect(seen.env).not.toHaveProperty("PSModulePath");
+  });
+
+  it.runIf(process.platform === "win32")("says why Windows could not start it", async () => {
+    const missing = join(tmpdir(), "missing", "agy.exe");
+    await expect(execute(missing, [], antigravityEnvironment())).rejects.toThrow(
+      /^Could not run Antigravity in a Windows job\. \S/,
+    );
+  });
 });
 
 it.runIf(process.platform === "win32")("starts only the native executable on Windows", async () => {
