@@ -142,6 +142,12 @@ describe("eval command parsing", () => {
 });
 
 describe("selectEvalCases", () => {
+  it("refuses to run a suite that has no cases yet", () => {
+    expect(() => selectEvalCases({ dir: "history", version: "empty", cases: [] }, [])).toThrow(
+      /No eval cases found under history/,
+    );
+  });
+
   it("returns all cases when no ids are provided", async () => {
     const corpus = await loadEvalCorpus(corpusDir);
     expect(selectEvalCases(corpus, [])).toHaveLength(corpus.cases.length);

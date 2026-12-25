@@ -269,7 +269,9 @@ async function runReviewForMaterializedCase(
   startedAt: number,
 ): Promise<EvalTrialResult> {
   const { config, executor } = resolveEvalRunnerConfig(
-    await loadConfigFromRoot(materialized.workDir),
+    evalCase.source.kind === "history"
+      ? evalCase.source.config
+      : await loadConfigFromRoot(materialized.workDir),
     options,
     dependencies,
   );

@@ -151,6 +151,9 @@ export function parseEvalCliOptions(cwd: string, raw: RawEvalCliOptions): Parsed
 }
 
 export function selectEvalCases(corpus: EvalCorpus, caseIds: string[]): EvalCase[] {
+  if (corpus.cases.length === 0) {
+    throw new Error(`No eval cases found under ${corpus.dir}.`);
+  }
   if (caseIds.length === 0) {
     return corpus.cases;
   }
@@ -188,7 +191,7 @@ export async function runEvalCommand(
   try {
     const corpus = await deps.loadCorpus(options.corpusDir);
     const cases = selectEvalCases(corpus, options.caseIds);
-    const config = await deps.loadConfig(cwd);
+    const config = corpus.pinnedConfig ?? (await deps.loadConfig(cwd));
     const runnerOptions: EvalRunnerOptions = { trials: options.trials };
     if (options.backend) {
       runnerOptions.backend = options.backend;

@@ -30,7 +30,7 @@ function makeExpected(
 }
 
 function makeEvalCase(overrides: Partial<EvalCase>): EvalCase {
-  const patchPath = overrides.patchPath ?? "/tmp/case/change.patch";
+  const patchPath = "/tmp/case/change.patch";
   const expected = overrides.expected ?? [];
   return {
     id: "test-case",
@@ -41,8 +41,7 @@ function makeEvalCase(overrides: Partial<EvalCase>): EvalCase {
     expected,
     tags: [],
     dir: "/tmp/case",
-    baseDir: "/tmp/case/base",
-    patchPath,
+    source: { kind: "patch", baseDir: "/tmp/case/base" },
     steps: overrides.steps ?? [{ patchPath, expected }],
     ...overrides,
   };
@@ -182,7 +181,6 @@ describe("scoreEvalTrial", () => {
     const patchPath = "/tmp/case/step-1.patch";
     const evalCase = makeEvalCase({
       expected: [],
-      patchPath,
       steps: [
         {
           patchPath,

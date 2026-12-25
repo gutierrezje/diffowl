@@ -62,8 +62,7 @@ describe("loadEvalCase", () => {
         continue;
       }
       expect(evalCase.steps, evalCase.id).toHaveLength(1);
-      expect(evalCase.steps[0]?.patchPath).toBe(evalCase.patchPath);
-      expect(evalCase.patchPath).toBe(join(evalCase.dir, "change.patch"));
+      expect(evalCase.steps[0]?.patchPath).toBe(join(evalCase.dir, "change.patch"));
       expect(evalCase.steps[0]?.expected).toEqual(evalCase.expected);
     }
   });
@@ -268,6 +267,14 @@ describe("loadEvalCorpus", () => {
 });
 
 describe("corpus manifest", () => {
+  it("pins the history suite independently of the seeded corpus", async () => {
+    const historyDir = join(import.meta.dirname, "../../eval/history");
+    const manifest = await loadCorpusManifest(
+      join(import.meta.dirname, "../../eval/history-manifest.json"),
+    );
+    await assertCorpusMatchesManifest(historyDir, manifest);
+  });
+
   it("matches the pinned eval/corpus-manifest.json", async () => {
     const manifestPath = join(import.meta.dirname, "../../eval/corpus-manifest.json");
     const manifest = await loadCorpusManifest(manifestPath);
@@ -330,14 +337,14 @@ describe("corpus expectation contract", () => {
 
 describe("hashCase", () => {
   it("hashes case metadata and patch independently", async () => {
-    const hashes = await hashCase(join(corpusDir, "missing-validation"));
+    const hashes = await hashCase(await loadEvalCase(join(corpusDir, "missing-validation")));
     expect(hashes.caseJsonHash).toMatch(/^[a-f0-9]{64}$/);
     expect(hashes.patchHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it("hashes multi-step cases without change.patch", async () => {
     const caseDir = await createMultiStepCase();
-    const hashes = await hashCase(caseDir);
+    const hashes = await hashCase(await loadEvalCase(caseDir));
     expect(hashes.caseJsonHash).toMatch(/^[a-f0-9]{64}$/);
     expect(hashes.patchHash).toMatch(/^[a-f0-9]{64}$/);
   });
@@ -373,7 +380,6 @@ describe("applyMaterializedEvalCaseStep", () => {
     const singleStep = {
       ...evalCase,
       steps: [evalCase.steps[0]!],
-      patchPath: evalCase.steps[0]!.patchPath,
     };
     const materialized = await materializeEvalCaseRepo(singleStep);
     tempDirs.push(materialized.workDir);
