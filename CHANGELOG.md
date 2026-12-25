@@ -24,6 +24,9 @@ increments that may include backward-compatible features and fixes.
 - `diffowl backend` now says why it cannot check an installed `agy`, for example when the
   temporary directory has agent configuration in a parent. It previously reported
   Antigravity as unavailable.
+- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
+  without writing an untracked file that blocks `diffowl readiness`. Running
+  `diffowl init` or completing interactive first-time setup still creates the file.
 
 ## [0.7.0] - 2026-12-24
 
