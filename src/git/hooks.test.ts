@@ -137,6 +137,23 @@ describe("installHook", () => {
     await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
   });
 
+  it.each(["exec >>hook.log 2>&1", "exec 3>&1", "exec &>hook.log", "exec </dev/null"])(
+    "keeps the managed section after %s, which only redirects",
+    async (redirect) => {
+      const root = await createGitRepo();
+      const hookPath = join(root, ".git", "hooks", "post-commit");
+      await mkdir(dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, `#!/bin/bash\n${redirect}\n`, "utf-8");
+      process.chdir(root);
+
+      await installHook();
+
+      const hook = await readFile(hookPath, "utf-8");
+      expect(hook.indexOf("# diffowl-managed")).toBeGreaterThan(hook.indexOf(redirect));
+      await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
+    },
+  );
+
   it("uses a relative core.hooksPath for install, status, and uninstall", async () => {
     const root = await createGitRepo();
     await execa("git", ["config", "core.hooksPath", ".githooks"], { cwd: root });

@@ -430,11 +430,14 @@ function insertManagedSection(base: string, section: string): string {
   return `${beforeExit}\n\n${section}${lines.slice(exit).join("\n")}\n`;
 }
 
-/** Index of an `exit` or `exec` that always ends the script, or -1. Nothing after it runs. */
+/**
+ * Index of an `exit` or `exec` that always ends the script, or -1. Nothing after it runs. An `exec`
+ * that only redirects output does not end the script.
+ */
 function finalExitIndex(lines: string[]): number {
   const code = lines.flatMap((line, index) => (/^\s*(?:#|$)/.test(line) ? [] : [index]));
   const [previous, last] = code.length > 1 ? code.slice(-2) : [undefined, code[0]];
-  if (last === undefined || !/^(?:exit|exec)\b/.test(lines[last] ?? "")) return -1;
+  if (last === undefined || !/^(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? "")) return -1;
   // After `test … &&` or a line continuation, it is part of the previous command.
   const continued = previous !== undefined && /(?:&&|\||\\)\s*$/.test(lines[previous] ?? "");
   return continued ? -1 : last;
