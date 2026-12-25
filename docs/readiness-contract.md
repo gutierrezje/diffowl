@@ -248,7 +248,48 @@ Version 1 preserves its count and cannot record a lifecycle disposition for an
 untracked concern; a later omission does not clear that blocker.
 Finding relevance includes merged side-branch commits, while coverage repairs
 follow the first-parent chain. Absence from a later review never resolves a
-finding.
+finding, and neither does rewriting the commit it was reported on.
+
+### Findings from rewritten commits
+
+An amend, rebase, or squash replaces the reviewed commits, so their findings are
+no longer in the branch's history. Such a finding still blocks when the branch
+still has what it flagged. Every worktree shares the ledger, so the replaced
+commit can also belong to another branch. Readiness decides from content, in this
+order, and only for unresolved warnings and errors that no review of the current
+history reported:
+
+1. If the flagged file is unchanged on the branch, the finding does not apply. If
+   the file is missing at `HEAD`, readiness follows Git's rename detection from the
+   reviewed commit.
+2. If the quoted code is in the file at `HEAD` and not at the merge base, the
+   branch itself adds the flagged code, and the finding blocks. This needs no
+   access to the old commit.
+3. If the quote was in the file at the reviewed commit and is gone at `HEAD`, the
+   flagged code was removed or edited, and the finding does not block.
+4. Otherwise the quote cannot place the finding: the merge base has that code too,
+   or the review quoted removed or abridged lines. The finding blocks when the
+   branch still makes at least half of the reviewed change to that file, counted
+   in added and removed lines. Unrelated branches can share a few generic lines.
+
+Matching a quote ignores case, whitespace, line breaks, and trailing commas, so a
+formatter does not clear a finding. A concern that quoted no code has no file to
+check. It blocks while the branch still makes the whole change its review read, so
+rewording or rebasing does not clear it and editing that change does.
+
+When only such findings explain a `finding-blocked` result, or add to it, the
+diagnostic names each one with its file and reviewed commit. Coverage is unchanged:
+a rewritten branch still needs a new branch review.
+
+Limits. Step 4 needs the old commit, so if Git has deleted it, the finding stops
+blocking. By then, code that the base also has cannot be told apart from
+another branch's old finding. Code that moved to another file counts as removed
+unless Git detects a rename. An edit to the quoted code during a rewrite clears
+the finding here even if the edit does not fix it; the new review the rewrite
+requires reads the edited code. This rule changes neither review input nor policy,
+so the review policy version stays the same.
+
+### Finding results and dispositions
 
 Version 1 adds `blocking_findings` without changing the counts or the readiness
 decision. It lists each blocking finding with a durable ID once as
@@ -306,7 +347,7 @@ successful result.
 | Review queued or running for relevant work                          | review-pending           | wait and query again                        | 1    |
 | Relevant attempt failed without a later successful replacement      | review-failed            | inspect failure and retry                   | 1    |
 | Local Git changes                                                   | dirty-worktree           | commit or restore local changes             | 1    |
-| Unhandled actionable findings                                       | finding-blocked          | inspect and disposition findings            | 1    |
+| Unhandled actionable findings, including from rewritten commits     | finding-blocked          | inspect and disposition findings            | 1    |
 | Complete compatible current coverage, clean checkout, no blockers   | ready                    | hand off                                    | 0    |
 | Git, config, SQLite, or runtime-state read failure                  | operational-error        | repair the named dependency                 | 2    |
 | Older database schema                                               | operational-error        | explicitly migrate with a write command     | 2    |

@@ -38,6 +38,7 @@ const FindingRowSchema = z.object({
   title: z.string(),
   file: z.string(),
   line: z.number().int(),
+  evidence: z.string().nullable(),
   observationId: z.number().int(),
   reviewId: z.string(),
   eventId: z.number().int().nullable(),
@@ -68,7 +69,7 @@ export function readReadinessEvidence(db: SqliteDatabase) {
         };
       }),
     findings: db
-      .prepare(`SELECT f.id, f.status, obs.severity, obs.title, obs.file, obs.line, obs.id AS observationId, obs.review_id AS reviewId,
+      .prepare(`SELECT f.id, f.status, obs.severity, obs.title, obs.file, obs.line, obs.evidence, obs.id AS observationId, obs.review_id AS reviewId,
       lifecycle.eventId, event.reason AS statusReason, o.head_commit AS headCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
       LEFT JOIN (

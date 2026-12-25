@@ -46,6 +46,10 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- `diffowl readiness` no longer drops an unresolved finding when you amend, rebase, or squash
+  the commit it was reported on. If the next review missed the defect, the branch could
+  report `ready` with the flagged code still in it. The finding now blocks until you resolve
+  it or the flagged code leaves the branch, and the output names the replaced commit.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
   saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
   when Git tracks it. If you committed yours on purpose, choose your backend and model again.
