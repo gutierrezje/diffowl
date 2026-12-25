@@ -16,7 +16,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl backend`       | View or change the local review backend                               |
 | `diffowl model`         | View or change the model for the selected backend                     |
 | `diffowl reasoning`     | View or change reasoning for the selected model                       |
-| `diffowl cursor`        | Sign in to the Cursor SDK and list its models                         |
+| `diffowl cursor`        | Sign in to Grok Build and list models and reasoning options           |
 | `diffowl hook`          | Manage the post-commit hook                                           |
 | `diffowl agent-hook`    | Manage agent client session hooks                                     |
 | `diffowl server`        | Manage the local OpenCode server                                      |
@@ -325,7 +325,7 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 
 - **Codex** checks the visible account catalog for a native name or the newest stable version in that line. A newer Sol release cannot change `luna`. Explicit IDs such as `gpt-6-luna` stay pinned.
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
-- **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
+- **Grok Build (Cursor SDK)** checks the account catalog for an exact ID, then a unique alias. A bare name such as `grok` can also select the latest stable version in that line. If an alias names several models, use an ID from `diffowl cursor models`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
 - **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. Other catalog examples include `gemini-4-carbon-high` and `gemini-helium-high`. You can also pair `gemini-helium` with `diffowl reasoning high`.
 
@@ -335,7 +335,9 @@ If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a fa
 
 Reasoning variants are backend-native names, not a shared DiffOwl scale. A model can offer `low` and `high`, `thinking`, one value, or none. DiffOwl never translates one backend's names into another's. With no preference saved, the backend default applies.
 
-A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode or Codex metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
+A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode, Codex, or Grok Build metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
+
+For Grok Build, `diffowl cursor models` lists the efforts available on your account. If several variants offer the requested effort, DiffOwl prefers one without Max mode, then one without Fast mode. A plan with a single variant uses that variant’s parameters.
 
 When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl prints a warning before the review starts. It does not lower the reasoning or extend the deadline. To give a slow review more time, raise `timeout` in `.diffowl.yml`.
 
@@ -343,15 +345,17 @@ DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for 
 
 ## Backend tool policies
 
-[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB of distinct Git blobs. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups. Shallow reviews skip these requests.
+[Grok Build](how-to.md#cursor) and [Antigravity](how-to.md#antigravity) can explore only the reviewed Git snapshot. Staged reviews use the pinned index, so an unstaged edit cannot change a tool’s answer. Shallow reviews disable exploration.
 
-In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
+At default depth, DiffOwl applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files, and files over 512 KiB. Each search covers up to 10,000 [eligible source files](../src/review/exploration.ts). In a partial clone, DiffOwl skips missing blobs. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
+
+Grok Build gets a read-only virtual filesystem with up to 8 MiB of distinct Git blobs at startup. Changed files take priority. It can read files, search text, match globs, and list directories within that snapshot. DiffOwl disables shell access, MCP, subagents, and ambient settings. If the repository guard detects a change during the review, DiffOwl rejects the result.
+
+Antigravity can request up to three batches of four reads or literal searches. Each batch can scan up to 64 MiB of distinct Git blobs. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups.
 
 The OpenCode backend allows only the read, grep, and glob tools at the default depth, and no tools at the shallow depth. DiffOwl rejects every OpenCode permission request.
 
 The Codex backend starts each review in a read-only sandbox with approvals denied and network access turned off. The [Codex adapter notes](../src/codex/README.md) have the details.
-
-The Cursor backend allows the read, search, glob, and directory-list tools. It turns off shell, MCP, subagents, and ambient project settings. If its repository guard sees a change during the review, DiffOwl rejects the review. This policy limits tools. It is not an operating-system sandbox, and it does not restrict which files the reviewer can read.
 
 The [Claude adapter notes](../src/claude/README.md) describe the Claude Code backend's policy.
 
