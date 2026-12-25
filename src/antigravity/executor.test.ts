@@ -18,6 +18,7 @@ import * as windowsJob from "./windows-job.js";
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
+const temporaryRoot = tmpdir();
 // Starting processes is slower on Windows.
 const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
@@ -730,8 +731,10 @@ describe("Antigravity review executor", () => {
 });
 
 async function repository() {
-  const root = await mkdtemp(join(tmpdir(), "diffowl-agy-test-"));
+  const root = await mkdtemp(join(temporaryRoot, "diffowl-agy-test-"));
   roots.push(root);
+  // Some tests make the removal of a workspace fail.
+  setTemporaryRoot(root);
   const directory = join(root, "repo");
   const home = join(root, "home");
   await mkdir(directory);

@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -433,12 +433,11 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
     // The CLI also loads from the directories that isolateWorkspace prepared around this one.
     const root = dirname(cwd);
     const git = join(root, ".git");
-    if (
-      (await readdir(root)).sort().join() !== ".git,home,work" ||
-      (await readdir(git)).sort().join() !== "HEAD,objects,refs" ||
-      (await readFile(join(git, "HEAD"), "utf8")) !== GIT_HEAD
-    )
-      throw changed;
+    const intact =
+      (await hasOnly(root, [".git", "home", "work"], [])) &&
+      (await hasOnly(git, ["objects", "refs"], ["HEAD"])) &&
+      (await lstat(join(git, "HEAD"))).size === GIT_HEAD.length;
+    if (!intact) throw changed;
     await checkGlobalCustomizations(join(root, "home")).catch(() => {
       throw changed;
     });
@@ -477,6 +476,18 @@ async function isolateWorkspace(root: string, home: string): Promise<string> {
   const workspace = join(root, "work");
   await mkdir(workspace);
   return workspace;
+}
+
+async function hasOnly(path: string, directories: string[], files: string[]): Promise<boolean> {
+  const entries = await readdir(path, { withFileTypes: true });
+  return (
+    entries.length === directories.length + files.length &&
+    entries.every((entry) =>
+      entry.isDirectory()
+        ? directories.includes(entry.name)
+        : entry.isFile() && files.includes(entry.name),
+    )
+  );
 }
 
 async function checkGlobalCustomizations(home: string): Promise<void> {
