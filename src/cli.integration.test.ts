@@ -853,6 +853,18 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
+  it("explains why it cannot install into a hook that is not a shell script", async () => {
+    const repo = await createRepo("diffowl-cli-hook-refusal-");
+    const hookPath = join(repo, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, "#!/usr/bin/env python3\n", "utf8");
+
+    const result = await execa("node", [cliPath, "hook", "install"], { cwd: repo, reject: false });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/^Cannot install DiffOwl hook: .+ from it instead\.$/);
+  });
+
   it("explains tracked and local Husky hook ownership during installation", async () => {
     const repo = await realpath(await createRepo("diffowl-cli-husky-install-"));
     const huskyInternalDir = join(repo, ".husky", "_");

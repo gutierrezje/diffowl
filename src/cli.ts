@@ -1448,7 +1448,12 @@ hookCmd
       process.exit(1);
     }
 
-    await installPostCommitHookFromCli();
+    try {
+      await installPostCommitHookFromCli();
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
   });
 
 hookCmd
