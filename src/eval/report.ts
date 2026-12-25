@@ -92,7 +92,7 @@ export async function buildEvalCaseResult(
   scoreOptions?: EvalScoreOptions,
   metricsOptions?: EvalMetricsOptions,
 ): Promise<EvalCaseResultV1> {
-  const hashes = await hashCase(bundle.evalCase.dir);
+  const hashes = await hashCase(bundle.evalCase);
   const entry: EvalCaseResultV1 = {
     id: bundle.evalCase.id,
     category: bundle.evalCase.category,

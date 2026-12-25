@@ -5,6 +5,7 @@ import { execa } from "execa";
 import type { ReviewTarget } from "../review/target.js";
 import { applyCasePatch, applyCaseStep, copyCaseBase } from "./corpus.js";
 import type { EvalCase } from "./case-types.js";
+import { checkoutHistorySource } from "./history.js";
 
 const CLEANUP_RETRIES = 5;
 const CLEANUP_RETRY_DELAY_MS = 100;
@@ -15,8 +16,16 @@ export interface MaterializedEvalCase {
 }
 
 export async function materializeEvalCaseRepo(evalCase: EvalCase): Promise<MaterializedEvalCase> {
-  const workDir = await mkdtemp(join(tmpdir(), `diffowl-eval-${evalCase.id}-`));
+  // History case names often describe the bug. Keep them out of the reviewer's working path.
+  const prefix =
+    evalCase.source.kind === "history" ? "diffowl-eval-" : `diffowl-eval-${evalCase.id}-`;
+  const workDir = await mkdtemp(join(tmpdir(), prefix));
   try {
+    if (evalCase.source.kind === "history") {
+      await checkoutHistorySource(evalCase.source, workDir);
+      return { workDir, target: { kind: "last-commit" } };
+    }
+
     await copyCaseBase(evalCase, workDir);
     await initEvalGitRepo(workDir);
     await commitEvalBaseline(workDir, `eval(${evalCase.id}): baseline`);
