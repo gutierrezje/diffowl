@@ -7,9 +7,12 @@ export const LAUNCH_FAILED_EXIT_CODE = 0x0d1f_f002;
 
 /** Comes before the launcher's own error, because the command writes to the same stream. */
 const ERROR_MARKER = "DIFFOWL_JOB_ERROR:";
+const ERROR_END = ":DIFFOWL_JOB_END";
 
 export function launcherError(stderr: string): string {
-  return stderr.split(ERROR_MARKER).slice(1).at(-1)?.trim() ?? "The launcher gave no reason.";
+  // Write-Error echoes the script before the message and adds diagnostics after it.
+  const message = stderr.split(ERROR_MARKER).slice(1).at(-1)?.split(ERROR_END)[0];
+  return message?.replace(/\s*\r?\n\s*/g, " ").trim() || "The launcher gave no reason.";
 }
 
 /** How long processes that are already exiting may outlive the command. */
@@ -99,7 +102,12 @@ ${LAUNCHER}
 '@
   $code = [DiffOwlJob]::Run()
 } catch {
-  [Console]::Error.WriteLine("${ERROR_MARKER}" + $_.Exception.GetBaseException().Message)
+  if ($ExecutionContext.SessionState.LanguageMode -eq 'ConstrainedLanguage') {
+    # The same policy that blocks Add-Type also blocks .NET method calls.
+    Write-Error -Message ("${ERROR_MARKER}" + $_.Exception.Message + "${ERROR_END}") -ErrorAction Continue
+  } else {
+    [Console]::Error.WriteLine("${ERROR_MARKER}" + $_.Exception.GetBaseException().Message)
+  }
   $code = ${LAUNCH_FAILED_EXIT_CODE}
 }
 exit $code`;
@@ -121,15 +129,14 @@ interface SpawnCommand {
 export function windowsJobCommand({ executable, args, cwd, env }: SpawnCommand): SpawnCommand {
   // The launcher keeps DiffOwl's environment, because PowerShell writes to the user's profile.
   const launcherEnv: NodeJS.ProcessEnv = {
-    ...process.env,
     DIFFOWL_JOB_FILE: executable,
     DIFFOWL_JOB_ARGUMENTS: args.map(quoteArgument).join(" "),
     DIFFOWL_JOB_DIRECTORY: cwd,
     PSModuleAnalysisCachePath: "NUL",
   };
-  // The launcher passes on everything with this prefix.
-  for (const name of Object.keys(process.env))
-    if (/^DIFFOWL_JOB_ENV_/i.test(name)) delete launcherEnv[name];
+  // Node passes only the first spelling of a Windows variable in sorted key order.
+  for (const [name, value] of Object.entries(process.env))
+    if (!/^(?:DIFFOWL_JOB_|PSModuleAnalysisCachePath$)/i.test(name)) launcherEnv[name] = value;
   for (const [name, value] of Object.entries(env)) launcherEnv[`DIFFOWL_JOB_ENV_${name}`] = value;
   const powershell = windowsSystemTool("powershell");
   return {

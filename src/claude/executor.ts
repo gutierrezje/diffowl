@@ -13,6 +13,7 @@ import {
   REVIEW_DOCUMENT_OUTPUT_SCHEMA,
   validateReviewDocument,
 } from "../review/document.js";
+import { processGroupExists, stopProcessTree } from "../process-tree.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { getClaudeExecutable } from "./runtime.js";
@@ -367,11 +368,11 @@ async function runAttempt(
     // After a stall this deadline can fire before an exit that already happened is delivered.
     await delay(25);
     forced = !exited;
-    if (forced && child.pid !== undefined) await killTree(child.pid);
+    if (forced && child.pid !== undefined) await stopProcessTree(child.pid);
     exit = await within(exitPromise, closeTimeoutMs);
   }
-  if (child.pid !== undefined && process.platform !== "win32" && isAlive(-child.pid)) {
-    await killTree(child.pid);
+  if (child.pid !== undefined && processGroupExists(child.pid)) {
+    await stopProcessTree(child.pid);
     throw new Error("Claude CLI left running descendants after exit.");
   }
   if (failure) throw failure;
@@ -416,39 +417,6 @@ async function within<T>(promise: PromiseLike<T>, ms: number): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-    // EPERM still proves the target exists. macOS also returns it for a group whose members are exiting.
-    if (error instanceof Error && "code" in error && error.code === "EPERM") return true;
-    throw error;
-  }
-}
-
-async function killTree(pid: number): Promise<void> {
-  if (process.platform === "win32") {
-    await execa("taskkill", ["/pid", String(pid), "/t", "/f"], {
-      reject: false,
-      timeout: 5_000,
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    return;
-  }
-  let killError: unknown;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    killError = error;
-  }
-  for (let attempt = 0; attempt < 10 && isAlive(-pid); attempt++) await delay(25);
-  // A refused signal matters only if the group outlives the time an exiting one needs to vanish.
-  if (killError && isAlive(-pid)) throw killError;
 }
 
 function claudeEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {

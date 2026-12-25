@@ -15,10 +15,12 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetSharedDiffOwlDirForTests } from "./git/state-root.js";
 import {
+  loadPublishPreferences,
   loadReviewPreferences,
   resetReviewBackendModel,
   resetReviewBackendPreference,
   resetReviewBackendReasoning,
+  savePublishPreferences,
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
@@ -70,6 +72,37 @@ describe("review preferences", () => {
     await expect(loadReviewPreferences()).resolves.toEqual(expected);
     expect(existsSync(local)).toBe(false);
     expect(existsSync(reviewers)).toBe(false);
+  });
+
+  it("keeps publishing choices apart from review choices", async () => {
+    const repo = await createRepo("diffowl-publish-preference-");
+    process.chdir(repo);
+    await expect(loadPublishPreferences()).resolves.toEqual({
+      auto: false,
+      includeFindings: false,
+    });
+
+    await savePublishPreferences({ auto: true });
+    await savePublishPreferences({ includeFindings: true });
+    await saveReviewBackendPreference("codex");
+    await resetReviewBackendPreference();
+    await expect(loadPublishPreferences()).resolves.toEqual({ auto: true, includeFindings: true });
+
+    // DiffOwl 0.7.0 rejects a file with this section, so turning both off removes it.
+    await savePublishPreferences({ auto: false, includeFindings: false });
+    await expect(
+      readFile(join(repo, ".git/diffowl/preferences.yml"), "utf8"),
+    ).resolves.not.toContain("publish");
+  });
+
+  it("still loads review choices when the publishing section is invalid", async () => {
+    const repo = await createRepo("diffowl-publish-preference-invalid-");
+    process.chdir(repo);
+    await saveReviewBackendPreference("codex");
+    const path = join(repo, ".git/diffowl/preferences.yml");
+    await writeFile(path, `${await readFile(path, "utf8")}publish:\n  auto: sometimes\n`);
+    await expect(loadReviewPreferences()).resolves.toMatchObject({ selectedBackend: "codex" });
+    await expect(loadPublishPreferences()).resolves.toMatchObject({ auto: false });
   });
 
   it("imports a model-only file as an explicit OpenCode selection", async () => {
