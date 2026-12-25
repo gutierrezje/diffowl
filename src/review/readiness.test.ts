@@ -692,14 +692,14 @@ describe("review readiness", () => {
   });
 
   it("covers a historical repair commit from the handoff checkout", async () => {
-    await pipelineReview();
+    await reviewBranch();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");
     await git("commit", "-am", "middle repair");
     const middle = await git("rev-parse", "HEAD");
     await writeFile(join(root, "price.ts"), "export const price = 14;\n");
     await git("commit", "-am", "tip repair");
     const tip = await git("rev-parse", "HEAD");
-    await pipelineReview([], { kind: "commit", ref: tip });
+    await reviewCommit(tip);
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "stale-coverage",
       coverage: { uncovered_commits: [middle] },
@@ -720,7 +720,7 @@ describe("review readiness", () => {
   });
 
   it("verifies a commit review while the author keeps editing and committing", async () => {
-    await pipelineReview();
+    await reviewBranch();
     await writeFile(join(root, "price.ts"), "export const price = 13;\n");
     await git("commit", "-am", "repair");
     const repair = await git("rev-parse", "HEAD");
@@ -743,7 +743,7 @@ describe("review readiness", () => {
     expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("work in progress\n");
 
     await rm(join(root, "notes.txt"));
-    await pipelineReview([], { kind: "commit", ref: await git("rev-parse", "HEAD") });
+    await reviewCommit(await git("rev-parse", "HEAD"));
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       result: "ready",
       coverage: {

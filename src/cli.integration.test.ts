@@ -24,7 +24,7 @@ import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
 import { windowsSystemTool } from "./opencode/windows-tools.js";
-import { antigravityTemporaryRoot, removeTempDir } from "./test/helpers.js";
+import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { formatReview } from "./review/formatter.js";
@@ -114,6 +114,13 @@ const ClaudeSettingsSchema = z.object({
 let tempDirs: string[] = [];
 
 describe("first-run setup CLI", () => {
+  async function createFirstRunRepo() {
+    const repo = await mkdtemp(join(tmpdir(), "diffowl-first-run-"));
+    tempDirs.push(repo);
+    await execa("git", ["init", "--initial-branch=main"], { cwd: repo });
+    return repo;
+  }
+
   it.each([
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
@@ -123,9 +130,7 @@ describe("first-run setup CLI", () => {
   ])(
     "honors explicit $backend selection without prompting or starting OpenCode",
     async ({ backend, model }) => {
-      const repo = await mkdtemp(join(tmpdir(), "diffowl-first-run-"));
-      tempDirs.push(repo);
-      await execa("git", ["init", "--initial-branch=main"], { cwd: repo });
+      const repo = await createFirstRunRepo();
       const result = await execa(
         process.execPath,
         [cliPath, "review", "--staged", "--backend", backend, "--model", model, "--format", "json"],
@@ -137,10 +142,44 @@ describe("first-run setup CLI", () => {
         review: { backend, requested_model: model, status: "skipped" },
       });
       expect(result.stderr).not.toContain("Querying available models");
-      expect(await readFile(join(repo, ".diffowl.yml"), "utf8")).toContain("timeout:");
+      expect(existsSync(join(repo, ".diffowl.yml"))).toBe(false);
       expect(existsSync(join(repo, ".diffowl", "server.pid"))).toBe(false);
       expect(existsSync(join(repo, ".git", "diffowl", "preferences.yml"))).toBe(false);
     },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "leaves a clean branch ready after a non-interactive review without project config",
+    async () => {
+      const repo = await createFirstRunRepo();
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+      await commitAll(repo, "base");
+      await execa("git", ["checkout", "-b", "feature"], { cwd: repo });
+      await stageCodeChange(repo);
+      await commitAll(repo, "change");
+
+      await execa(
+        process.execPath,
+        [cliPath, "review", "--base", "main", "--backend", "codex", "--model", "gpt-5-codex"],
+        {
+          cwd: repo,
+          env: {
+            DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+            MOCK_APP_SERVER_MODE: "output-schema-default",
+            MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+          },
+        },
+      );
+
+      expect((await execa("git", ["status", "--porcelain"], { cwd: repo })).stdout).toBe("");
+      const { stdout } = await execa(
+        process.execPath,
+        [cliPath, "readiness", "--base", "main", "--format", "json"],
+        { cwd: repo },
+      );
+      expect(JSON.parse(stdout)).toMatchObject({ result: "ready", worktree_clean: true });
+    },
+    30_000,
   );
 
   it("rejects non-terminal OpenCode setup before contacting or starting a server", async () => {
@@ -705,7 +744,7 @@ describe("diffowl CLI", () => {
   // Runs the CLI about a dozen times, which takes much longer on Windows.
   it("previews and runs a default-depth Antigravity alias through the CLI and the hook queue", async () => {
     const repo = await createRepo("diffowl-cli-agy-");
-    const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+    const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
     tempDirs.push(home);
     const dir = join(repo, ".diffowl");
     const evidence = join(home, "review.json");
@@ -856,12 +895,30 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("Claude runtime:");
   });
 
+  it("explains what to do about a hook that is not a shell script", async () => {
+    const repo = await createRepo("diffowl-cli-hook-refusal-");
+    const hookPath = join(repo, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, "#!/usr/bin/env python3\n", "utf8");
+
+    const result = await execa("node", [cliPath, "hook", "install"], { cwd: repo, reject: false });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/^Cannot install DiffOwl hook: .+ from it instead\.$/);
+
+    // Older versions added their section to such hooks. Reinstalling cannot fix one.
+    await writeFile(hookPath, "#!/usr/bin/env python3\n# diffowl-managed\n", "utf8");
+    const status = await execa("node", [cliPath, "hook", "status"], { cwd: repo });
+    expect(status.stdout).toContain("diffowl hook uninstall");
+    expect(status.stdout).not.toContain("diffowl hook install");
+  });
+
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails when a runtime check leaves its workspace behind, after listing every backend",
     async () => {
       const repo = await createRepo("diffowl-cli-backend-check-");
-      const home = await mkdtemp(join(antigravityTemporaryRoot(), "diffowl-agy-home-"));
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
       tempDirs.push(home);
       const executable = join(home, "agy");
       const script = "#!/bin/sh\nmkdir sub && touch sub/file && chmod 500 sub && echo 1.5.32\n";

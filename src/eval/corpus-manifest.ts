@@ -22,7 +22,7 @@ export async function assertCorpusMatchesManifest(
 
   if (corpus.version !== manifest.version) {
     throw new Error(
-      `Corpus version mismatch: manifest has ${manifest.version}, live hash is ${corpus.version}. Update eval/corpus-manifest.json after corpus changes.`,
+      `Corpus version mismatch: manifest has ${manifest.version}, live hash is ${corpus.version}. Update the manifest for ${corpusDir} after corpus changes.`,
     );
   }
 

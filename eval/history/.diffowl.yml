@@ -1,0 +1,14 @@
+context:
+  depth: default
+min_confidence: medium
+include:
+  - "**/*"
+exclude:
+  - "**/*.lock"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/build/**"
+  - "**/.git/**"
+rules: []
+focus: []
+skip_doc_only: false

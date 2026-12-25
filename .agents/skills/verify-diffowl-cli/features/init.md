@@ -47,15 +47,19 @@ Preconditions:
 `pnpm exec vitest run src/cli.integration.test.ts -t "first-run setup CLI"` exercises
 first-run selection through the built CLI in disposable repositories. Run it when
 changing setup or backend overrides.
-It checks explicit native backend/model selection, one JSON review document,
-project policy creation, unchanged local preferences, and rejection of interactive
-OpenCode setup before contacting a server.
+It checks that explicit backend and model choices produce one JSON review document
+without creating project config or saving preferences. It also checks that OpenCode
+setup rejects a missing terminal before contacting a server.
 
-For a live first-review check, remove only the disposable scratch's seeded
-`.diffowl.yml`, select the intended backend and model with `review --staged
---backend <backend> --model <model> --format json`, and inspect the returned review
-and saved policy. Command overrides remain local to that invocation. With no
-model selected and no terminal, setup must fail without starting OpenCode.
+For a live check in the disposable scratch repository:
+
+1. Add `.diffowl-verify/` to `.git/info/exclude` to hide the controller's files.
+   Delete `.diffowl.yml` and commit the deletion on `main`.
+2. Create a branch and commit a small code change. Check that `git status --short` is empty.
+3. Run `review --base main --backend <backend> --model <model> --format json`.
+   Check that `git status --short` is still empty and `.diffowl.yml` is absent.
+4. After a complete review with no blocking findings, check that
+   `readiness --base main --format json` reports `ready`.
 
 ## Gotchas
 

@@ -425,7 +425,6 @@ program
       }
     }
     const effective = await loadEffectiveReviewConfigOrExit(reviewOverrides, format);
-    if (!configExists()) await saveConfig((await loadProjectConfigOrExit()).config);
     const { config, selection } = effective;
     const reviewWarnings = [...effective.warnings];
     const projectRoot = getProjectRoot();
@@ -1463,7 +1462,12 @@ hookCmd
       process.exit(1);
     }
 
-    await installPostCommitHookFromCli();
+    try {
+      await installPostCommitHookFromCli();
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
   });
 
 hookCmd
@@ -1487,7 +1491,7 @@ hookCmd
     } else if (status.stale) {
       console.log(chalk.yellow("⚠ Hook is installed but stale"));
       console.log(chalk.dim(`Reason: ${status.reason}`));
-      console.log(chalk.dim("Run `diffowl hook install` to update it."));
+      console.log(chalk.dim(status.nextStep ?? "Run `diffowl hook install` to update it."));
     } else {
       console.log(chalk.green("✓ Hook is installed and up to date"));
     }

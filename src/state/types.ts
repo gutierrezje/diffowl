@@ -34,6 +34,13 @@ export type FindingActor = "user" | "agent";
 export type ReviewSeverity = "error" | "warning" | "info";
 export type ReviewConfidence = "low" | "medium" | "high";
 
+/** Higher is more severe. */
+export const SEVERITY_RANK = {
+  error: 3,
+  warning: 2,
+  info: 1,
+} satisfies Record<ReviewSeverity, number>;
+
 export function createReviewId(): ReviewId {
   return ReviewIdSchema.parse(`rev_${randomUUID()}`);
 }
