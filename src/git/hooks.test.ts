@@ -17,6 +17,7 @@ import {
   generateManagedSection,
   getHookCommand,
   installHook,
+  installPushHook,
   isHookInstalled,
   listPendingReviews,
   runHookReview,
@@ -24,6 +25,7 @@ import {
   writeHookStatus,
   releaseHookReviewLock,
   uninstallHook,
+  uninstallPushHook,
 } from "./hooks.js";
 
 const originalCwd = process.cwd();
@@ -385,6 +387,86 @@ describe("installHook", () => {
     expect(existsSync(join(root, ".git", "hooks", "post-commit"))).toBe(true);
   });
 }, 20_000);
+
+describe("installPushHook", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps the user's checks in control of the push",
+    async () => {
+      const root = await createGitRepo();
+      const remote = join(root, "remote.git");
+      await execa("git", ["init", "--bare", remote]);
+      await execa("git", ["remote", "add", "origin", remote], { cwd: root });
+      const hookPath = join(root, ".git", "hooks", "pre-push");
+      const userHook =
+        '#!/bin/sh\ncat > pushed-refs\nprintf %s "$PATH" > hook-path\n[ ! -e reject ]\n';
+      await mkdir(dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, userHook);
+      await chmod(hookPath, 0o755);
+      process.chdir(root);
+      await writeFile(join(root, ".git-keep"), "");
+      await execa("git", ["add", ".git-keep"], { cwd: root });
+      await commitWithoutHooks(root, "first");
+      const push = () =>
+        execa("git", ["push", "origin", "HEAD:refs/heads/topic"], { cwd: root, reject: false });
+
+      await installPushHook();
+      await installPushHook();
+      const installed = await readFile(hookPath, "utf8");
+      expect(installed.match(/# diffowl-managed/g)).toHaveLength(1);
+
+      await writeFile(join(root, "reject"), "");
+      expect((await push()).exitCode).not.toBe(0);
+      await rm(join(root, "reject"));
+      expect((await push()).exitCode).toBe(0);
+      expect(await readFile(join(root, "pushed-refs"), "utf8")).toContain("refs/heads/topic");
+      const hookPathValue = await readFile(join(root, "hook-path"), "utf8");
+      expect(hookPathValue.split(":")[0]).not.toBe(dirname(hookNode));
+
+      await expect(uninstallPushHook()).resolves.toBe(true);
+      expect((await readFile(hookPath, "utf8")).trim()).toBe(userHook.trim());
+    },
+  );
+
+  it("refuses a hook that is not a shell script", async () => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, "#!/usr/bin/env python3\nprint('checks')\n");
+    process.chdir(root);
+    await expect(installPushHook()).rejects.toThrow("not a shell script");
+    expect(await readFile(hookPath, "utf8")).toBe("#!/usr/bin/env python3\nprint('checks')\n");
+  });
+
+  it("is refreshed with the post-commit hook, and only when it is installed", async () => {
+    const root = await createGitRepo();
+    process.chdir(root);
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    await installHook();
+    expect(existsSync(hookPath)).toBe(false);
+
+    await installPushHook();
+    const current = await readFile(hookPath, "utf8");
+    await writeFile(hookPath, current.replace("comment-update-run", "older-command"));
+    await installHook();
+    expect(await readFile(hookPath, "utf8")).toBe(current);
+  });
+
+  it("uses a portable Husky bridge that is silent without a launcher", async () => {
+    const { root } = await createHuskyRepo();
+    process.chdir(root);
+    const installed = await installPushHook();
+    if (installed.kind !== "husky") throw new Error("Expected a Husky hook");
+    expect(installed.hookPath).toBe(join(root, ".husky", "pre-push"));
+    const bridge = await readFile(installed.hookPath, "utf8");
+    expect(bridge).not.toContain(root);
+    expect(bridge).not.toContain(dirname(hookNode));
+    expect(await readFile(installed.launcherPath, "utf8")).toContain("comment-update-run");
+
+    await rm(installed.launcherPath);
+    const run = await execa("sh", [installed.hookPath], { cwd: root });
+    expect(run.stdout + run.stderr).toBe("");
+  });
+});
 
 describe("runHookReview", () => {
   it("hands native log descriptors to the detached worker", async () => {

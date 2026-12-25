@@ -49,7 +49,7 @@ DiffOwl sets no limit on how many reviews you run. Your provider's usage limits 
 
 ### What DiffOwl does not do
 
-- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish`.
+- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish` or turn on `diffowl publish auto`.
 - It does not change your code. The optional `diffowl-resolve` skill lets a coding agent fix findings, and that agent records each outcome.
 - It does not claim to find more bugs than the same model would find with the diff alone. DiffOwl's value is the workflow around the review.
 

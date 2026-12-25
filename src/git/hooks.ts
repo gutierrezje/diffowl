@@ -25,15 +25,17 @@ export {
   generateManagedSection,
   getHookCommand,
   installHook,
+  installPushHook,
   isHookInstalled,
   uninstallHook,
+  uninstallPushHook,
 } from "./hook-installation.js";
 export type { HookCommand, HookInstallResult, HookStatus } from "./hook-installation.js";
 
 const HOOK_FAILURE_MAX_AGE_MS = 60 * 60 * 1000;
 const ACTIVE_HOOK_REVIEW_FILE = "active-hook-review.json";
 
-function loggedStdio(outFd: number): ExecaOptions["stdio"] {
+export function loggedStdio(outFd: number): ExecaOptions["stdio"] {
   // SAFETY: Node accepts any open file descriptor here; Execa's async tuple type lists literals.
   return ["ignore", outFd, outFd] as ExecaOptions["stdio"];
 }

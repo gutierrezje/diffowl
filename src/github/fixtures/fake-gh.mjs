@@ -15,19 +15,22 @@ function fail(message, code = 1) {
   process.stderr.write(`${message}\n`);
   process.exit(code);
 }
+// The user of this gh opened every pull request that does not name another author.
+const login = "me";
+const withAuthor = (pull) => ({ author: { login }, ...pull });
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
 if (state.failure) fail(state.failure.message, state.failure.code);
 if (args[0] === "pr" && args[1] === "view") {
   const found = state.pullRequests.find((pull) => String(pull.number) === args[2]);
   if (!found) fail("GraphQL: Could not resolve to a PullRequest (repository.pullRequest)");
-  reply(found);
+  reply(withAuthor(found));
 }
 if (args[0] === "pr" && args[1] === "list") {
   reply(
-    state.pullRequests.filter(
-      (pull) => pull.headRefName === flag("--head") && pull.state === "OPEN",
-    ),
+    state.pullRequests
+      .filter((pull) => pull.headRefName === flag("--head") && pull.state === "OPEN")
+      .map(withAuthor),
   );
 }
 if (args[0] !== "api" || flag("--hostname") !== "github.com") fail(`unexpected call: ${args}`);
@@ -36,7 +39,7 @@ const method = flag("--method") ?? "GET";
 const endpoint = args.find((arg) => arg === "user" || arg.startsWith("repos/"));
 const repo = "repos/acme/shop";
 if (method !== "GET" && state.writeFailure) fail(state.writeFailure);
-if (endpoint === "user") reply({ id: state.userId });
+if (endpoint === "user") reply({ id: state.userId, login });
 if (endpoint === repo) reply({ private: state.private });
 if (endpoint.startsWith(`${repo}/git/ref/heads/`)) {
   reply({ object: { sha: state.branches[endpoint.slice(`${repo}/git/ref/heads/`.length)] } });

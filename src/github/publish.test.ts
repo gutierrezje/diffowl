@@ -14,6 +14,7 @@ import { deferFinding, dismissFinding, fixFinding } from "../state/lifecycle.js"
 import { computeDiffHash } from "../state/persist.js";
 import { persistTestReview } from "../state/test-helpers.js";
 import { removeTempDir } from "../test/helpers.js";
+import { autoUpdateComment, type AutoUpdateOptions } from "./auto-update.js";
 import { COMMENT_MARKER } from "./comment.js";
 import { publishBranchReview, type PublishIo, type PublishOptions } from "./publish.js";
 
@@ -38,6 +39,7 @@ interface FakeGitHub {
     headRefName: string;
     headRefOid: string;
     baseRefName: string;
+    author?: { login: string };
   }[];
   comments: Comment[];
   failure?: { message: string; code: number };
@@ -645,6 +647,173 @@ describe.skipIf(process.platform === "win32")(
       await expect(publish()).rejects.toThrow(text);
       expect(await readFile(join(root, ".diffowl", "state.db"))).toEqual(database);
       expect(await comments()).toEqual([]);
+    });
+
+    describe("automatic updates", () => {
+      const autoUpdate = (options: Partial<AutoUpdateOptions> = {}) =>
+        autoUpdateComment({
+          projectRoot: root,
+          includeFindings: false,
+          onlyFindingsChanged: false,
+          ...options,
+        });
+
+      async function dismiss(id: string): Promise<void> {
+        const state = await openStateDatabase(join(root, ".diffowl"));
+        dismissFinding(state.db, id, { actor: "user", reason: "private reason" });
+        closeStateDatabase(state);
+      }
+
+      /** Changes GitHub without discarding the posted comments. */
+      async function changeGitHub(overrides: Partial<FakeGitHub>): Promise<void> {
+        await updateGitHub({ comments: await comments(), ...overrides });
+      }
+
+      async function countWrites(): Promise<number> {
+        return (await readFile(`${statePath}.log`, "utf8"))
+          .split("\n")
+          .filter((line) => line.includes("--method")).length;
+      }
+
+      it("brings the comment up to date and writes nothing when it already is", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        await dismiss(id!);
+        expect(await autoUpdate()).toMatchObject({ kind: "updated" });
+        expect((await comments())[0]?.body).toContain("1 finding, 1 dismissed, none open");
+        expect(await comments()).toHaveLength(1);
+
+        const writes = await countWrites();
+        expect(await autoUpdate()).toMatchObject({ kind: "unchanged" });
+        expect(await countWrites()).toBe(writes);
+      });
+
+      it("posts a first comment with counts only, once the branch has a finished review", async () => {
+        expect(await autoUpdate()).toMatchObject({ kind: "skipped" });
+        expect(await comments()).toEqual([]);
+
+        await reviewBranch([finding("bug")]);
+        expect(await autoUpdate({ includeFindings: true })).toMatchObject({ kind: "created" });
+        const [comment] = await comments();
+        expect(comment?.body).toContain("1 finding, 1 open");
+        expect(comment?.body).not.toContain("Title of");
+      });
+
+      it("never starts a comment on someone else's pull request, but updates one posted there", async () => {
+        await updateGitHub({ pullRequests: [pullRequest({ author: { login: "octocat" } })] });
+        const [id] = await reviewBranch([finding("bug")]);
+        expect(await autoUpdate()).toMatchObject({ kind: "skipped" });
+        expect(await comments()).toEqual([]);
+
+        await publish();
+        await dismiss(id!);
+        expect(await autoUpdate()).toMatchObject({ kind: "updated" });
+      });
+
+      it("changes nothing while HEAD is not pushed", async () => {
+        await reviewBranch();
+        await publish();
+        const posted = await comments();
+        await commit("export const price = 13;\n");
+        expect(await autoUpdate()).toMatchObject({ kind: "no-pull-request" });
+        expect(await comments()).toEqual(posted);
+      });
+
+      it("picks its own pull request over one from a fork's branch of the same name", async () => {
+        const fork = pullRequest({ number: 8, headRefOid: "3".repeat(40) });
+        await updateGitHub({ pullRequests: [fork, pullRequest()] });
+        await reviewBranch();
+        expect(await autoUpdate()).toMatchObject({ kind: "created" });
+      });
+
+      it("fails without a change when gh does", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        const posted = await comments();
+        await dismiss(id!);
+        await changeGitHub({ failure: { message: "error connecting to api.github.com", code: 1 } });
+        await expect(autoUpdate()).rejects.toThrow("error connecting");
+        expect(await comments()).toEqual(posted);
+      });
+
+      it("keeps a posted findings list, dated to its commit, when only counts are allowed", async () => {
+        // The title quotes the marker that ends the list.
+        const [id] = await reviewBranch([
+          finding("bug", { title: "Ends <!-- /diffowl:findings --> early" }),
+          finding("other"),
+        ]);
+        await publish({ includeFindings: true });
+        const before = (await comments())[0]!.body.split("\n");
+        const list = before.slice(before.indexOf("<!-- diffowl:findings -->"));
+        expect(list[1]).toBe(`Findings as of \`${head.slice(0, 7)}\`:`);
+
+        await dismiss(id!);
+        await autoUpdate();
+        const after = (await comments())[0]!.body.split("\n");
+        expect(after[1]).toContain("2 findings, 1 dismissed, 1 open");
+        expect(after.slice(after.indexOf("<!-- diffowl:findings -->"))).toEqual(list);
+        expect(after.join("\n")).not.toContain("private reason");
+      });
+
+      it("refreshes the findings list when the user always includes findings", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        await dismiss(id!);
+        await autoUpdate({ includeFindings: true });
+        expect((await comments())[0]?.body).toContain("- **Dismissed** error: ` Title of bug `");
+      });
+
+      it("does not list a pre-existing finding on a public repository", async () => {
+        await publish();
+        await reviewWithPreExistingFinding();
+        await autoUpdate({ includeFindings: true });
+        const [counted] = await comments();
+        expect(counted?.body).toContain("1 pre-existing, none open");
+        expect(counted?.body).not.toContain("merged bug");
+
+        await changeGitHub({ private: true });
+        await autoUpdate({ includeFindings: true });
+        expect((await comments())[0]?.body).toContain("Title of merged bug");
+      });
+
+      it("leaves a findings list that an earlier version posted", async () => {
+        const body = `${COMMENT_MARKER}\n**DiffOwl** reviewed this branch.\n\n- **Open** error: \` Old \` in \` a.ts:1 \``;
+        await updateGitHub({ comments: [{ id: 1, body, user: { id: USER_ID } }] });
+        await reviewBranch();
+        expect(await autoUpdate()).toMatchObject({ kind: "skipped" });
+        expect((await comments())[0]?.body).toBe(body);
+        expect(await autoUpdate({ includeFindings: true })).toMatchObject({ kind: "updated" });
+      });
+
+      it("does not call a finding fixed while the fix may be uncommitted", async () => {
+        const [id] = await reviewBranch([finding("bug")]);
+        await publish();
+        await writeFile(join(root, "price.ts"), "export const price = 10;\n");
+        await dismiss(id!);
+        expect(await autoUpdate({ onlyFindingsChanged: true })).toMatchObject({ kind: "skipped" });
+        expect(await autoUpdate()).toMatchObject({ kind: "updated" });
+      });
+
+      it("fetches a moved base without moving any branch", async () => {
+        const remote = join(scratch, "acme", "shop.git");
+        const other = join(scratch, "other");
+        await git("clone", "--bare", root, remote);
+        await git("remote", "add", "origin", remote);
+        await git("fetch", "origin");
+        await git("clone", "--branch", "main", remote, other);
+        await writeFile(join(other, "tax.ts"), "export const tax = 1;\n");
+        await git("-C", other, "add", ".");
+        await git("-C", other, "commit", "-m", "move main");
+        await git("-C", other, "push", "origin", "main");
+        const movedBase = await git("-C", other, "rev-parse", "HEAD");
+        const refs = await git("for-each-ref");
+        await reviewBranch();
+        await updateGitHub({ branches: { main: movedBase } });
+
+        expect(await autoUpdate()).toMatchObject({ kind: "created" });
+        expect((await comments())[0]?.body).toContain("not against the latest ` main `");
+        expect(await git("for-each-ref")).toBe(refs);
+      });
     });
 
     it("explains a missing gh", async () => {

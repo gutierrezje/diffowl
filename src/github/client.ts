@@ -9,8 +9,9 @@ const PullRequestSchema = z.object({
   url: z.url(),
   headRefOid: z.string(),
   baseRefName: z.string(),
+  author: z.object({ login: z.string() }),
 });
-const PULL_REQUEST_FIELDS = "number,state,url,headRefOid,baseRefName";
+const PULL_REQUEST_FIELDS = "number,state,url,headRefOid,baseRefName,author";
 
 const IssueCommentSchema = z.object({
   id: z.number().int(),
@@ -19,11 +20,13 @@ const IssueCommentSchema = z.object({
   user: z.object({ id: z.number().int() }).nullable(),
 });
 const GitRefSchema = z.object({ object: z.object({ sha: z.string() }) });
+const UserSchema = z.object({ id: z.number().int(), login: z.string() });
 const RepositorySchema = z.object({ private: z.boolean() });
 const WrittenCommentSchema = z.object({ html_url: z.string() });
 
 export type PullRequest = z.output<typeof PullRequestSchema>;
 export type IssueComment = z.output<typeof IssueCommentSchema>;
+export type GitHubUser = z.output<typeof UserSchema>;
 
 /** Runs GitHub requests through the user's own authenticated `gh`, from their checkout. */
 export class GitHubClient {
@@ -62,10 +65,9 @@ export class GitHubClient {
     return (await this.api(pullRequest, "", RepositorySchema)).private;
   }
 
-  async getAuthenticatedUserId(pullRequest: PullRequest): Promise<number> {
+  async getAuthenticatedUser(pullRequest: PullRequest): Promise<GitHubUser> {
     const { host } = repositoryOf(pullRequest);
-    const user = JSON.parse(await this.run(["api", "--hostname", host, "user"]));
-    return z.object({ id: z.number().int() }).parse(user).id;
+    return UserSchema.parse(JSON.parse(await this.run(["api", "--hostname", host, "user"])));
   }
 
   async listComments(pullRequest: PullRequest): Promise<IssueComment[]> {
@@ -150,11 +152,11 @@ export class GitHubClient {
   }
 }
 
-function repositoryOf(pullRequest: PullRequest) {
+export function repositoryOf(pullRequest: PullRequest) {
   const { host, pathname } = new URL(pullRequest.url);
   const [owner, name] = pathname.split("/").filter(Boolean);
   if (owner === undefined || name === undefined) {
     throw new Error(`GitHub returned an unexpected pull request URL: ${pullRequest.url}`);
   }
-  return { host, path: `repos/${owner}/${name}` };
+  return { host, slug: `${owner}/${name}`, path: `repos/${owner}/${name}` };
 }

@@ -24,10 +24,12 @@ import {
 } from "./effective-config.js";
 import {
   getReviewPreferencesPath,
+  loadPublishPreferences,
   loadReviewPreferences,
   resetReviewBackendModel,
   resetReviewBackendPreference,
   resetReviewBackendReasoning,
+  savePublishPreferences,
   saveReviewBackendModel,
   saveReviewBackendPreference,
   saveReviewBackendReasoning,
@@ -63,8 +65,10 @@ import {
 } from "./opencode/server.js";
 import {
   installHook,
+  installPushHook,
   getHookCommand,
   uninstallHook,
+  uninstallPushHook,
   isHookInstalled,
   checkHookStale,
   checkRecentHookFailure,
@@ -149,6 +153,7 @@ import {
   verifyPreExistingFinding,
   type ReadinessOptions,
 } from "./review/readiness.js";
+import { requestCommentUpdate, runCommentUpdateWorker } from "./github/auto-update-worker.js";
 import { publishBranchReview, type PublishOptions } from "./github/publish.js";
 import { PreExistingComparisonSchema } from "./state/pre-existing.js";
 import { renderReadiness } from "./output/readiness.js";
@@ -271,6 +276,7 @@ policyCmd
         process.exitCode = 1;
         return;
       case "accepted":
+        await requestCommentUpdate("review");
         console.log(
           chalk.green(
             "✓ Policy change accepted for this base and branch policy pair. Any further policy edit requires a new acknowledgement.",
@@ -280,7 +286,7 @@ policyCmd
     }
   });
 
-program
+const publishCmd = program
   .command("publish")
   .description(
     "Post this branch's review status to its GitHub pull request as one updating comment",
@@ -290,17 +296,14 @@ program
     "Pull request number; defaults to the current branch's open pull request",
     parsePullRequestNumber,
   )
-  .option(
-    "--include-findings",
-    "Describe findings that are not fixed, with dismissal reasons",
-    false,
-  )
+  .option("--include-findings", "Describe findings that are not fixed, with dismissal reasons")
+  .option("--no-include-findings", "Only count findings, whatever the saved choice is")
   .option("--dry-run", "Print the comment without posting it", false)
   .option("--depth <depth>", "Expected review context depth: shallow or default")
   .action(
     async (options: {
       pr?: number | true;
-      includeFindings: boolean;
+      includeFindings?: boolean;
       dryRun: boolean;
       depth?: string;
     }) => {
@@ -308,7 +311,8 @@ program
         const request: PublishOptions = {
           projectRoot: getProjectRoot(),
           cwd: process.cwd(),
-          includeFindings: options.includeFindings,
+          includeFindings:
+            options.includeFindings ?? (await loadPublishPreferences()).includeFindings,
           dryRun: options.dryRun,
         };
         if (options.pr !== undefined && options.pr !== true) request.pullRequest = options.pr;
@@ -353,6 +357,82 @@ program
       }
     },
   );
+
+publishCmd
+  .command("auto")
+  .description("Keep the pull request comment current without running this command again")
+  .argument("[state]", "on or off; prints the saved choice when omitted", parseOnOff)
+  .action(async (state?: boolean) => {
+    try {
+      if (state === undefined) {
+        const { auto } = await loadPublishPreferences();
+        console.log(`Automatic pull request comments: ${auto ? "on" : "off"}`);
+        return;
+      }
+      if (!state) {
+        await savePublishPreferences({ auto: false });
+        await uninstallPushHook();
+        console.log(chalk.green("✓ Automatic pull request comments are off"));
+        return;
+      }
+      if (!(await isGitRepo())) throw new Error("Not a git repository");
+      // Without the hook, a review that finishes before the push would never reach the comment.
+      const hook = await installPushHook();
+      await savePublishPreferences({ auto: true });
+      console.log(chalk.green("✓ Automatic pull request comments are on"));
+      console.log(chalk.dim(`Pre-push hook: ${hook.hookPath}`));
+      if (hook.kind === "husky" && hook.bridgeChanged) {
+        console.log(chalk.yellow(`Commit this portable hook change: ${hook.hookPath}`));
+      }
+      console.log(
+        chalk.dim(
+          "DiffOwl posts through your gh login on pull requests you opened, after a review, a finding change, or a push. Results: .diffowl/hook.log",
+        ),
+      );
+      await warnAboutStaleReviewHook();
+    } catch (error) {
+      console.error(chalk.red(CliErrorSchema.parse(error).message));
+      process.exit(1);
+    }
+  });
+
+publishCmd
+  .command("include-findings")
+  .description("Always describe findings that are not fixed, with dismissal reasons")
+  .argument("[state]", "on or off; prints the saved choice when omitted", parseOnOff)
+  .action(async (state?: boolean) => {
+    try {
+      if (state === undefined) {
+        const { includeFindings } = await loadPublishPreferences();
+        console.log(`Findings in pull request comments: ${includeFindings ? "on" : "off"}`);
+        return;
+      }
+      await savePublishPreferences({ includeFindings: state });
+      console.log(chalk.green(`✓ Findings in pull request comments are ${state ? "on" : "off"}`));
+      if (!state) return;
+      console.log(
+        chalk.yellow(
+          "Comments will show finding titles, locations, and your dismissal reasons. On a public repository anyone can read them, and automatic updates post them without a preview.",
+        ),
+      );
+      await warnAboutStaleReviewHook();
+    } catch (error) {
+      console.error(chalk.red(CliErrorSchema.parse(error).message));
+      process.exit(1);
+    }
+  });
+
+/** DiffOwl 0.7.0 rejects a preference file with publishing choices, so its hook would not review. */
+async function warnAboutStaleReviewHook(): Promise<void> {
+  const { installed, stale } = await checkHookStale();
+  if (installed && stale) {
+    console.log(
+      chalk.yellow(
+        "Your post-commit hook runs another DiffOwl build. If that build is older than these settings, its reviews fail. Run `diffowl hook install` to update it.",
+      ),
+    );
+  }
+}
 
 // Default command: review last commit
 program
@@ -609,6 +689,8 @@ program
         }
         if (options.hook) {
           await writeHookStatus(0, hookCommit);
+        } else {
+          await requestCommentUpdate("review");
         }
         process.exit(0);
       }
@@ -658,6 +740,9 @@ program
       });
       if (options.hook) {
         await writeHookStatus(0, hookCommit);
+      } else {
+        // The hook worker asks once, after its whole queue.
+        await requestCommentUpdate("review");
       }
       if (announceFailure) {
         console.error(chalk.red("Review gate failed: open findings remain."));
@@ -1530,6 +1615,21 @@ program
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exitCode = 1;
     }
+    await requestCommentUpdate("review");
+  });
+
+program
+  .command("comment-update-run", { hidden: true })
+  .description("Update the pull request comment after the push that started this hook")
+  .action(async () => {
+    await requestCommentUpdate("push");
+  });
+
+program
+  .command("comment-update-worker", { hidden: true })
+  .description("Process requested pull request comment updates")
+  .action(async () => {
+    await runCommentUpdateWorker();
   });
 
 // Agent client hooks. Distinct from the `hook` group above, which is the git post-commit hook.
@@ -1893,6 +1993,7 @@ findingsCmd
           evidence,
           parseFindingActor(options.actor),
         );
+        await requestCommentUpdate("findings");
         console.log(
           format === "json"
             ? JSON.stringify(verified)
@@ -1977,6 +2078,7 @@ async function runFindingMutation(
     const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
       mutate(db, scope),
     );
+    await requestCommentUpdate("findings");
     if (format === "json") {
       process.stdout.write(renderFindingDetailJson(detail));
       return;
@@ -2151,6 +2253,11 @@ async function confirmByTyping(word: string, consequence: string): Promise<boole
   } finally {
     rl.close();
   }
+}
+
+function parseOnOff(value: string): boolean {
+  if (value !== "on" && value !== "off") throw new InvalidArgumentError("Expected on or off.");
+  return value === "on";
 }
 
 function parsePullRequestNumber(value: string): number {

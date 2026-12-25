@@ -7,7 +7,7 @@ import { execa } from "execa";
 const HOOK_MARKER = "# diffowl-managed";
 const HOOK_END_MARKER = "# end-diffowl";
 const HOOK_SHEBANG = "#!/bin/sh";
-const HUSKY_LAUNCHER_NAME = "diffowl-post-commit";
+type HookName = "post-commit" | "pre-push";
 
 type HookTarget =
   | { kind: "git"; hookPath: string }
@@ -31,13 +31,33 @@ export interface HookCommand {
 }
 
 export async function installHook(): Promise<HookInstallResult> {
-  const target = await getHookTarget();
+  const installed = await installNamedHook("post-commit");
+  // Both sections pin this CLI, so refreshing one alone would leave the other on an older build.
+  if (await isHookInstalled("pre-push")) await installPushHook();
+  return installed;
+}
+
+/** Adds the section that updates a published pull request comment after a push. */
+export async function installPushHook(): Promise<HookInstallResult> {
+  return installNamedHook("pre-push");
+}
+
+async function installNamedHook(name: HookName): Promise<HookInstallResult> {
+  const target = await getHookTarget(name);
   const { hookPath } = target;
   await mkdir(dirname(hookPath), { recursive: true });
-  const command = await resolveHookCommand();
+  const command = await resolveHookCommand(name === "pre-push" ? "gh" : "opencode");
   const hookSection =
-    target.kind === "husky" ? generateHuskyManagedSection() : generateManagedSection(command);
+    target.kind === "husky" ? generateHuskyManagedSection(name) : generateSection(name, command);
 
+  if (name === "pre-push" && existsSync(hookPath)) {
+    const [firstLine = ""] = (await readFile(hookPath, "utf-8")).split("\n");
+    if (firstLine.startsWith("#!") && !/\b(?:ba|da|k|z)?sh\b/.test(firstLine)) {
+      throw new Error(
+        `Cannot add DiffOwl to ${hookPath}: it is not a shell script, and a broken pre-push hook would block every push.`,
+      );
+    }
+  }
   if (target.kind === "husky") {
     await mkdir(dirname(target.launcherPath), { recursive: true });
     if (existsSync(target.launcherPath)) {
@@ -48,7 +68,7 @@ export async function installHook(): Promise<HookInstallResult> {
         );
       }
     }
-    await writeFile(target.launcherPath, generateHookScript(command), "utf-8");
+    await writeFile(target.launcherPath, generateHookScript(name, command), "utf-8");
     await chmod(target.launcherPath, 0o755);
   }
 
@@ -64,7 +84,7 @@ export async function installHook(): Promise<HookInstallResult> {
       : previous.trimEnd();
     updated =
       base && !isOnlyShebangs(base)
-        ? `${base}\n\n${hookSection}`
+        ? addSection(name, base, hookSection)
         : `${HOOK_SHEBANG}\n${hookSection}`;
   } else {
     updated = `${HOOK_SHEBANG}\n${hookSection}`;
@@ -86,8 +106,28 @@ export async function installHook(): Promise<HookInstallResult> {
     : { kind: "git", hookPath };
 }
 
+/**
+ * Git blocks a push when the last command of its pre-push hook fails. A section after the user's
+ * own checks would hide their failure, so that one goes first.
+ */
+function addSection(name: HookName, base: string, section: string): string {
+  if (name === "post-commit") return `${base}\n\n${section}`;
+  const [firstLine = "", ...rest] = base.split("\n");
+  return firstLine.startsWith("#!")
+    ? `${firstLine}\n${section}${rest.join("\n")}\n`
+    : `${section}${base}\n`;
+}
+
 export async function uninstallHook(): Promise<boolean> {
-  const target = await getHookTarget();
+  return uninstallNamedHook("post-commit");
+}
+
+export async function uninstallPushHook(): Promise<boolean> {
+  return uninstallNamedHook("pre-push");
+}
+
+async function uninstallNamedHook(name: HookName): Promise<boolean> {
+  const target = await getHookTarget(name);
   const { hookPath } = target;
   let removedLauncher = false;
   if (target.kind === "husky" && existsSync(target.launcherPath)) {
@@ -112,8 +152,8 @@ export async function uninstallHook(): Promise<boolean> {
   return true;
 }
 
-export async function isHookInstalled(): Promise<boolean> {
-  const { hookPath } = await getHookTarget();
+export async function isHookInstalled(name: HookName = "post-commit"): Promise<boolean> {
+  const { hookPath } = await getHookTarget(name);
   if (!existsSync(hookPath)) return false;
   const content = await readFile(hookPath, "utf-8");
   return content.includes(HOOK_MARKER);
@@ -122,7 +162,7 @@ export async function isHookInstalled(): Promise<boolean> {
 export async function checkHookStale(): Promise<HookStatus> {
   let target: HookTarget;
   try {
-    target = await getHookTarget();
+    target = await getHookTarget("post-commit");
   } catch {
     return { installed: false, stale: false, reason: "Not a git repository" };
   }
@@ -153,7 +193,9 @@ export async function checkHookStale(): Promise<HookStatus> {
   }
 
   const expected =
-    target.kind === "husky" ? generateHuskyManagedSection() : generateManagedSection(command);
+    target.kind === "husky"
+      ? generateHuskyManagedSection("post-commit")
+      : generateManagedSection(command);
   const actual = extractManagedSection(content);
 
   if (!actual) {
@@ -197,7 +239,7 @@ export async function checkHookStale(): Promise<HookStatus> {
       if (!hasExecutableMode(launcherInfo.mode)) {
         return { installed: true, stale: true, reason: describe("is not executable") };
       }
-      if (launcher.trim() !== generateHookScript(command).trim()) {
+      if (launcher.trim() !== generateHookScript("post-commit", command).trim()) {
         return {
           installed: true,
           stale: true,
@@ -259,10 +301,40 @@ ${HOOK_END_MARKER}
 `;
 }
 
-async function getHookTarget(): Promise<HookTarget> {
+/**
+ * Everything runs in a background subshell: the push does not wait for it, the user's own checks
+ * keep their environment, and they still get the pushed refs that Git writes to standard input.
+ */
+function generatePushSection(command: HookCommand): string {
+  const quotedNode = shellQuote(command.node);
+  const quotedCli = shellQuote(command.cli);
+  return `${HOOK_MARKER}
+# Update DiffOwl's pull request comment after this push (non-blocking)
+(
+  PATH=${shellQuote(command.pathDirs.join(":"))}":$PATH"
+  export PATH
+  if [ -x ${quotedNode} ] && [ -f ${quotedCli} ]; then
+    ${quotedNode} ${quotedCli} comment-update-run
+  elif command -v diffowl; then
+    diffowl comment-update-run
+  fi
+) </dev/null >/dev/null 2>&1 &
+${HOOK_END_MARKER}
+`;
+}
+
+function generateSection(name: HookName, command: HookCommand): string {
+  return name === "post-commit" ? generateManagedSection(command) : generatePushSection(command);
+}
+
+function launcherName(name: HookName): string {
+  return `diffowl-${name}`;
+}
+
+async function getHookTarget(name: HookName): Promise<HookTarget> {
   const hooksDir = await getHooksDir();
   if (basename(hooksDir) !== "_" || basename(dirname(hooksDir)) !== ".husky") {
-    return { kind: "git", hookPath: join(hooksDir, "post-commit") };
+    return { kind: "git", hookPath: join(hooksDir, name) };
   }
   const { stdout } = await execa("git", ["rev-parse", "--absolute-git-dir", "--git-common-dir"]);
   const [gitDir, commonDir] = stdout.trim().split(/\r?\n/);
@@ -271,10 +343,10 @@ async function getHookTarget(): Promise<HookTarget> {
   }
   return {
     kind: "husky",
-    hookPath: join(dirname(hooksDir), "post-commit"),
-    launcherPath: join(gitDir, "hooks", HUSKY_LAUNCHER_NAME),
+    hookPath: join(dirname(hooksDir), name),
+    launcherPath: join(gitDir, "hooks", launcherName(name)),
     // Git prints the common directory relative to the current directory outside linked worktrees.
-    sharedLauncherPath: resolve(commonDir, "hooks", HUSKY_LAUNCHER_NAME),
+    sharedLauncherPath: resolve(commonDir, "hooks", launcherName(name)),
   };
 }
 
@@ -292,9 +364,10 @@ async function getHooksDir(): Promise<string> {
   return hooksDir;
 }
 
-async function resolveHookCommand(): Promise<HookCommand> {
+/** `tool` is the program the hook's work runs, which a hook's PATH can lack. */
+async function resolveHookCommand(tool: "gh" | "opencode" = "opencode"): Promise<HookCommand> {
   const diffowl = await resolveCommand("diffowl");
-  const opencode = await resolveCommand("opencode");
+  const toolPath = await resolveCommand(tool);
   // Pin the exact Node runtime that launched this CLI. Hook environments can
   // resolve a different `node` from PATH than the user's interactive shell.
   const node = await resolveUpgradeSafePath(process.execPath);
@@ -302,7 +375,7 @@ async function resolveHookCommand(): Promise<HookCommand> {
     diffowl,
     node,
     cli: await resolveUpgradeSafePath(fileURLToPath(import.meta.url)),
-    pathDirs: uniqueDirs([node, diffowl, opencode]),
+    pathDirs: uniqueDirs([node, diffowl, toolPath]),
   };
 }
 
@@ -354,16 +427,32 @@ function uniqueDirs(paths: string[]): string[] {
   return [...dirs];
 }
 
-function generateHuskyManagedSection(): string {
+function generateHuskyManagedSection(name: HookName): string {
+  if (name === "pre-push") {
+    // Teammates share this file, so it says nothing when they did not turn updates on.
+    return `${HOOK_MARKER}
+# Resolve the machine-local launcher without storing machine-specific paths here.
+(
+  DIFFOWL_LAUNCHER="$(git rev-parse --absolute-git-dir)/hooks/${launcherName(name)}"
+  if [ ! -e "$DIFFOWL_LAUNCHER" ]; then
+    DIFFOWL_LAUNCHER="$(git rev-parse --git-common-dir)/hooks/${launcherName(name)}"
+  fi
+  if [ -x "$DIFFOWL_LAUNCHER" ]; then
+    "$DIFFOWL_LAUNCHER"
+  fi
+) </dev/null >/dev/null 2>&1 &
+${HOOK_END_MARKER}
+`;
+  }
   return `${HOOK_MARKER}
 # Resolve the machine-local launcher without storing machine-specific paths here.
 ${generateHookLogSetup()}
 DIFFOWL_GIT_DIR=$(git rev-parse --absolute-git-dir 2>/dev/null)
-DIFFOWL_LAUNCHER="$DIFFOWL_GIT_DIR/hooks/${HUSKY_LAUNCHER_NAME}"
+DIFFOWL_LAUNCHER="$DIFFOWL_GIT_DIR/hooks/${launcherName(name)}"
 # A linked worktree without its own launcher uses the one in the shared Git directory.
 if [ ! -e "$DIFFOWL_LAUNCHER" ]; then
   DIFFOWL_GIT_DIR=$(git rev-parse --git-common-dir 2>/dev/null)
-  DIFFOWL_LAUNCHER="$DIFFOWL_GIT_DIR/hooks/${HUSKY_LAUNCHER_NAME}"
+  DIFFOWL_LAUNCHER="$DIFFOWL_GIT_DIR/hooks/${launcherName(name)}"
 fi
 if [ -n "$DIFFOWL_GIT_DIR" ] && [ -x "$DIFFOWL_LAUNCHER" ]; then
   "$DIFFOWL_LAUNCHER"
@@ -389,9 +478,9 @@ DIFFOWL_LOG_FILE="$DIFFOWL_LOG_DIR/hook.log"
 mkdir -p "$DIFFOWL_LOG_DIR"`;
 }
 
-function generateHookScript(command: HookCommand): string {
+function generateHookScript(name: HookName, command: HookCommand): string {
   return `${HOOK_SHEBANG}
-${generateManagedSection(command)}`;
+${generateSection(name, command)}`;
 }
 
 function removeManagedSection(content: string): string {
