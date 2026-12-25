@@ -86,8 +86,11 @@ diffowl findings dismiss <fnd_id> --reason '<reproducible non-bug evidence>' --a
 diffowl findings defer <fnd_id> --reason '<reason and follow-up>' --actor agent
 ```
 
-Verify fixes before recording them. Add `--commit <sha>` only for an existing
-commit. Deferrals still block handoff. Report untracked blockers explicitly
+Verify and commit a fix before recording it. DiffOwl refuses a fix while `HEAD`
+has the same files as a commit where a review reported the finding. It records
+`HEAD` as the commit of the fix; add `--commit <sha>` to name an earlier one. If
+you may not commit, report the finding as blocked. Always pass `--actor agent`;
+only a person in a terminal can record a decision as `user`. Deferrals still block handoff. Report untracked blockers explicitly
 because they have no lifecycle ID. A later review omitting a finding cannot
 resolve it. Never dismiss a real issue to reach ready or edit the stored state.
 

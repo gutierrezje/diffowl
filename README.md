@@ -107,7 +107,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 
    The finding leaves the open list. If a later review flags the same code, the finding stays dismissed.
 
-When you fix a finding instead, record the fix with the command that proves it:
+When you fix a finding instead, commit the fix, then record it with the command that proves it:
 
 ```bash
 diffowl findings fix fnd_abc --note "Added a null guard." --verified-by "pnpm run test"

@@ -26,6 +26,17 @@ repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its rev
 ### Changed
 
 - The findings list in a published comment names the commit it describes.
+- `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
+  exactly the same files as a commit where a review reported it. Commit the fix first, or
+  dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`
+  stops working once you commit the fix.
+- Only an interactive terminal can record a decision about a finding as yours. Without
+  `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
+  left it out looked like you. They now record `agent` outside a terminal, and `--actor user`
+  fails there. Scripts that pass `--actor user` need `--actor agent`.
+- Every decision about a finding records the full ID of the commit it was made on.
+  `diffowl findings fix --commit` now stores the full commit ID instead of the text you
+  typed, and fails if the commit does not exist.
 - `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed
@@ -37,6 +48,9 @@ repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its rev
 - In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
   without writing an untracked file that blocks `diffowl readiness`. Running
   `diffowl init` or completing interactive first-time setup still creates the file.
+- On Windows, a completed Codex review is no longer sometimes discarded with "Codex App
+  Server did not close cleanly". This happened when Windows gave the process ID of the
+  exited Codex to another program.
 
 ## [0.7.0] - 2026-12-24
 
@@ -121,7 +135,8 @@ more context in every language.
   had one finding, it used to act on that finding.
 - The reviewer in an OpenCode 1 review can no longer use your MCP servers and plugins, or read
   the resources those servers publish. `shallow` reviews get no tools. This needs
-  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews.
+  OpenCode 1.3.0 or later. DiffOwl asks you to upgrade older versions before it reviews, and
+  `diffowl backend` and `diffowl server status` warn about them.
 - Claude and Cursor reviews are no longer discarded when the final check for repository
   changes takes longer than five seconds, which could happen in a large repository. The check
   can now use the time left in the review's `timeout`. Cursor and Antigravity reviews that

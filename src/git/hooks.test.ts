@@ -568,7 +568,9 @@ describe("installPushHook", () => {
     await mkdir(dirname(hookPath), { recursive: true });
     await writeFile(hookPath, hook);
     process.chdir(root);
-    await expect(installPushHook()).rejects.toThrow("a broken pre-push hook would block every push");
+    await expect(installPushHook()).rejects.toThrow(
+      "a broken pre-push hook would block every push",
+    );
     expect(await readFile(hookPath)).toEqual(hook);
   });
 

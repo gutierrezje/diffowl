@@ -55,6 +55,7 @@ import type {
 } from "./review/types.js";
 import { getOpenCodeFailureGuidance } from "./opencode/guidance.js";
 import { runEvalCommand } from "./eval/command.js";
+import { enforcesSessionPermissions, OPENCODE_TOO_OLD } from "./opencode/inspection.js";
 import { canSelectModelInteractively, selectModel } from "./opencode/model-selection.js";
 import {
   ensureServer,
@@ -79,7 +80,7 @@ import {
   releaseHookReviewLock,
   writeHookStatus,
 } from "./git/hooks.js";
-import { isGitRepo, hasCommits, resolveCommitRef } from "./git/diff.js";
+import { isGitRepo, hasCommits, readHeadCommit, resolveCommitRef } from "./git/diff.js";
 import {
   agentInstructionExists,
   defaultInstallHook,
@@ -120,7 +121,6 @@ import { formatPendingReview, renderHookStatusJson } from "./output/hook-status.
 import {
   deferFindingByLocator,
   dismissFindingByLocator,
-  fixFindingByLocator,
   listUnresolvedFindings,
   LocatorAmbiguousError,
   LocatorNotFoundError,
@@ -138,7 +138,7 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
-import type { SqliteDatabase } from "./state/sqlite.js";
+import { recordFix } from "./state/record-fix.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
 import { getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
@@ -1197,6 +1197,7 @@ program
         console.error(chalk.red(`  ${error.message}`));
         process.exitCode = 1;
       }
+      if (runtimeBackend === "opencode" && version !== null) warnIfOpenCodeTooOld(version);
     }
     console.log(chalk.dim(`Local preference: ${await getReviewPreferencesPath()}`));
     exitOnceWritten();
@@ -1753,13 +1754,14 @@ serverCmd
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
+    const cliVersion = await getInstalledOpencodeVersion();
     if (!health) {
       console.log(chalk.yellow(`✗ No server on port ${config.server.port}`));
+      if (cliVersion) warnIfOpenCodeTooOld(cliVersion);
       return;
     }
 
     console.log(chalk.green(`✓ Server running on port ${config.server.port}`));
-    const cliVersion = await getInstalledOpencodeVersion();
     if (health.version) {
       console.log(`  Server version: ${health.version}`);
     }
@@ -1773,9 +1775,18 @@ serverCmd
         ),
       );
     }
+    // Restarting replaces an old server with the installed version.
+    warnIfOpenCodeTooOld(cliVersion ?? health.version);
   });
 
+function warnIfOpenCodeTooOld(version: string | undefined): void {
+  if (enforcesSessionPermissions(version)) return;
+  console.log(chalk.yellow(`  ⚠ ${OPENCODE_TOO_OLD} Upgrade OpenCode.`));
+}
+
 // Findings commands
+const ACTOR_OPTION_HELP =
+  "Who decided: user (needs an interactive terminal) or agent (default: user in a terminal, otherwise agent)";
 const findingsCmd = program.command("findings").description("Inspect and manage durable findings");
 
 findingsCmd
@@ -1932,15 +1943,12 @@ findingsCmd
   .description("Dismiss a finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Dismissal reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      dismissFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        dismissFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -1950,15 +1958,12 @@ findingsCmd
   .description("Defer a finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Deferral reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      deferFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        deferFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -1973,12 +1978,12 @@ findingsCmd
     "JSON comparison with the tracking issue and reproduction results",
   )
   .option("--depth <depth>", "Expected review context depth: shallow or default")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(
     async (
       id: string,
-      options: { base: string; evidence: string; depth?: string; actor: string; format: string },
+      options: { base: string; evidence: string; depth?: string; actor?: string; format: string },
     ) => {
       const format = resolveReviewOutputFormat(options.format);
       try {
@@ -1995,7 +2000,7 @@ findingsCmd
           request,
           id,
           evidence,
-          parseFindingActor(options.actor),
+          resolveFindingActor(options.actor),
         );
         await requestCommentUpdate("findings");
         console.log(
@@ -2012,11 +2017,11 @@ findingsCmd
 findingsCmd
   .command("fix")
   .description("Mark a finding fixed")
-  .argument("<locator>", "Finding id, id prefix, or latest:N")
+  .argument("<locator>", "Finding id or id prefix")
   .requiredOption("--note <text>", "Fix note")
   .option("--verified-by <command>", "Verification command (repeatable)", collectValues, [])
-  .option("--commit <ref>", "Commit reference")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--commit <ref>", "Commit that contains the fix (default: HEAD)")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(
     async (
@@ -2036,17 +2041,23 @@ findingsCmd
           new Error("At least one --verified-by command is required."),
         );
       }
-      const input: Parameters<typeof fixFindingByLocator>[2] = {
-        actor: parseFindingActor(options.actor),
-        note: options.note,
-        verifiedBy,
-      };
-      if (options.commit) {
-        input.commitRef = options.commit;
-      }
-      await runFindingMutation(locator, options.format, (db, scope) =>
-        fixFindingByLocator(db, locator, input, scope),
-      );
+      await runFindingMutation(options, async ({ stateDir, scope, answer }) => {
+        const projectRoot = getProjectRoot();
+        const named =
+          options.commit === undefined
+            ? null
+            : { ref: options.commit, commit: await resolveCommitRef(options.commit, projectRoot) };
+        return recordFix({
+          stateDir,
+          projectRoot,
+          locator,
+          scope,
+          named,
+          actor: answer.actor,
+          note: options.note,
+          verifiedBy,
+        });
+      });
     },
   );
 
@@ -2055,15 +2066,12 @@ findingsCmd
   .description("Reopen a fixed or deferred finding")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
   .requiredOption("--reason <text>", "Reopen reason")
-  .option("--actor <actor>", "Actor: user or agent", "user")
+  .option("--actor <actor>", ACTOR_OPTION_HELP)
   .option("--format <format>", "Output format: text or json", "json")
   .action(async (locator: string, options: { reason: string; actor?: string; format?: string }) => {
-    await runFindingMutation(locator, options.format, (db, scope) =>
-      reopenFindingByLocator(
-        db,
-        locator,
-        { actor: parseFindingActor(options.actor), reason: options.reason },
-        scope,
+    await runFindingMutation(options, ({ stateDir, scope, answer }) =>
+      withFindingDatabase(stateDir, (db) =>
+        reopenFindingByLocator(db, locator, { ...answer, reason: options.reason }, scope),
       ),
     );
   });
@@ -2071,17 +2079,23 @@ findingsCmd
 program.parse();
 
 async function runFindingMutation(
-  locator: string,
-  formatValue: string | undefined,
-  mutate: (db: SqliteDatabase, scope: LocatorScope) => FindingDetail,
+  options: { actor?: string; format?: string },
+  mutate: (context: {
+    stateDir: string;
+    scope: LocatorScope;
+    answer: { actor: FindingActor; commitRef: string | null };
+  }) => Promise<FindingDetail>,
 ): Promise<void> {
   await loadConfigOrExit();
-  const format = resolveReviewOutputFormat(formatValue);
+  const format = resolveReviewOutputFormat(options.format);
   try {
-    const scope = await readLocatorScope(locator);
-    const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-      mutate(db, scope),
-    );
+    const actor = resolveFindingActor(options.actor);
+    const head = await readHeadCommit(getProjectRoot());
+    const detail = await mutate({
+      stateDir: await getSharedDiffOwlDir(),
+      scope: { head },
+      answer: { actor, commitRef: head },
+    });
     await requestCommentUpdate("findings");
     if (format === "json") {
       process.stdout.write(renderFindingDetailJson(detail));
@@ -2095,8 +2109,10 @@ async function runFindingMutation(
 
 /** `latest:N` reads the newest review of this checkout's HEAD; other locators need no Git call. */
 async function readLocatorScope(locator: string): Promise<LocatorScope> {
-  if (parseLatestOrdinalLocator(locator) === null) return { head: null };
-  return { head: await resolveCommitRef("HEAD", getProjectRoot()).catch(() => null) };
+  return {
+    head:
+      parseLatestOrdinalLocator(locator) === null ? null : await readHeadCommit(getProjectRoot()),
+  };
 }
 
 function failFindingsCommand(format: ReviewOutputFormat, err: Error): never {
@@ -2114,14 +2130,24 @@ function failFindingsCommand(format: ReviewOutputFormat, err: Error): never {
   process.exit(1);
 }
 
-function parseFindingActor(value: string | undefined): FindingActor {
-  if (value === undefined || value === "user") {
-    return "user";
+/**
+ * Agents often leave out `--actor`, so only a terminal makes a caller the user. Like `policy
+ * accept`, this stops scripts and agents without a terminal. It does not prove who typed.
+ */
+function resolveFindingActor(value: string | undefined): FindingActor {
+  switch (value) {
+    case undefined:
+      return isInteractiveTerminal() ? "user" : "agent";
+    case "agent":
+      return "agent";
+    case "user":
+      if (isInteractiveTerminal()) return "user";
+      throw new Error(
+        "--actor user requires an interactive terminal. Agents and scripts must use --actor agent.",
+      );
+    default:
+      throw new Error(`Invalid actor: ${value}. Expected user or agent.`);
   }
-  if (value === "agent") {
-    return "agent";
-  }
-  throw new Error(`Invalid actor: ${value}. Expected user or agent.`);
 }
 
 function collectValues(value: string, previous: string[]): string[] {
