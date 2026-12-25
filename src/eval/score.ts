@@ -235,7 +235,10 @@ export function scoreEvalCase(
   options?: EvalScoreOptions,
 ): EvalCaseScore {
   const resolved = resolveScoreOptions(options);
-  const trialScores = run.trials.map((trial) => scoreEvalTrial(evalCase, trial, resolved));
+  // A trial that failed to run reviewed nothing, so it must not count as a review with no findings.
+  const trialScores = run.trials
+    .filter((trial) => !trial.error)
+    .map((trial) => scoreEvalTrial(evalCase, trial, resolved));
 
   return {
     caseId: evalCase.id,

@@ -74,6 +74,18 @@ export function evaluateEvalGates(
   const failures: string[] = [];
   const aggregate = corpusMetrics(doc);
 
+  // The metrics leave failed trials out, so without this a mostly failed run could pass.
+  const failedCaseIds = doc.cases.flatMap((entry) => {
+    const run = doc.manifest.mode === "baseline" ? entry.baseline?.run : entry.diffowl?.run;
+    return (run?.trials ?? []).filter((trial) => trial.error).map(() => entry.id);
+  });
+  if (failedCaseIds.length > 0) {
+    const noun = failedCaseIds.length === 1 ? "trial" : "trials";
+    failures.push(
+      `${failedCaseIds.length} ${noun} failed to run: ${[...new Set(failedCaseIds)].join(", ")}`,
+    );
+  }
+
   if (thresholds.min_precision !== undefined) {
     const precision = aggregate?.precision?.mean ?? null;
     if (precision === null || precision < thresholds.min_precision) {

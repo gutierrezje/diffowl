@@ -312,7 +312,7 @@ describe("end-to-end scoring and metrics", () => {
     expect(corpusMetrics.usage.coverage).toBe(0.25);
   });
 
-  it("keeps clean zero-trial empty-on-clean rates finite", () => {
+  it("reports no empty-on-clean rate when no trial ran", () => {
     const cleanCase = makeEvalCase({
       id: "empty-clean",
       category: "clean",
@@ -327,8 +327,7 @@ describe("end-to-end scoring and metrics", () => {
     const cleanMetrics = computeCaseMetrics(cleanScore, cleanRun.trials);
     const corpusMetrics = computeCorpusMetrics([cleanMetrics]);
 
-    expect(cleanMetrics.emptyOnCleanRate).toBe(0);
-    expect(Number.isNaN(cleanMetrics.emptyOnCleanRate)).toBe(false);
-    expect(corpusMetrics.emptyOnCleanRate).toBe(0);
+    expect(cleanMetrics.emptyOnCleanRate).toBeNull();
+    expect(corpusMetrics.emptyOnCleanRate).toBeNull();
   });
 });

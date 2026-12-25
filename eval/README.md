@@ -88,12 +88,15 @@ pnpm run eval -- \
 
 Text mode writes an additional `eval-comparison.md` beside the usual results. JSON mode embeds a top-level `comparison` object.
 
-Comparison requires matching `corpus_version`, case ids, and per-case hashes from the results manifest. Run the full corpus when using `--compare` (omit `--case`).
+Comparison requires matching `corpus_version`, case ids, and per-case hashes from the results manifest. Run the full corpus when using `--compare` (omit `--case`), in `diffowl` or `both` mode. These are checked before the first review runs, and so is the `--gate` file.
 
 ## Gates
 
 Default thresholds: `eval/gates/default.json`. Pass/fail is reported in
 results and sets the CLI exit code when `--gate` is used.
+
+A trial that failed to run, for example on a quota error, is left out of every metric and
+listed under errors. Gates fail when any trial failed, because the results are incomplete.
 
 **Gates are opt-in tooling for CI/strict comparison runs, not a verdict on
 the reviewer.** Per current policy (decision log, 2026-07-15): the corpus is

@@ -1,5 +1,6 @@
 import type { StatSummary } from "./metrics-types.js";
 import type { EvalCaseMetrics } from "./metrics-types.js";
+import type { EvalRunManifest } from "./manifest-types.js";
 import type { EvalCaseResultV1, EvalResultsDocumentV1 } from "./report-types.js";
 import { computeModeDeltaMetric } from "./delta.js";
 import { computeCaseMustDetectRecall } from "./gates.js";
@@ -27,22 +28,24 @@ export function extractDiffowlCaseMetrics(
   return metrics;
 }
 
-export function assertComparableResults(
+/** Checks a reference against a planned run, so a bad one is rejected before reviews are paid for. */
+export function assertComparableReference(
   reference: EvalResultsDocumentV1,
-  current: EvalResultsDocumentV1,
+  current: Pick<EvalRunManifest, "corpus_version" | "cases" | "mode">,
 ): void {
-  if (reference.manifest.corpus_version !== current.manifest.corpus_version) {
+  if (current.mode === "baseline") {
+    throw new Error("--compare needs DiffOwl results, which --mode baseline does not produce.");
+  }
+  if (reference.manifest.corpus_version !== current.corpus_version) {
     throw new Error(
-      `Corpus version mismatch: reference ${reference.manifest.corpus_version}, current ${current.manifest.corpus_version}.`,
+      `Corpus version mismatch: reference ${reference.manifest.corpus_version}, current ${current.corpus_version}.`,
     );
   }
 
   const referenceManifest = [...reference.manifest.cases].sort((left, right) =>
     left.id.localeCompare(right.id),
   );
-  const currentManifest = [...current.manifest.cases].sort((left, right) =>
-    left.id.localeCompare(right.id),
-  );
+  const currentManifest = [...current.cases].sort((left, right) => left.id.localeCompare(right.id));
 
   if (referenceManifest.length !== currentManifest.length) {
     throw new Error(
@@ -73,29 +76,32 @@ export function assertComparableResults(
     }
   }
 
-  for (const manifestCase of referenceManifest) {
-    const referenceEntry = findCaseResult(reference, manifestCase.id);
-    const currentEntry = findCaseResult(current, manifestCase.id);
+  assertResultsMatchManifest("Reference", reference);
+  for (const manifestCase of reference.manifest.cases) {
+    extractDiffowlCaseMetrics(reference, manifestCase.id);
+  }
+}
 
-    if (referenceEntry.case_json_hash !== manifestCase.case_json_hash) {
-      throw new Error(
-        `Reference results case "${manifestCase.id}" case_json_hash does not match manifest.`,
-      );
-    }
-    if (currentEntry.case_json_hash !== manifestCase.case_json_hash) {
-      throw new Error(
-        `Current results case "${manifestCase.id}" case_json_hash does not match manifest.`,
-      );
-    }
-    if (referenceEntry.patch_hash !== manifestCase.patch_hash) {
-      throw new Error(
-        `Reference results case "${manifestCase.id}" patch_hash does not match manifest.`,
-      );
-    }
-    if (currentEntry.patch_hash !== manifestCase.patch_hash) {
-      throw new Error(
-        `Current results case "${manifestCase.id}" patch_hash does not match manifest.`,
-      );
+export function assertComparableResults(
+  reference: EvalResultsDocumentV1,
+  current: EvalResultsDocumentV1,
+): void {
+  assertComparableReference(reference, current.manifest);
+  assertResultsMatchManifest("Current", current);
+}
+
+function assertResultsMatchManifest(
+  label: "Reference" | "Current",
+  document: EvalResultsDocumentV1,
+): void {
+  for (const manifestCase of document.manifest.cases) {
+    const entry = findCaseResult(document, manifestCase.id);
+    for (const hash of ["case_json_hash", "patch_hash"] as const) {
+      if (entry[hash] !== manifestCase[hash]) {
+        throw new Error(
+          `${label} results case "${manifestCase.id}" ${hash} does not match manifest.`,
+        );
+      }
     }
   }
 }

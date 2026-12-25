@@ -168,10 +168,8 @@ export function computeCaseMetrics(
       : caseScore.repeatedFalsePositives.length / caseScore.trials.length;
 
   const emptyOnCleanRate =
-    caseScore.category === "clean"
-      ? trialMetrics.length === 0
-        ? 0
-        : trialMetrics.filter((trial) => trial.emptyOnClean).length / trialMetrics.length
+    caseScore.category === "clean" && trialMetrics.length > 0
+      ? trialMetrics.filter((trial) => trial.emptyOnClean).length / trialMetrics.length
       : null;
 
   return {
@@ -194,6 +192,7 @@ function aggregateCategoryMetrics(
   category: EvalCaseCategory,
   caseMetrics: EvalCaseMetrics[],
 ): EvalCategoryMetrics {
+  const scored = caseMetrics.filter((entry) => entry.trialCount > 0);
   return {
     category,
     caseCount: caseMetrics.length,
@@ -201,15 +200,14 @@ function aggregateCategoryMetrics(
     recall: aggregateStatSummaries(caseMetrics.map((entry) => entry.recall)),
     fBeta: aggregateStatSummaries(caseMetrics.map((entry) => entry.fBeta)),
     repeatedFpRate:
-      caseMetrics.length === 0
+      scored.length === 0
         ? null
-        : caseMetrics.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / caseMetrics.length,
+        : scored.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / scored.length,
     emptyOnCleanRate:
       category === "clean"
-        ? caseMetrics.length === 0
+        ? scored.length === 0
           ? null
-          : caseMetrics.reduce((sum, entry) => sum + (entry.emptyOnCleanRate ?? 0), 0) /
-            caseMetrics.length
+          : scored.reduce((sum, entry) => sum + (entry.emptyOnCleanRate ?? 0), 0) / scored.length
         : null,
   };
 }
@@ -218,6 +216,7 @@ export function computeCorpusMetrics(caseMetrics: EvalCaseMetrics[]): EvalCorpus
   const trialCount = caseMetrics.reduce((sum, entry) => sum + entry.trialCount, 0);
   const allTrials = caseMetrics.flatMap((entry) => entry.trials);
   const categories: EvalCaseCategory[] = ["bug", "clean", "mixed"];
+  const scored = caseMetrics.filter((entry) => entry.trialCount > 0);
 
   return {
     caseCount: caseMetrics.length,
@@ -226,11 +225,11 @@ export function computeCorpusMetrics(caseMetrics: EvalCaseMetrics[]): EvalCorpus
     recall: aggregateStatSummaries(caseMetrics.map((entry) => entry.recall)),
     fBeta: aggregateStatSummaries(caseMetrics.map((entry) => entry.fBeta)),
     repeatedFpRate:
-      caseMetrics.length === 0
+      scored.length === 0
         ? null
-        : caseMetrics.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / caseMetrics.length,
+        : scored.reduce((sum, entry) => sum + entry.repeatedFpRate, 0) / scored.length,
     emptyOnCleanRate: (() => {
-      const cleanCases = caseMetrics.filter((entry) => entry.category === "clean");
+      const cleanCases = scored.filter((entry) => entry.category === "clean");
       if (cleanCases.length === 0) {
         return null;
       }
