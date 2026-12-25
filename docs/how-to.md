@@ -259,13 +259,27 @@ The [agent handoff workflow](agent-handoff.md) has the full loop and adapters fo
    diffowl publish
    ```
 
-DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment.
+DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment. To skip that step, [turn on automatic updates](#keep-the-comment-current-automatically).
 
 The comment says how much of the branch was reviewed, at which commit, and counts the findings:
 
 > **DiffOwl** reviewed this branch at `abc1234`: 6 findings, 4 fixed, 2 dismissed, none open.
 
 To describe the findings that are not fixed, use `--include-findings`. It adds each title and location, and the reason you recorded when you dismissed or deferred a finding. Check those reasons in the preview, because on a public repository anyone can read them. If you verified a finding as pre-existing, its bug is already in the base branch, so a person must confirm in a terminal before DiffOwl posts it. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
+
+To include findings every time, run `diffowl publish include-findings on`. For one run without them, use `--no-include-findings`.
+
+### Keep the comment current automatically
+
+```bash
+diffowl publish auto on
+```
+
+DiffOwl then updates the comment in the background after a review finishes, a finding changes, or you push. If a pull request that you opened has no comment yet, DiffOwl posts one after the first finished review. You and your agents do not need to run `diffowl publish`.
+
+The setting is yours alone: it applies to this repository and its worktrees, and Git never commits it. An update never starts a review, and a failed one never blocks a commit or a push. To see what happened, read `.diffowl/hook.log`. To stop, run `diffowl publish auto off`.
+
+If you also turned on `include-findings`, updates post finding titles and your dismissal reasons without a preview.
 
 ## Use DiffOwl in scripts and CI
 

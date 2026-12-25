@@ -13,9 +13,19 @@ increments that may include backward-compatible features and fixes.
   review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
   servers, plugins, rules, and skills stay out of reviews without any setup. See the
   [setup guide](docs/how-to.md#antigravity).
+- `diffowl publish auto on` keeps the pull request comment current without running
+  `diffowl publish` again. DiffOwl updates it in the background after a review, a finding
+  change, or a push, and posts the first comment on pull requests you opened. The choice is
+  personal and off by default. An update never starts a review or blocks a commit or push.
+- `diffowl publish include-findings on` describes unfixed findings every time, as
+  `--include-findings` does for one run.
+
+**Before you turn either setting on,** update every DiffOwl install and hook that uses the
+repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its reviews fail.
 
 ### Changed
 
+- The findings list in a published comment names the commit it describes.
 - `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
   exactly the same files as a commit where a review reported it. Commit the fix first, or
   dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`

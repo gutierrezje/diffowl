@@ -3006,22 +3006,207 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
         comments: [],
       }),
     );
+    const env = { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath };
+    const runIn = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd, reject: false, env });
+    const run = (...args: string[]) => runIn(repo, ...args);
+    const changeGitHub = async (change: (state: FakeGitHub) => void) => {
+      const state = FakeGitHubSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
+      change(state);
+      await writeFile(statePath, JSON.stringify(state));
+    };
     return {
       repo,
       base,
       head,
-      publish: (...args: string[]) =>
-        execa(process.execPath, [cliPath, "publish", ...args], {
-          cwd: repo,
-          reject: false,
-          env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath },
-        }),
+      git,
+      run,
+      runIn,
+      changeGitHub,
+      push: () => execa("git", ["push", "origin", "feature"], { cwd: repo, reject: false, env }),
+      log: () => readFile(join(repo, ".diffowl/hook.log"), "utf8").catch(() => ""),
+      publish: (...args: string[]) => run("publish", ...args),
       comments: async () =>
         z
           .object({ comments: z.array(z.object({ body: z.string() })) })
           .parse(JSON.parse(await readFile(statePath, "utf8"))).comments,
     };
   }
+
+  const FakeGitHubSchema = z.looseObject({
+    pullRequests: z.array(z.looseObject({ headRefOid: z.string() })),
+    failure: z.object({ message: z.string(), code: z.number() }).optional(),
+  });
+  type FakeGitHub = z.output<typeof FakeGitHubSchema>;
+
+  async function reviewWithFinding(repo: string, base: string, head: string): Promise<string> {
+    const review = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "base",
+      targetRef: "main",
+      baseCommit: base,
+      mergeBaseCommit: base,
+      targetCommit: head,
+      diffHash: computeDiffHash((await getBranchDiff("main", repo)).diff.raw),
+      model: "test/model",
+      reasoning: null,
+      depth: "default",
+      sessionId: "test",
+      summary: "Reviewed",
+      findings: [
+        {
+          file: "price.ts",
+          line: 1,
+          severity: "error",
+          confidence: "high",
+          title: "Wrong price",
+          body: "The price is wrong.",
+          evidence: "export const price = 12;",
+        },
+      ],
+      coverage: {
+        policySha256: reviewPolicySha256(await loadConfigFromRoot(repo), "default"),
+        inputVerified: true,
+      },
+    });
+    return review.reconcile.observations[0]!.finding.id;
+  }
+
+  it("keeps the comment current after a push and a finding change, without blocking either", async () => {
+    const { repo, base, git, run, push, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const remote = join(dirname(repo), "remote.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    expect((await publish("auto", "on")).stdout).toContain("are on");
+    expect((await publish("auto")).stdout).toContain("on");
+
+    // The review finishes before the push, so only the push can publish it.
+    await git("commit", "--allow-empty", "-m", "second change");
+    const head = await git("rev-parse", "HEAD");
+    const id = await reviewWithFinding(repo, base, head);
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = head;
+    });
+    expect((await push()).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 finding, 1 open"),
+      { timeout: 15_000, interval: 100 },
+    );
+
+    const deferred = await run("findings", "defer", id, "--reason", "later");
+    expect(JSON.parse(deferred.stdout)).toMatchObject({ finding: { status: "deferred" } });
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 deferred, none open"),
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await comments()).toHaveLength(1);
+
+    // GitHub is unreachable: the command and the push still succeed, and the log says why.
+    await changeGitHub((state) => {
+      state.failure = { message: "error connecting to api.github.com", code: 1 };
+    });
+    expect((await run("findings", "reopen", id, "--reason", "now")).exitCode).toBe(0);
+    await vi.waitFor(async () => expect(await log()).toContain("not updated: GitHub CLI request"), {
+      timeout: 15_000,
+      interval: 100,
+    });
+    expect(existsSync(join(repo, ".diffowl/last-hook-status.json"))).toBe(false);
+
+    expect((await publish("auto", "off")).exitCode).toBe(0);
+    expect(existsSync(join(repo, ".git/hooks/pre-push"))).toBe(false);
+  });
+
+  it("holds back a finding change until its fix is pushed, whatever runs in between", async () => {
+    const { repo, base, head, git, run, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const id = await reviewWithFinding(repo, base, head);
+    expect((await publish()).exitCode).toBe(0);
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    await writeFile(join(repo, "price.ts"), "export const price = 10;\n");
+    expect((await run("findings", "dismiss", id, "--reason", "fixed")).exitCode).toBe(0);
+    const skipped = "skipped, a finding changed and the checkout has uncommitted changes";
+    await vi.waitFor(async () => expect(await log()).toContain(skipped), {
+      timeout: 15_000,
+      interval: 100,
+    });
+
+    // The queue is in the Git directory, where a branch cannot replace it with a link.
+    expect(existsSync(join(repo, ".diffowl/comment-updates"))).toBe(false);
+    const queues = join(repo, ".git/diffowl/comment-updates");
+    const [queue] = await readdir(queues);
+    const request = async (trigger: string) => {
+      await writeFile(join(queues, queue!, trigger), "");
+      return (await run("comment-update-worker")).stdout;
+    };
+    expect(await request("review")).toContain(skipped);
+    // A push of another branch, or one with nothing new, says nothing about the fix.
+    await git("update-ref", "refs/remotes/origin/feature", "HEAD");
+    expect(await request("push")).toContain(skipped);
+    expect((await comments())[0]?.body).toContain("1 open");
+
+    await git("commit", "-am", "fix the price");
+    const fixed = await git("rev-parse", "HEAD");
+    await git("update-ref", "refs/remotes/origin/feature", fixed);
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = fixed;
+    });
+    expect(await request("push")).toContain("updated");
+    expect((await comments())[0]?.body).toContain("1 dismissed, none open");
+  });
+
+  it("publishes a subfolder project's review after a push", async () => {
+    const { repo, base, git, runIn, push, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const remote = join(dirname(repo), "remote.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    const project = join(repo, "app");
+    await mkdir(project);
+    await writeFile(join(project, ".diffowl.yml"), "timeout: 60\n");
+    await writeFile(join(project, ".gitignore"), ".diffowl/\n");
+    await git("add", "app");
+    await git("commit", "-m", "add app");
+    const head = await git("rev-parse", "HEAD");
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    const id = await reviewWithFinding(project, base, head);
+    const projectLog = join(project, ".diffowl/hook.log");
+    expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect(await readFile(projectLog, "utf8")).toContain("no open pull request"),
+      { timeout: 15_000, interval: 100 },
+    );
+
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = head;
+    });
+    expect((await push()).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 deferred, none open"),
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await log()).toBe("");
+  });
+
+  it("starts nothing while automatic updates are off", async () => {
+    const { repo, base, head, run, comments, log } = await createPullRequest();
+    const id = await reviewWithFinding(repo, base, head);
+    expect((await run("findings", "dismiss", id, "--reason", "intended")).exitCode).toBe(0);
+    expect(existsSync(join(repo, ".git/diffowl/comment-updates"))).toBe(false);
+    expect(await log()).toBe("");
+    expect(await comments()).toEqual([]);
+  });
+
+  it("uses the saved choice to include findings unless the run says otherwise", async () => {
+    const { repo, base, head, publish } = await createPullRequest();
+    await reviewWithFinding(repo, base, head);
+    expect((await publish("--dry-run")).stdout).not.toContain("Wrong price");
+    expect((await publish("include-findings", "on")).stdout).toContain("anyone can read them");
+    expect((await publish("--dry-run")).stdout).toContain("Wrong price");
+    expect((await publish("--dry-run", "--no-include-findings")).stdout).not.toContain(
+      "Wrong price",
+    );
+    expect((await publish("include-findings", "maybe")).stderr).toContain("Expected on or off");
+  });
 
   it("prints only the comment on a dry run, then posts it for the current branch", async () => {
     const { publish, comments } = await createPullRequest();
