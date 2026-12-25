@@ -71,9 +71,10 @@ public static class DiffOwlJob {
         try {
           using (Process other = Process.GetProcessById(id))
             if (!consoleHost.Equals(other.MainModule.FileName, StringComparison.OrdinalIgnoreCase)) return true;
-        } catch (ArgumentException) { // It has exited.
-        } catch (InvalidOperationException) { // It has exited.
-        } catch (Win32Exception) { return true; }
+        } catch (Exception) {
+          // It may have started another process and exited since the list was read, so look again.
+          return true;
+        }
       }
       return false;
     } finally { Marshal.FreeHGlobal(list); }
@@ -114,6 +115,9 @@ export function windowsJobCommand({ executable, args, env }: SpawnCommand): Spaw
     DIFFOWL_JOB_FILE: executable,
     DIFFOWL_JOB_ARGUMENTS: args.map(quoteArgument).join(" "),
   };
+  // The launcher passes on everything with this prefix.
+  for (const name of Object.keys(process.env))
+    if (/^DIFFOWL_JOB_ENV_/i.test(name)) delete launcherEnv[name];
   for (const [name, value] of Object.entries(env)) launcherEnv[`DIFFOWL_JOB_ENV_${name}`] = value;
   return {
     executable: windowsSystemTool("powershell"),

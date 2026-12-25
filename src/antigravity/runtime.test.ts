@@ -2,7 +2,7 @@ import fs, { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { execa } from "execa";
 import { antigravityTemporaryRoot } from "../test/helpers.js";
 import {
@@ -230,6 +230,8 @@ describe("a command", () => {
     ];
     const input = "é\r\n🐥\0".repeat(100_000);
     const env = antigravityEnvironment();
+    vi.stubEnv("DIFFOWL_JOB_ENV_HTTPS_PROXY", "synthetic");
+    onTestFinished(() => void vi.unstubAllEnvs());
     const result = await execute(
       process.execPath,
       [
@@ -250,6 +252,7 @@ describe("a command", () => {
     expect(seen.env).toMatchObject(env);
     // PowerShell adds this to its own environment.
     expect(seen.env).not.toHaveProperty("PSModulePath");
+    expect(seen.env).not.toHaveProperty("HTTPS_PROXY");
   });
 
   it.runIf(process.platform === "win32")("says why Windows could not start it", async () => {
