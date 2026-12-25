@@ -321,6 +321,13 @@ describe("review readiness", () => {
       await commit({}, "simplify and rename", "--amend");
       await reviewBranch();
       await expectBlocked();
+    });
+
+    it("does not follow a rename onto a branch without the flagged change", async () => {
+      await startFromCart();
+      await commit({ "cart.ts": UNGUARDED_CART }, "simplify");
+      await reviewBranch([guardDefect]);
+      await expectBlocked();
 
       // Another branch makes only the rename.
       await git("checkout", "-b", "renamed", "main");

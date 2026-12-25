@@ -5,36 +5,37 @@ import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewCancelledError } from "../review/errors.js";
 import { createVerifiedTransport } from "./connection.js";
 import { runReview } from "./client.js";
-import { createOpenCodeReviewExecutor } from "./executor.js";
-import { assignment, json, startServer, type SendEvent } from "./client.test-support.js";
+import { createFixtureExecutor, json, startServer, type SendEvent } from "./client.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("OpenCode session permissions", () => {
   // Before 1.3.0, OpenCode stored these permissions but still ran plugin tools.
   it.each([
-    { server: { version: "1.2.27" }, message: "OpenCode 1.3.0 or later" },
-    { server: { version: null }, message: "OpenCode 1.3.0 or later" },
-    { server: { ignorePermissions: true }, message: "read-only permissions" },
-    // On Windows, the first connection in this file also starts PowerShell, which can take 5 s.
-  ])("sends nothing to a server with $server", { timeout: 30_000 }, async ({ server, message }) => {
-    const onPrompt = vi.fn((response: ServerResponse) => json(response, true));
-    const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ...server });
-    try {
-      const config = DiffOwlConfigSchema.parse({
-        server: { port: fixture.port, auto_start: false },
-        timeout: 20,
-      });
-      await expect(
-        createOpenCodeReviewExecutor(assignment).execute({
-          review: { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
-        }),
-      ).rejects.toThrow(message);
-      expect(onPrompt).not.toHaveBeenCalled();
-    } finally {
-      await fixture.close();
-    }
-  });
+    { name: "an old version", reported: { version: "1.2.27" }, message: "OpenCode 1.3.0 or later" },
+    { name: "no version", reported: {}, message: "OpenCode 1.3.0 or later" },
+    { name: "no permissions", ignorePermissions: true, message: "read-only permissions" },
+  ])(
+    "sends nothing to a server that reports $name",
+    async ({ reported, ignorePermissions = false, message }) => {
+      const onPrompt = vi.fn((response: ServerResponse) => json(response, true));
+      const fixture = await startServer({ onPrompt, onMessages: vi.fn(), ignorePermissions });
+      try {
+        const config = DiffOwlConfigSchema.parse({
+          server: { port: fixture.port, auto_start: false },
+          timeout: 4,
+        });
+        await expect(
+          createFixtureExecutor(fixture.port, reported).execute({
+            review: { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
+          }),
+        ).rejects.toThrow(message);
+        expect(onPrompt).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
 });
 
 describe("OpenCode review deadline", () => {
@@ -67,7 +68,7 @@ describe("OpenCode review deadline", () => {
         server: { port: fixture.port, auto_start: false },
         timeout: 60,
       });
-      const executor = createOpenCodeReviewExecutor(assignment);
+      const executor = createFixtureExecutor(fixture.port);
       const execution = executor.execute({
         review: {
           target: { kind: "staged" },
@@ -185,7 +186,7 @@ describe("OpenCode prompt rejection", () => {
           { target: { kind: "staged" }, directory: "/repo", config, depth: "default" },
           "provider/model-1",
           { kind: "backend-default" },
-          AbortSignal.timeout(1500),
+          new AbortController().signal,
           createVerifiedTransport(fixture.port, async () => true),
         );
         let failure: unknown;
