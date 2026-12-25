@@ -112,6 +112,10 @@ describe("installHook", () => {
     ['#!/bin/sh\necho done >> hook-ran\ntest -n "$NEVER_SET" &&\nexit 0\n', true],
     ["#!/bin/sh\necho done >> hook-ran\nfalse && # don't exit locally\nexit 0\n", true],
     ["#!/bin/sh\necho done >> hook-ran\necho '&& # text' \"it's &&\"\nexit 0\n", true],
+    ["#!/bin/sh\necho done >> hook-ran\ntrue ||\nexit 0\n", true],
+    ["#!/bin/sh\necho done >> hook-ran\ntrue \\\nexit 0\n", true],
+    ['#!/bin/sh\necho "it\'s\nexit 0" >> hook-ran\n', true],
+    ['#!/bin/sh\necho "start\nexit 0"\necho done >> hook-ran # isn\'t last\nexit 0\n', true],
     ["#!/bin/sh\necho done >> hook-ran\nif true; then\nexit 0\nfi\n", false],
   ])("runs the review from an existing shell hook %j: %s", async (hook, runs) => {
     if (process.platform === "win32") return;
@@ -177,22 +181,26 @@ describe("installHook", () => {
     await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
   });
 
-  it.each(["exec >>hook.log 2>&1", "exec 3>&1", "exec &>hook.log", "exec </dev/null"])(
-    "keeps the managed section after %s, which only redirects",
-    async (redirect) => {
-      const root = await createGitRepo();
-      const hookPath = join(root, ".git", "hooks", "post-commit");
-      await mkdir(dirname(hookPath), { recursive: true });
-      await writeFile(hookPath, `#!/bin/bash\n${redirect}\n`, "utf-8");
-      process.chdir(root);
+  it.each([
+    "exec >>hook.log 2>&1",
+    "exec 3>&1",
+    "exec &>hook.log",
+    "exec </dev/null",
+    "echo done |&\nexec cat >hook.log",
+    "printf '%s' \"start\nexit 0\"",
+  ])("keeps the managed section after %j, which does not end the hook", async (lines) => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "post-commit");
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, `#!/bin/bash\n${lines}\n`, "utf-8");
+    process.chdir(root);
 
-      await installHook();
+    await installHook();
 
-      const hook = await readFile(hookPath, "utf-8");
-      expect(hook.indexOf("# diffowl-managed")).toBeGreaterThan(hook.indexOf(redirect));
-      await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
-    },
-  );
+    const hook = await readFile(hookPath, "utf-8");
+    expect(hook.split("# diffowl-managed")[0]).toContain(lines);
+    await expect(checkHookStale()).resolves.toMatchObject({ installed: true, stale: false });
+  });
 
   it("uses a relative core.hooksPath for install, status, and uninstall", async () => {
     const root = await createGitRepo();

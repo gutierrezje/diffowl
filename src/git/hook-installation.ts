@@ -440,17 +440,15 @@ function insertManagedSection(base: string, section: string): string {
  * that only redirects output does not end the script.
  */
 function finalExitIndex(lines: string[]): number {
-  const code = lines.flatMap((line, index) => (/^\s*(?:#|$)/.test(line) ? [] : [index]));
-  const [previous, last] = code.length > 1 ? code.slice(-2) : [undefined, code[0]];
-  if (last === undefined || !/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? ""))
-    return -1;
-  // After `test … &&` or a line continuation, it is part of the previous command.
-  const unquoted = (previous === undefined ? "" : (lines[previous] ?? "")).replace(
-    /'[^']*'|"(?:\\.|[^"\\])*"/g,
-    '""',
-  );
-  const continued = /(?:(?:&&|\|)\s*(?:#.*)?|\\\s*)$/.test(unquoted);
-  return continued ? -1 : last;
+  const last = lines.map((line) => !/^\s*(?:#|$)/.test(line)).lastIndexOf(true);
+  if (!/^\s*(?:exit\b|exec\s+(?!\d*[<>]|&>))/.test(lines[last] ?? "")) return -1;
+  // Remove escaped characters, closed strings, and comments from the code before it.
+  const before = lines
+    .slice(0, last)
+    .join("\n")
+    .replace(/\\.|'[^']*'|"(?:\\[^]|[^"\\])*"|(?<=^|[\s;&|()])#.*/gm, "");
+  // After an open quote, `test … &&`, a pipe, or a line continuation, it is part of that command.
+  return /['"]|(?:&&|\|&?|\\)\s*$/.test(before) ? -1 : last;
 }
 
 function removeManagedSection(content: string): string {

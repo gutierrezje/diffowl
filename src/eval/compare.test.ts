@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EvalExpectedFinding } from "./case-types.js";
 import type { EvalResultsDocumentV1 } from "./report-types.js";
 import {
+  assertComparableReference,
   assertComparableResults,
   compareEvalResults,
   extractDiffowlCaseMetrics,
@@ -70,6 +71,17 @@ describe("assertComparableResults", () => {
     current.manifest.cases[0]!.case_json_hash = "mismatch";
 
     expect(() => assertComparableResults(reference, current)).toThrow(/case_json_hash mismatch/);
+  });
+});
+
+describe("assertComparableReference", () => {
+  it("rejects a reference that scored a trial it did not run", async () => {
+    const reference = await buildV1BaselineDocument();
+    const { run, score } = reference.cases[0]!.diffowl!;
+    run.trials[0]!.error = "timed out";
+    score.trials.at(-1)!.trial = 99;
+
+    expect(() => assertComparableReference(reference, reference.manifest)).toThrow(/trial 99/);
   });
 });
 

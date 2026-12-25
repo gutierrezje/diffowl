@@ -81,6 +81,8 @@ export function assertComparableReference(
   for (const manifestCase of reference.manifest.cases) {
     extractDiffowlCaseMetrics(reference, manifestCase.id);
   }
+  // Throws when the scored trials do not match the trials that ran.
+  withoutFailedTrials(reference);
 }
 
 export function assertComparableResults(
