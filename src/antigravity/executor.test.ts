@@ -419,7 +419,7 @@ describe("Antigravity review executor", () => {
     );
   });
 
-  it.runIf(WINDOWS).each(["parent-write", "boundary-removal"])(
+  it.runIf(WINDOWS).each(["parent-write", "boundary-move", "boundary-change", "profile-write"])(
     "refuses a %s that could let customizations in",
     async (mode) => {
       const setup = await repository();

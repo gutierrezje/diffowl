@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -37,6 +37,7 @@ export interface AntigravityReviewExecutorOptions {
 }
 
 const AGENT = "diffowl-review";
+const GIT_HEAD = "ref: refs/heads/main\n";
 // The CLI advertises its entire tool catalog even with a restricted agent.
 // Also deny actions at the session level and inspect every streamed step.
 const SESSION_SETTINGS = {
@@ -203,7 +204,7 @@ async function executeReview(
     throw new ReviewInputTooLargeError(prompts.user.length, REVIEW_INPUT_LIMIT_CHARS);
   const windows = process.platform === "win32";
   let env = antigravityEnvironment(options.command?.env);
-  if (!windows) await checkGlobalCustomizations(env);
+  if (!windows) await checkGlobalCustomizations(env["HOME"] || homedir());
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
   // A commit or branch review reads a separate checkout of the snapshot's repository.
@@ -429,10 +430,18 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
   const changed = new Error("Antigravity temporary workspace changed during review.");
   if (!(await lstat(cwd)).isDirectory()) throw changed;
   if (process.platform === "win32") {
-    // The CLI also searches the directory that isolateWorkspace prepared around this one.
+    // The CLI also loads from the directories that isolateWorkspace prepared around this one.
     const root = dirname(cwd);
-    const names = [...(await readdir(root)), ...(await readdir(join(root, ".git")))];
-    if (names.sort().join() !== ".git,HEAD,home,objects,refs,work") throw changed;
+    const git = join(root, ".git");
+    if (
+      (await readdir(root)).sort().join() !== ".git,home,work" ||
+      (await readdir(git)).sort().join() !== "HEAD,objects,refs" ||
+      (await readFile(join(git, "HEAD"), "utf8")) !== GIT_HEAD
+    )
+      throw changed;
+    await checkGlobalCustomizations(join(root, "home")).catch(() => {
+      throw changed;
+    });
   }
   if (instructions === undefined) {
     if ((await readdir(cwd)).length) throw changed;
@@ -463,15 +472,14 @@ async function isolateWorkspace(root: string, home: string): Promise<string> {
   // ignores an empty .git directory, so this is the least that Git accepts.
   for (const name of ["objects", "refs"])
     await mkdir(join(root, ".git", name), { recursive: true });
-  await writeFile(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await writeFile(join(root, ".git", "HEAD"), GIT_HEAD);
   await mkdir(home);
   const workspace = join(root, "work");
   await mkdir(workspace);
   return workspace;
 }
 
-async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
-  const home = env["HOME"] || homedir();
+async function checkGlobalCustomizations(home: string): Promise<void> {
   const paths = [
     ".gemini/config/hooks.json",
     ".gemini/config/mcp_config.json",

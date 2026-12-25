@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -10,7 +10,11 @@ if (args.includes("--version")) {
 } else if (args.includes("login")) {
   if (mode === "login-write") await writeFile("AGENTS.md", "unexpected");
   if (mode === "parent-write") await writeFile("../AGENTS.md", "unexpected");
-  if (mode === "boundary-removal") await rm("../.git/HEAD");
+  if (mode === "boundary-move") await rename("../.git/HEAD", "../HEAD");
+  if (mode === "boundary-change") await writeFile("../.git/HEAD", "");
+  if (mode === "profile-write") {
+    await mkdir("../home/.agents/skills/unexpected", { recursive: true });
+  }
   if (mode === "signed-out" || mode === "old-cli" || mode === "login-failed") {
     console.error(
       mode === "signed-out"
