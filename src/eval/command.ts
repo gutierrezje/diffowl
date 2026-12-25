@@ -75,7 +75,12 @@ const defaultDependencies: EvalCommandDependencies = {
   runCase: runEvalCase,
   runCaseBoth: runEvalCaseBoth,
   readDiffOwlVersion,
-  getBackendVersion: (backend) => reviewBackends[backend].version(),
+  getBackendVersion: (backend) =>
+    // The reviews are already finished, so a failed check must not discard them.
+    reviewBackends[backend].version().catch((error: Error) => {
+      console.error(chalk.yellow(`Could not check the ${backend} version: ${error.message}`));
+      return null;
+    }),
   writeResults: writeEvalResults,
   stdoutWrite: (chunk) => {
     process.stdout.write(chunk);

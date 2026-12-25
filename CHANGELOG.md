@@ -7,6 +7,14 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
+  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
+  temporary directory without agent configuration, and on Windows the default temporary
+  directory is inside your home directory. See the
+  [setup guide](docs/how-to.md#antigravity).
+
 ### Changed
 
 - `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
@@ -20,6 +28,13 @@ increments that may include backward-compatible features and fixes.
 - Every decision about a finding records the full ID of the commit it was made on.
   `diffowl findings fix --commit` now stores the full commit ID instead of the text you
   typed, and fails if the commit does not exist.
+
+### Fixed
+
+- Cancelling a commit or branch review while its temporary checkout is being created no
+  longer leaves a locked entry in `git worktree list`.
+- `diffowl backend` now says when it could not stop a process that `agy` started during the
+  version check, and exits with status 1. It previously reported Antigravity as unavailable.
 
 ## [0.7.0] - 2026-12-24
 

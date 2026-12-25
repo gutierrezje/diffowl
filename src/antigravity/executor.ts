@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -21,9 +21,12 @@ import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
 import { EXPLORATION_INSTRUCTIONS, EXPLORATION_SCHEMA, prepareExploration } from "./exploration.js";
 import { resolveAntigravityModel } from "./models.js";
 import {
+  AntigravityCleanupError,
   type AntigravityCommand,
   antigravityEnvironment,
   createAntigravityWorkspace,
+  MISSING_EXECUTABLE,
+  removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
 
@@ -97,11 +100,6 @@ async function execute(
   input: Parameters<ReviewExecutor["execute"]>[0],
 ): Promise<ReviewExecutionResult> {
   if (input.review.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
-  if (process.platform === "win32") {
-    throw new Error(
-      "Antigravity review requires POSIX process groups, which are unavailable on Windows.",
-    );
-  }
   const timeoutMs = input.review.config.timeout * 1_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
     throw new RangeError("Antigravity review timeout must be positive.");
@@ -135,7 +133,11 @@ async function execute(
       outcome = { result: await executeReview(options, input, controller.signal, deadline) };
     } catch (error) {
       // Git and the CLI can reject with process errors when the shared deadline fires.
-      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      // A failed cleanup already names the reason, and hiding it could leave a process unnoticed.
+      const failure =
+        controller.signal.aborted && !(error instanceof AntigravityCleanupError)
+          ? controller.signal.reason
+          : error;
       outcome = { error: failure instanceof Error ? failure : new Error(String(failure)) };
     }
     const primaryError = () => ("error" in outcome ? outcome.error : controller.signal.reason);
@@ -167,11 +169,13 @@ async function execute(
       });
       const comparison = compareRepositoryStates(before, after);
       if (comparison.kind === "changed") {
+        const cause = primaryError();
+        const changed = `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`;
         throw new Error(
-          `Repository changed during Antigravity review: ${comparison.changedPaths.join(", ")}.`,
-          {
-            cause: primaryError(),
-          },
+          cause instanceof AntigravityCleanupError
+            ? `${changed} Cleanup failed: ${cause.cleanupMessage}`
+            : changed,
+          { cause },
         );
       }
     } finally {
@@ -202,15 +206,13 @@ async function executeReview(
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
   const directory = await createAntigravityWorkspace(input.review.directory);
+  let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
     const cwd = await realpath(directory);
     const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
     await checkWorkspace(cwd);
     if (login.failed) {
-      if (login.code === "ENOENT")
-        throw new Error(
-          "Antigravity executable was not found. Install `agy` and ensure it is on PATH.",
-        );
+      if (login.code === "ENOENT") throw new Error(MISSING_EXECUTABLE);
       if (login.exitCode === 1 && /^Error: not signed in\b/m.test(login.stderr))
         throw new Error("Antigravity is signed out. Run `agy login` in your terminal.");
       throw new Error(
@@ -254,7 +256,8 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
     let turn = 0;
     for (;;) {
       signal.throwIfAborted();
-      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: ++turn });
+      turn++;
+      input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turn });
       let terminal: Awaited<ReturnType<typeof runAttempt>>;
       try {
         terminal = await runAttempt(options, model, user, cwd, env, signal, input, deadline, turn);
@@ -285,7 +288,7 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
         user = `${context}\n\nPrevious review document:\n${JSON.stringify(terminal.structured_output ?? null)}\n\n${decision.userMessage}`;
         continue;
       }
-      return {
+      result = {
         review: { report: decision.report, sessionId: terminal.conversation_id },
         timings: [
           {
@@ -295,10 +298,21 @@ ${explore ? EXPLORATION_INSTRUCTIONS : "Review only the supplied context. Use fi
           },
         ],
       };
+      break;
     }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    const cause =
+      signal.aborted && !(error instanceof AntigravityCleanupError) ? signal.reason : error;
+    const failure = cause instanceof Error ? cause : new Error(String(cause));
+    await removeAntigravityWorkspace(directory).catch((removalError: Error) => {
+      throw new AntigravityCleanupError(failure, removalError);
+    });
+    throw failure;
   }
+  await removeAntigravityWorkspace(directory).catch((error: Error) => {
+    throw new AntigravityCleanupError(error, error);
+  });
+  return result;
 }
 
 async function runAttempt(
@@ -425,7 +439,8 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
 }
 
 async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
-  const home = env["HOME"] || homedir();
+  // The CLI ignores HOME on Windows, but Git Bash sets it.
+  const home = env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir();
   const paths = [
     ".gemini/config/hooks.json",
     ".gemini/config/mcp_config.json",
