@@ -142,13 +142,13 @@ describe("runEvalIdentityTrial", () => {
       // The pre-dedup snapshot keeps both reported findings even though persistence
       // merged them, so the scorer can tell "merged by persistence" apart from "the
       // model never reported it".
-      expect(first.preDedupFindings).toHaveLength(2);
+      expect(first.preDedupFindings?.map(({ line }) => line)).toEqual([4, 5]);
     });
 
     it("carries the pre-dedup snapshot when reported findings have distinct fingerprints", () => {
       // Nothing merged: the snapshot and the surviving findings are the same size.
       expect(second.findings).toHaveLength(2);
-      expect(second.preDedupFindings).toHaveLength(2);
+      expect(second.preDedupFindings?.map(({ line }) => line)).toEqual([6, 18]);
     });
   });
 
