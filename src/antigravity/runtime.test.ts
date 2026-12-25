@@ -302,10 +302,7 @@ it.runIf(process.platform === "win32")("starts only the native executable on Win
     );
     const version = await runCommand(undefined, ["--version"], directory, env, signal);
     expect(version.stdout).toBe(process.version);
-    vi.stubEnv(
-      "DIFFOWL_ANTIGRAVITY_EXECUTABLE",
-      relative(process.cwd(), join(directory, "agy.exe")),
-    );
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", ".\\agy.exe");
     await expect(runCommand(undefined, ["login"], directory, env, signal)).rejects.toThrow(
       "must be the full path",
     );
