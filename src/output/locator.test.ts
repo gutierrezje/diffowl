@@ -54,6 +54,10 @@ describe("resolveFindingIdFromCandidates", () => {
     );
   });
 
+  it.each(["", "  "])("rejects the blank locator %j when only one finding is stored", (blank) => {
+    expect(() => resolveFindingIdFromCandidates(blank, [findingA])).toThrow(LocatorNotFoundError);
+  });
+
   it("throws when no finding matches", () => {
     expect(() => resolveFindingIdFromCandidates("fnd_missing", [findingA])).toThrow(
       LocatorNotFoundError,
