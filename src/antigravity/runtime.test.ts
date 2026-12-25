@@ -243,6 +243,11 @@ it("explains an unusable temporary directory only when the CLI is installed", as
     // The CLI runs in the temporary workspace, so it would not find this file.
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", relative(process.cwd(), executable));
     await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
+    // Without PATH, the system still finds programs in its default directories.
+    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", "sh");
+    vi.stubEnv("PATH", undefined);
+    await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");
+    vi.stubEnv("PATH", root);
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
   }
   await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");

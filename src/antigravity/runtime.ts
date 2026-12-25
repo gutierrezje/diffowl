@@ -73,7 +73,7 @@ async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): P
   if (windows && !isName && !isFullPath(file))
     throw new Error("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path of agy.exe on Windows.");
   const candidates = isName
-    ? (env["PATH"] ?? "")
+    ? (env["PATH"] ?? (windows ? "" : "/usr/bin:/bin"))
         .split(delimiter)
         .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
         .filter(isFullPath)
