@@ -1,19 +1,9 @@
-import fs, {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import fs, { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { execa } from "execa";
-import { antigravityTemporaryRoot } from "../test/helpers.js";
 import {
   antigravityEnvironment,
   getAntigravityExecutable,
@@ -208,7 +198,7 @@ describe("streamed Antigravity commands", () => {
 });
 
 it("reports a version check that leaves its workspace behind", async () => {
-  const root = await mkdtemp(join(antigravityTemporaryRoot(), "agy-version-test-"));
+  const root = await mkdtemp(join(tmpdir(), "agy-version-test-"));
   for (const name of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(name, root);
   vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
   const removalError = new Error("synthetic removal failure");
@@ -222,46 +212,6 @@ it("reports a version check that leaves its workspace behind", async () => {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
-});
-
-it("explains an unusable temporary directory only when the CLI is installed", async () => {
-  const root = await mkdtemp(join(tmpdir(), "agy-version-test-"));
-  onTestFinished(async () => {
-    vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true, maxRetries: 5 });
-  });
-  await writeFile(join(root, "AGENTS.md"), "synthetic instructions\n");
-  for (const name of ["TEMP", "TMP", "TMPDIR", "PATH"]) vi.stubEnv(name, root);
-  vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
-  await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-  const windows = process.platform === "win32";
-  const executable = join(root, windows ? "agy.exe" : "agy");
-  if (windows) {
-    await writeFile(join(root, "agy.cmd"), "");
-    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-  }
-  await writeFile(executable, "", { mode: 0o644 });
-  if (windows) {
-    vi.stubEnv("PATH", root.slice(2));
-    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-    vi.stubEnv("PATH", root);
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", ".\\agy.exe");
-    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
-  } else {
-    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-    await chmod(executable, 0o755);
-    // The CLI runs in the temporary workspace, so it would not find this file.
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", relative(process.cwd(), executable));
-    await expect(getInstalledAntigravityVersion()).resolves.toBeNull();
-    // Without PATH, the system still finds programs in its default directories.
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", "sh");
-    vi.stubEnv("PATH", undefined);
-    await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");
-    vi.stubEnv("PATH", root);
-    vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", undefined);
-  }
-  await expect(getInstalledAntigravityVersion()).rejects.toThrow("Set TEMP and TMP");
 });
 
 describe("a command", () => {

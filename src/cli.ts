@@ -142,7 +142,7 @@ import { getSlowestReviewExecutionPhase } from "./review/execution-telemetry.js"
 import { createSelectedReviewExecutor } from "./review/executor.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
 import type { ReviewTarget } from "./review/target.js";
-import { BackendSetupError, inspectReviewRuntimes } from "./review/runtime.js";
+import { inspectReviewRuntimes } from "./review/runtime.js";
 import { getReviewBackendFailureGuidance } from "./review/guidance.js";
 import {
   getReadiness,
@@ -1105,12 +1105,10 @@ program
     console.log(`Model: ${model ?? "not selected"}`);
     for (const { backend: runtimeBackend, version, error } of runtimes) {
       const status = version !== null ? `available (${version})` : "unavailable";
-      const failed = error && !(error instanceof BackendSetupError);
       console.log(
-        `${formatReviewBackend(runtimeBackend)} runtime: ${failed ? "check failed" : status}`,
+        `${formatReviewBackend(runtimeBackend)} runtime: ${error ? "check failed" : status}`,
       );
-      if (error && !failed) console.error(chalk.yellow(`  ${error.message}`));
-      if (failed) {
+      if (error) {
         console.error(chalk.red(`  ${error.message}`));
         process.exitCode = 1;
       }

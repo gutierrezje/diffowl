@@ -201,14 +201,20 @@ async function executeReview(
   const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
   if (prompts.user.length > REVIEW_INPUT_LIMIT_CHARS)
     throw new ReviewInputTooLargeError(prompts.user.length, REVIEW_INPUT_LIMIT_CHARS);
-  const env = antigravityEnvironment(options.command?.env);
-  await checkGlobalCustomizations(env);
+  const windows = process.platform === "win32";
+  let env = antigravityEnvironment(options.command?.env);
+  if (!windows) await checkGlobalCustomizations(env);
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
   const directory = await createAntigravityWorkspace(input.review.directory);
   let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
-    const cwd = await realpath(directory);
+    let cwd = await realpath(directory);
+    if (windows) {
+      const home = join(cwd, "home");
+      env = antigravityEnvironment({ ...options.command?.env, HOME: home, USERPROFILE: home });
+      cwd = await isolateWorkspace(cwd, home);
+    }
     const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
     await checkWorkspace(cwd);
     if (login.failed) {
@@ -438,9 +444,24 @@ async function checkWorkspace(cwd: string, instructions?: string): Promise<void>
   if (!expected.equals(actual)) throw changed;
 }
 
+/**
+ * Gives the CLI an empty profile, and a directory where it finds none of the user's
+ * customizations. On Windows it stays signed in without the user's profile.
+ */
+async function isolateWorkspace(root: string, home: string): Promise<string> {
+  // The CLI searches parent directories up to the root of the Git repository around it. It
+  // ignores an empty .git directory, so this is the least that Git accepts.
+  for (const name of ["objects", "refs"])
+    await mkdir(join(root, ".git", name), { recursive: true });
+  await writeFile(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await mkdir(home);
+  const workspace = join(root, "work");
+  await mkdir(workspace);
+  return workspace;
+}
+
 async function checkGlobalCustomizations(env: NodeJS.ProcessEnv): Promise<void> {
-  // The CLI ignores HOME on Windows, but Git Bash sets it.
-  const home = env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir();
+  const home = env["HOME"] || homedir();
   const paths = [
     ".gemini/config/hooks.json",
     ".gemini/config/mcp_config.json",

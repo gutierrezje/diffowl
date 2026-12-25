@@ -79,6 +79,7 @@ suite drains mixed authors twice to check retry behavior.
   for the term, read the matching file and include the code in its summary.
   Run the review without `--depth shallow`. Verify the JSON and SQLite contain
   the committed code and the fixture stayed unchanged, including ignored files.
-- Test global hooks, MCP and plugins in disposable profiles. Check that each
-  blocks startup without publishing a review. Leave the user's profile and
+- Test global hooks, MCP and plugins in disposable profiles. On macOS and Linux,
+  check that each blocks startup without publishing a review. On Windows, check
+  that the review succeeds and none of them starts. Leave the user's profile and
   authentication untouched.

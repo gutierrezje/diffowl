@@ -1,4 +1,4 @@
-import { access, constants, lstat, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
   basename,
@@ -16,7 +16,6 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
-import { BackendSetupError } from "../review/runtime.js";
 import {
   LAUNCH_FAILED_EXIT_CODE,
   LEFT_RUNNING_EXIT_CODE,
@@ -63,29 +62,25 @@ export function getAntigravityExecutable(env: NodeJS.ProcessEnv = process.env): 
 
 // Execa would run a missing command, or one with a shim, through cmd.exe.
 async function resolveExecutable(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
-  const windows = process.platform === "win32";
   const executable = getAntigravityExecutable();
-  const file = !windows || extname(executable) ? executable : `${executable}.exe`;
+  if (process.platform !== "win32") return executable;
+  const file = extname(executable) ? executable : `${executable}.exe`;
   // An entry like \tools has no drive, so it would depend on the current one.
-  const isFullPath = (path: string) =>
-    isAbsolute(path) && (!windows || parse(path).root.length >= 3);
+  const isFullPath = (path: string) => isAbsolute(path) && parse(path).root.length >= 3;
   const isName = basename(file) === file;
   // A relative path could select a file from the repository under review.
-  if (windows && !isName && !isFullPath(file))
+  if (!isName && !isFullPath(file))
     throw new Error("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path of agy.exe on Windows.");
   const candidates = isName
-    ? (env["PATH"] ?? (windows ? "" : "/usr/bin:/bin"))
+    ? (env["PATH"] ?? "")
         .split(delimiter)
         .map((entry) => entry.replace(/^"(.*)"$/, "$1"))
         .filter(isFullPath)
         .map((directory) => join(directory, file))
-    : [file].filter(isFullPath);
+    : [file];
   for (const candidate of candidates) {
     signal.throwIfAborted();
-    const runnable = await access(candidate, constants.X_OK)
-      .then(async () => (await stat(candidate)).isFile())
-      .catch(() => false);
-    if (runnable) return candidate;
+    if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
   }
   throw new Error(MISSING_EXECUTABLE);
 }
@@ -132,22 +127,10 @@ export function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJ
   return environment;
 }
 
-/**
- * Returns null when the CLI is missing or broken. Throws when the check left something behind, or
- * when an installed CLI cannot be checked because the temporary directory is unusable.
- */
+/** Returns null when the CLI is missing or broken. Throws when the check left something behind. */
 export async function getInstalledAntigravityVersion(): Promise<string | null> {
-  const cwd = await createAntigravityWorkspace().catch((error: Error) => error);
-  if (cwd instanceof Error) {
-    const signal = AbortSignal.timeout(5_000);
-    const installed = await withAbort(
-      resolveExecutable(antigravityEnvironment(), signal),
-      signal,
-    ).catch(() => undefined);
-    // Someone who does not use Antigravity has nothing to fix.
-    if (installed === undefined) return null;
-    throw new BackendSetupError(cwd.message, { cause: cwd });
-  }
+  const cwd = await createAntigravityWorkspace().catch(() => undefined);
+  if (cwd === undefined) return null;
   // Runtime discovery needs neither the user's profile nor their sign-in.
   const env = antigravityEnvironment({ HOME: cwd, USERPROFILE: cwd });
   // On Windows this includes the first PowerShell start, which can be slow on a busy machine.
@@ -175,7 +158,8 @@ export async function createAntigravityWorkspace(repository?: string) {
       throw new Error("Antigravity needs a temporary directory outside the reviewed repository.");
     }
   }
-  await checkAncestorCustomizations(root);
+  // On Windows this directory is usually inside the user's profile. A review isolates itself there.
+  if (process.platform !== "win32") await checkAncestorCustomizations(root);
   return mkdtemp(join(root, "diffowl-agy-"));
 }
 
@@ -219,7 +203,7 @@ async function checkAncestorCustomizations(directory: string): Promise<void> {
         throw new Error("Antigravity needs a temporary directory outside any Git worktree.");
       if (entry)
         throw new Error(
-          "Antigravity temporary workspace has inherited customizations. Set TEMP and TMP (TMPDIR on macOS and Linux) to a directory with no agent configuration in it or its parents.",
+          "Antigravity temporary workspace has inherited customizations. Set TMPDIR to a directory with no agent configuration in it or its parents.",
         );
     }
     if (dirname(current) === current) return;
@@ -238,11 +222,7 @@ export async function runCommand(
   signal.throwIfAborted();
   const windows = process.platform === "win32";
   const direct = {
-    executable:
-      command?.executable ??
-      (windows
-        ? await withAbort(resolveExecutable(env, signal), signal)
-        : getAntigravityExecutable()),
+    executable: command?.executable ?? (await withAbort(resolveExecutable(env, signal), signal)),
     args: [...(command?.prefixArgs ?? []), ...args],
     cwd,
     env,

@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -11,7 +11,6 @@ import { loadReviewSnapshot, type LoadedReviewSnapshot } from "../review/context
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
 import { REVIEW_AGENT_NATIVE_JSON_PROMPT, REVIEW_INPUT_LIMIT_CHARS } from "../review/prompt.js";
 import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
-import { antigravityTemporaryRoot } from "../test/helpers.js";
 import { createAntigravityReviewExecutor } from "./executor.js";
 import * as runtime from "./runtime.js";
 import * as windowsJob from "./windows-job.js";
@@ -19,7 +18,6 @@ import * as windowsJob from "./windows-job.js";
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
-const temporaryRoot = antigravityTemporaryRoot();
 // Starting processes is slower on Windows.
 const TIMEOUT_SECONDS = WINDOWS ? 60 : 5;
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
@@ -64,9 +62,14 @@ afterEach(async () => {
 
 describe("Antigravity review executor", () => {
   it("reports the configured executable version", async () => {
-    await repository();
+    const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
+    // Only macOS and Linux refuse a temporary directory because of what surrounds it.
+    setTemporaryRoot(setup.directory);
+    expect(await runtime.getInstalledAntigravityVersion()).toBe(
+      WINDOWS ? process.versions.node : null,
+    );
   });
 
   it("runs a shallow native-schema review in a temporary workspace with a resolved model", async () => {
@@ -362,27 +365,37 @@ describe("Antigravity review executor", () => {
     LONG_TEST_MS,
   );
 
-  it("refuses global hooks, plugins, or MCP configuration without reading or changing it", async () => {
+  it.runIf(WINDOWS)("keeps the user's customizations away from the CLI on Windows", async () => {
     const setup = await repository();
-    const config = join(setup.home, ".gemini", "config");
-    await mkdir(config, { recursive: true });
-    const hooks = join(config, "hooks.json");
-    await writeFile(hooks, "synthetic configuration\n");
-    await expect(run(setup, "success")).rejects.toThrow("global customization");
-    expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+    const evidence = join(setup.root, "request.json");
+    // The temporary directory is usually inside the profile on Windows.
+    setTemporaryRoot(setup.home);
+    await mkdir(join(setup.home, ".agents", "skills", "synthetic"), { recursive: true });
+    await writeFile(join(setup.home, "AGENTS.md"), "synthetic instructions\n");
+    await execa("git", ["init", "-q"], { cwd: setup.home });
+    await run(setup, "success", { MOCK_AGY_EVIDENCE: evidence });
+    const { home, repository: root, cwd } = JSON.parse(await readFile(evidence, "utf8"));
+    // The CLI searches from its directory up to the root of the Git repository around it.
+    expect(resolve(root)).toBe(dirname(cwd));
+    expect(home).toBe(join(dirname(cwd), "home"));
+    await expect(stat(dirname(cwd))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(setup.home)).toEqual([".agents", ".git", "AGENTS.md"]);
   });
 
-  // Git Bash sets HOME, but the CLI loads its profile from USERPROFILE on Windows.
-  it.runIf(WINDOWS)("checks the profile the CLI loads when HOME differs", async () => {
-    const setup = await repository();
-    await mkdir(join(setup.home, ".gemini"));
-    await writeFile(join(setup.home, ".gemini", "AGENTS.md"), "synthetic instructions\n");
-    await expect(run(setup, "success", { HOME: setup.root })).rejects.toThrow(
-      "global customization",
-    );
-  });
+  it.skipIf(WINDOWS)(
+    "refuses global hooks, plugins, or MCP configuration without reading or changing it",
+    async () => {
+      const setup = await repository();
+      const config = join(setup.home, ".gemini", "config");
+      await mkdir(config, { recursive: true });
+      const hooks = join(config, "hooks.json");
+      await writeFile(hooks, "synthetic configuration\n");
+      await expect(run(setup, "success")).rejects.toThrow("global customization");
+      expect(await readFile(hooks, "utf8")).toBe("synthetic configuration\n");
+    },
+  );
 
-  it("refuses customizations loaded from global discovery manifests", async () => {
+  it.skipIf(WINDOWS)("refuses customizations loaded from global discovery manifests", async () => {
     const setup = await repository();
     const config = join(setup.home, ".gemini", "config");
     await mkdir(config, { recursive: true });
@@ -390,10 +403,14 @@ describe("Antigravity review executor", () => {
     await expect(run(setup, "success")).rejects.toThrow("global customization");
   });
 
-  it("refuses a temporary workspace inside the repository or under inherited instructions", async () => {
+  it("refuses a temporary workspace inside the repository", async () => {
     const setup = await repository();
     setTemporaryRoot(setup.directory);
     await expect(run(setup, "success")).rejects.toThrow("outside the reviewed repository");
+  });
+
+  it.skipIf(WINDOWS)("refuses a temporary workspace under inherited instructions", async () => {
+    const setup = await repository();
     const otherCheckout = join(setup.root, "original");
     await mkdir(otherCheckout);
     await writeFile(join(otherCheckout, ".git"), "gitdir: linked-checkout\n");
@@ -695,9 +712,8 @@ describe("Antigravity review executor", () => {
 });
 
 async function repository() {
-  const root = await mkdtemp(join(temporaryRoot, "diffowl-agy-test-"));
+  const root = await mkdtemp(join(tmpdir(), "diffowl-agy-test-"));
   roots.push(root);
-  if (temporaryRoot !== tmpdir()) setTemporaryRoot(root);
   const directory = join(root, "repo");
   const home = join(root, "home");
   await mkdir(directory);

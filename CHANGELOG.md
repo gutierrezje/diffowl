@@ -10,9 +10,8 @@ increments that may include backward-compatible features and fixes.
 ### Added
 
 - Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
-  review ends early, and rejects a review that leaves any running. `agy` needs a profile and a
-  temporary directory without agent configuration, and on Windows the default temporary
-  directory is inside your home directory. See the
+  review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
+  servers, plugins, rules, and skills stay out of reviews without any setup. See the
   [setup guide](docs/how-to.md#antigravity).
 
 ### Changed
@@ -25,8 +24,6 @@ increments that may include backward-compatible features and fixes.
   longer leaves a locked entry in `git worktree list`.
 - `diffowl backend` now says when it could not stop a process that `agy` started during the
   version check, and exits with status 1. It previously reported Antigravity as unavailable.
-- `diffowl backend` now says why an installed `agy` is unavailable when the temporary
-  directory has agent configuration in it or a parent.
 - In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
   without writing an untracked file that blocks `diffowl readiness`. Running
   `diffowl init` or completing interactive first-time setup still creates the file.

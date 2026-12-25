@@ -43,9 +43,12 @@ if (args.includes("--version")) {
     await writeFile("unexpected", "written during the turn");
   if (mode === "agent-write" && agent !== "default") await writeFile(path, "!", { flag: "a" });
   if (evidence) {
+    const repository = await execa("git", ["rev-parse", "--show-toplevel"], { reject: false });
     await writeFile(
       evidence,
       JSON.stringify({
+        home: process.env[process.platform === "win32" ? "USERPROFILE" : "HOME"],
+        repository: repository.stdout,
         args,
         prompt,
         instructions: agent === "default" ? null : await readFile(path, "utf8"),
