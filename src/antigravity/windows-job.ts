@@ -5,6 +5,13 @@ import { windowsSystemTool } from "../opencode/windows-tools.js";
 export const LEFT_RUNNING_EXIT_CODE = 0x0d1f_f001;
 export const LAUNCH_FAILED_EXIT_CODE = 0x0d1f_f002;
 
+/** Comes before the launcher's own error, because the command writes to the same stream. */
+const ERROR_MARKER = "DIFFOWL_JOB_ERROR:";
+
+export function launcherError(stderr: string): string {
+  return stderr.split(ERROR_MARKER)[1]?.trim() ?? "The launcher gave no reason.";
+}
+
 /** How long processes that are already exiting may outlive the command. */
 const EXIT_GRACE_MS = 1_000;
 
@@ -92,7 +99,7 @@ ${LAUNCHER}
 '@
   $code = [DiffOwlJob]::Run()
 } catch {
-  [Console]::Error.WriteLine($_.Exception.GetBaseException().Message)
+  [Console]::Error.WriteLine("${ERROR_MARKER}" + $_.Exception.GetBaseException().Message)
   $code = ${LAUNCH_FAILED_EXIT_CODE}
 }
 exit $code`;

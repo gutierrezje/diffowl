@@ -12,7 +12,7 @@ import {
   removeAntigravityWorkspace,
   runCommand,
 } from "./runtime.js";
-import { windowsJobCommand } from "./windows-job.js";
+import { launcherError, windowsJobCommand } from "./windows-job.js";
 
 // Each command on Windows runs under a PowerShell launcher.
 // The first start can take many seconds on a busy machine.
@@ -158,41 +158,44 @@ describe("streamed Antigravity commands", () => {
     },
   );
 
-  it("aborts when a descendant keeps stdout open after the command exits", async () => {
-    const controller = new AbortController();
-    const reason = new Error("cancelled");
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await expect(
-        runCommand(
-          { executable: process.execPath },
-          [
-            "-e",
-            `(async () => {
+  // On Windows the job stops such a descendant, which the test above covers.
+  it.skipIf(process.platform === "win32")(
+    "aborts when a descendant keeps stdout open after the command exits",
+    async () => {
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await expect(
+          runCommand(
+            { executable: process.execPath },
+            [
+              "-e",
+              `(async () => {
               const { execa } = await import("execa");
               const child = execa(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
                 stdio: ["ignore", "inherit", "ignore"], cleanup: false, reject: false,
-                detached: process.platform === "win32",
               });
               void child.catch(() => {});
               child.unref();
               console.log("ready");
             })();`,
-          ],
-          process.cwd(),
-          antigravityEnvironment(),
-          AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]),
-          undefined,
-          async (line) => {
-            if (line === "ready") timer = setTimeout(() => controller.abort(reason), 150);
-          },
-        ),
-      ).rejects.toBe(reason);
-    } finally {
-      clearTimeout(timer);
-      controller.abort(reason);
-    }
-  });
+            ],
+            process.cwd(),
+            antigravityEnvironment(),
+            AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]),
+            undefined,
+            async (line) => {
+              if (line === "ready") timer = setTimeout(() => controller.abort(reason), 150);
+            },
+          ),
+        ).rejects.toBe(reason);
+      } finally {
+        clearTimeout(timer);
+        controller.abort(reason);
+      }
+    },
+  );
 });
 
 it("reports a version check that leaves its workspace behind", async () => {
@@ -264,7 +267,16 @@ describe("a command", () => {
     for (const onLine of [undefined, async () => undefined])
       await expect(
         runCommand(missing, [], cwd, antigravityEnvironment(), signal, undefined, onLine),
-      ).rejects.toThrow(/^Could not run Antigravity in a Windows job\. \S/);
+      ).rejects.toThrow(
+        /^Could not run Antigravity in a Windows job\. (?!DIFFOWL|The launcher gave)\S/,
+      );
+  });
+
+  it("reports only the launcher's part of the error output", () => {
+    expect(launcherError("unfinished agy textDIFFOWL_JOB_ERROR:Access is denied\r\n")).toBe(
+      "Access is denied",
+    );
+    expect(launcherError("only agy text")).not.toContain("agy text");
   });
 
   // PowerShell can write its caches to its own directory, and a review rejects any new file.

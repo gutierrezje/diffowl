@@ -19,6 +19,7 @@ import { execa } from "execa";
 import {
   LAUNCH_FAILED_EXIT_CODE,
   LEFT_RUNNING_EXIT_CODE,
+  launcherError,
   windowsJobCommand,
 } from "./windows-job.js";
 
@@ -296,10 +297,7 @@ export async function runCommand(
     }
     const exit = await Promise.race([completion, aborted]);
     if (windows && exit.exitCode === LAUNCH_FAILED_EXIT_CODE)
-      throw new Error(
-        // Anything before the launcher's own line came from the command.
-        `Could not run Antigravity in a Windows job. ${errorTail.trim().split("\n").at(-1)}`,
-      );
+      throw new Error(`Could not run Antigravity in a Windows job. ${launcherError(errorTail)}`);
     const left = windows
       ? exit.exitCode === LEFT_RUNNING_EXIT_CODE
       : child.pid !== undefined && processGroupAlive(child.pid);
