@@ -654,13 +654,12 @@ describe.skipIf(process.platform === "win32")(
         autoUpdateComment({
           projectRoot: root,
           includeFindings: false,
-          findingsMayBeUnpushed: false,
           ...options,
         });
 
       async function dismiss(id: string): Promise<void> {
         const state = await openStateDatabase(join(root, ".diffowl"));
-        dismissFinding(state.db, id, { actor: "user", reason: "private reason" });
+        dismissFinding(state.db, id, { actor: "user", reason: "private reason", commitRef: head });
         closeStateDatabase(state);
       }
 
@@ -790,10 +789,23 @@ describe.skipIf(process.platform === "win32")(
         await publish();
         await writeFile(join(root, "price.ts"), "export const price = 10;\n");
         await dismiss(id!);
-        expect(await autoUpdate({ findingsMayBeUnpushed: true })).toMatchObject({
-          kind: "skipped",
-        });
+        expect(await autoUpdate()).toMatchObject({ kind: "skipped" });
+
+        // Unrelated edits do not hold back the fix once it is in a commit on the pull request.
+        const fixed = await commit("export const price = 11;\n");
+        await changeGitHub({ pullRequests: [pullRequest({ headRefOid: fixed })] });
+        await writeFile(join(root, "price.ts"), "export const price = 9;\n");
         expect(await autoUpdate()).toMatchObject({ kind: "updated" });
+      });
+
+      it("does not post a second first comment when a manual publish overlaps", async () => {
+        await reviewBranch([finding("bug")]);
+        const results = await Promise.allSettled([publish(), autoUpdate(), publish()]);
+        const created = results.filter(
+          (result) => result.status === "fulfilled" && result.value.kind === "created",
+        );
+        expect(created).toHaveLength(1);
+        expect(await comments()).toHaveLength(1);
       });
 
       it("does not undo a comment that someone publishes meanwhile", async () => {

@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
-import { ensureDiffOwlDir, getProjectRoot } from "../config.js";
+import { ensureDiffOwlDir, getProjectRoot, loadConfig } from "../config.js";
 import { childEnvironment } from "../git/environment.js";
 import {
   acquireHookReviewLock,
@@ -12,6 +13,7 @@ import {
   loggedStdio,
   releaseHookReviewLock,
 } from "../git/hooks.js";
+import { trimHookLog } from "../review/retention.js";
 import { loadPublishPreferences } from "../review-preference.js";
 import { autoUpdateComment } from "./auto-update.js";
 
@@ -35,11 +37,12 @@ export async function requestCommentUpdate(trigger: CommentUpdateTrigger): Promi
   try {
     if (!(await loadPublishPreferences()).auto) return;
     await followProject(trigger);
-    const dir = await ensureDiffOwlDir();
-    logFile = join(dir, "hook.log");
-    await mkdir(requestsDir(dir), { recursive: true });
+    logFile = join(await ensureDiffOwlDir(), "hook.log");
+    await trimHookLog(logFile, (await loadConfig()).retention.hook_log_kb * 1024);
+    const queue = await getQueueDir();
+    await mkdir(queue, { recursive: true });
     // One file per trigger: repeating a trigger that is still waiting asks for nothing new.
-    await writeFile(join(requestsDir(dir), trigger), "");
+    await writeFile(join(queue, trigger), "");
     const log = openSync(logFile, "a");
     try {
       const worker = execaHookWorkerProcess.start({
@@ -70,8 +73,7 @@ export async function requestCommentUpdate(trigger: CommentUpdateTrigger): Promi
  * A push therefore updates from the project whose review or finding last asked for an update.
  */
 async function followProject(trigger: CommentUpdateTrigger): Promise<void> {
-  const { stdout: gitDir } = await execa("git", ["rev-parse", "--absolute-git-dir"]);
-  const file = join(gitDir, "diffowl", "comment-project");
+  const file = join(await getGitStateDir(), "comment-project");
   if (trigger !== "push") {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, getProjectRoot());
@@ -81,18 +83,18 @@ async function followProject(trigger: CommentUpdateTrigger): Promise<void> {
   }
 }
 
-/** Handles every waiting request, one worker per checkout at a time. */
+/** Handles every waiting request, one worker per project in a checkout at a time. */
 export async function runCommentUpdateWorker(): Promise<void> {
-  const dir = await ensureDiffOwlDir();
-  const lockFile = join(dir, "comment-update.lock");
+  const queue = await getQueueDir();
+  const lockFile = join(queue, "lock");
   // The outer check catches a request whose own worker found the lock taken just before release.
-  while ((await waitingTriggers(dir)).length > 0) {
+  while ((await waitingTriggers(queue)).length > 0) {
     if (!acquireHookReviewLock(lockFile)) return;
     try {
-      let triggers = await takeTriggers(dir);
+      let triggers = await takeTriggers(queue);
       while (triggers.length > 0) {
-        console.log(logLine(await update(dir, triggers).catch(describeFailure)));
-        triggers = await takeTriggers(dir);
+        console.log(logLine(await update(triggers).catch(describeFailure)));
+        triggers = await takeTriggers(queue);
       }
     } finally {
       releaseHookReviewLock(lockFile);
@@ -100,26 +102,18 @@ export async function runCommentUpdateWorker(): Promise<void> {
   }
 }
 
-async function update(dir: string, triggers: CommentUpdateTrigger[]): Promise<string> {
+async function update(triggers: CommentUpdateTrigger[]): Promise<string> {
   const projectRoot = getProjectRoot();
-  // Outlives this request, so a later review cannot publish a fix that is still uncommitted.
-  const unpublishedFindings = join(requestsDir(dir), "unpublished-findings");
-  if (triggers.includes("findings")) await writeFile(unpublishedFindings, "");
   const pushed = triggers.includes("push") && (await waitForPush(projectRoot));
   const giveUpAt = Date.now() + (pushed ? PULL_REQUEST_TIMEOUT_MS : 0);
   while (true) {
     const { auto, includeFindings } = await loadPublishPreferences();
     if (!auto) return "automatic updates were turned off";
-    const result = await autoUpdateComment({
-      projectRoot,
-      includeFindings,
-      findingsMayBeUnpushed: !triggers.includes("push") && existsSync(unpublishedFindings),
-    });
+    const result = await autoUpdateComment({ projectRoot, includeFindings });
     if (result.kind === "no-pull-request" && Date.now() < giveUpAt) {
       await sleep(PULL_REQUEST_POLL_MS);
       continue;
     }
-    if ("url" in result) await rm(unpublishedFindings, { force: true });
     return "url" in result ? `${result.kind} ${result.url}` : `skipped, ${result.reason}`;
   }
 }
@@ -138,19 +132,26 @@ async function waitForPush(cwd: string): Promise<boolean> {
   }
 }
 
-function requestsDir(dir: string): string {
-  return join(dir, "comment-updates");
+/** This worktree's own Git directory, where a branch cannot place a file or a link. */
+async function getGitStateDir(): Promise<string> {
+  const { stdout } = await execa("git", ["rev-parse", "--absolute-git-dir"]);
+  return join(stdout, "diffowl");
 }
 
-async function waitingTriggers(dir: string): Promise<CommentUpdateTrigger[]> {
-  const files = new Set(await readdir(requestsDir(dir)));
+async function getQueueDir(): Promise<string> {
+  const project = createHash("sha256").update(getProjectRoot()).digest("hex").slice(0, 16);
+  return join(await getGitStateDir(), "comment-updates", project);
+}
+
+async function waitingTriggers(queue: string): Promise<CommentUpdateTrigger[]> {
+  const files = new Set(await readdir(queue));
   return TRIGGERS.filter((trigger) => files.has(trigger));
 }
 
 /** Removes the requests before the update reads any state, so a later change asks again. */
-async function takeTriggers(dir: string): Promise<CommentUpdateTrigger[]> {
-  const triggers = await waitingTriggers(dir);
-  await Promise.all(triggers.map((trigger) => unlink(join(requestsDir(dir), trigger))));
+async function takeTriggers(queue: string): Promise<CommentUpdateTrigger[]> {
+  const triggers = await waitingTriggers(queue);
+  await Promise.all(triggers.map((trigger) => unlink(join(queue, trigger))));
   return triggers;
 }
 

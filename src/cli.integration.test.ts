@@ -15,6 +15,7 @@ import {
   rm,
   symlink,
   unlink,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -3079,24 +3080,41 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
   });
 
   it("holds back a finding change until its fix is pushed, whatever runs in between", async () => {
-    const { repo, base, head, run, publish, comments, log } = await createPullRequest();
+    const { repo, base, head, git, run, publish, changeGitHub, comments, log } =
+      await createPullRequest();
     const id = await reviewWithFinding(repo, base, head);
     expect((await publish()).exitCode).toBe(0);
     expect((await publish("auto", "on")).exitCode).toBe(0);
     await writeFile(join(repo, "price.ts"), "export const price = 10;\n");
     expect((await run("findings", "dismiss", id, "--reason", "fixed")).exitCode).toBe(0);
-    const skipped = "skipped, the checkout has uncommitted changes";
+    const skipped = "skipped, a finding changed and the checkout has uncommitted changes";
     await vi.waitFor(async () => expect(await log()).toContain(skipped), {
       timeout: 15_000,
       interval: 100,
     });
 
+    // The queue is in the Git directory, where a branch cannot replace it with a link.
+    expect(existsSync(join(repo, ".diffowl/comment-updates"))).toBe(false);
+    const queues = join(repo, ".git/diffowl/comment-updates");
+    const [queue] = await readdir(queues);
     const request = async (trigger: string) => {
-      await writeFile(join(repo, ".diffowl/comment-updates", trigger), "");
+      await writeFile(join(queues, queue!, trigger), "");
       return (await run("comment-update-worker")).stdout;
     };
     expect(await request("review")).toContain(skipped);
+    // A push of another branch, or one with nothing new, says nothing about the fix.
+    await git("update-ref", "refs/remotes/origin/feature", "HEAD");
+    expect(await request("push")).toContain(skipped);
     expect((await comments())[0]?.body).toContain("1 open");
+
+    await git("commit", "-am", "fix the price");
+    const fixed = await git("rev-parse", "HEAD");
+    await git("update-ref", "refs/remotes/origin/feature", fixed);
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = fixed;
+    });
+    expect(await request("push")).toContain("updated");
+    expect((await comments())[0]?.body).toContain("1 dismissed, none open");
   });
 
   it("publishes a subfolder project's review after a push", async () => {
@@ -3107,19 +3125,21 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
     await git("remote", "add", "origin", remote);
     const project = join(repo, "app");
     await mkdir(project);
-    await writeFile(join(project, ".diffowl.yml"), "timeout: 60\n");
+    await writeFile(join(project, ".diffowl.yml"), "retention:\n  hook_log_kb: 1\n");
     await writeFile(join(project, ".gitignore"), ".diffowl/\n");
     await git("add", "app");
     await git("commit", "-m", "add app");
     const head = await git("rev-parse", "HEAD");
     expect((await publish("auto", "on")).exitCode).toBe(0);
     const id = await reviewWithFinding(project, base, head);
-    expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
     const projectLog = join(project, ".diffowl/hook.log");
+    await writeFile(projectLog, "x".repeat(5_000));
+    expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
     await vi.waitFor(
       async () => expect(await readFile(projectLog, "utf8")).toContain("no open pull request"),
       { timeout: 15_000, interval: 100 },
     );
+    expect((await stat(projectLog)).size).toBeLessThan(2_000);
 
     await changeGitHub((state) => {
       state.pullRequests[0]!.headRefOid = head;
@@ -3136,7 +3156,7 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
     const { repo, base, head, run, comments, log } = await createPullRequest();
     const id = await reviewWithFinding(repo, base, head);
     expect((await run("findings", "dismiss", id, "--reason", "intended")).exitCode).toBe(0);
-    expect(existsSync(join(repo, ".diffowl/comment-updates"))).toBe(false);
+    expect(existsSync(join(repo, ".git/diffowl/comment-updates"))).toBe(false);
     expect(await log()).toBe("");
     expect(await comments()).toEqual([]);
   });

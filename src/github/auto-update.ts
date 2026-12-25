@@ -1,5 +1,8 @@
 import { execa } from "execa";
 import { resolveCommitRef } from "../git/diff.js";
+import { resolveSharedDiffOwlDir } from "../git/state-root.js";
+import { withFindingDatabase } from "../state/findings-query.js";
+import { listFindingsDecidedAt } from "../state/repositories/events.js";
 import { GitHubClient, repositoryOf, type PullRequest } from "./client.js";
 import { hasUnmarkedFindings, postedFindings, type FindingsSection } from "./comment.js";
 import {
@@ -20,8 +23,6 @@ export interface AutoUpdateOptions {
   projectRoot: string;
   /** The saved choice to describe findings, not only count them. */
   includeFindings: boolean;
-  /** True when a finding changed and no push followed, so its fix may exist only locally. */
-  findingsMayBeUnpushed: boolean;
 }
 
 export type AutoUpdateResult =
@@ -64,9 +65,12 @@ export async function autoUpdateComment(options: AutoUpdateOptions): Promise<Aut
   const base = await github.getBaseCommit(pullRequest);
   if (!(await hasCommit(projectRoot, base))) await fetchCommit(projectRoot, pullRequest, base);
   const snapshot = await readSnapshot({ projectRoot, cwd: projectRoot }, pullRequest, base);
-  if (options.findingsMayBeUnpushed && snapshot.readiness.worktree_clean === false) {
+  if (snapshot.readiness.worktree_clean === false && (await hasDecisionAtHead(snapshot))) {
     // Otherwise the comment could call a finding fixed before the fix is on the pull request.
-    return { kind: "skipped", reason: "the checkout has uncommitted changes" };
+    return {
+      kind: "skipped",
+      reason: "a finding changed and the checkout has uncommitted changes",
+    };
   }
   if (existing === undefined && snapshot.branch.review === null) {
     return { kind: "skipped", reason: "the branch has no finished review yet" };
@@ -80,21 +84,34 @@ export async function autoUpdateComment(options: AutoUpdateOptions): Promise<Aut
       reason: "an earlier version posted its findings list; run `diffowl publish` once",
     };
   }
-  const body = await renderSnapshot(projectRoot, snapshot, findings);
+  const body = await renderSnapshot(snapshot, findings);
   if (body === posted) return { kind: "unchanged", url: pullRequest.url };
   return writeComment(github, snapshot, user.id, existing, body);
 }
 
+/**
+ * Whether a decision about one of the branch's findings was recorded at this commit. It can rest on
+ * code that is still uncommitted. The database keeps the commit with the decision, so an update that
+ * reads the decision sees this too.
+ */
+async function hasDecisionAtHead(snapshot: PublishSnapshot): Promise<boolean> {
+  const stateDir = await resolveSharedDiffOwlDir(snapshot.projectRoot);
+  const decided = await withFindingDatabase(stateDir, (db) =>
+    listFindingsDecidedAt(db, snapshot.headCommit),
+  );
+  return snapshot.branch.findings.some(({ id }) => decided.has(id));
+}
+
 async function chooseFindings(
   github: GitHubClient,
-  { projectRoot, includeFindings }: AutoUpdateOptions,
+  { includeFindings }: AutoUpdateOptions,
   snapshot: PublishSnapshot,
   posted: string,
 ): Promise<FindingsSection> {
   // The first comment only counts findings.
   if (posted === "") return { kind: "counts" };
   // Nobody is here to confirm the details of a bug in merged code.
-  if (includeFindings && !(await exposesMergedBug(github, projectRoot, snapshot))) {
+  if (includeFindings && !(await exposesMergedBug(github, snapshot))) {
     return { kind: "current" };
   }
   const list = postedFindings(posted);

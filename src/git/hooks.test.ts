@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -572,6 +572,29 @@ describe("installPushHook", () => {
       "a broken pre-push hook would block every push",
     );
     expect(await readFile(hookPath)).toEqual(hook);
+  });
+
+  it.skipIf(process.platform === "win32")("does not turn on a hook that Git ignores", async () => {
+    const root = await createGitRepo();
+    const hookPath = join(root, ".git", "hooks", "pre-push");
+    const disabled = "#!/bin/sh\nexit 1\n";
+    await mkdir(dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, disabled, { mode: 0o644 });
+    process.chdir(root);
+    await expect(installPushHook()).rejects.toThrow("not executable");
+    expect(await readFile(hookPath, "utf8")).toBe(disabled);
+    expect((await stat(hookPath)).mode & 0o111).toBe(0);
+  });
+
+  it("stays in a hooks directory that other repositories share", async () => {
+    const root = await createGitRepo();
+    const hooksDir = await mkdtemp(join(tmpdir(), "diffowl-shared-hooks-"));
+    tempDirs.push(hooksDir);
+    await execa("git", ["config", "core.hooksPath", hooksDir], { cwd: root });
+    process.chdir(root);
+    await installPushHook();
+    await expect(uninstallPushHook()).resolves.toBe(false);
+    expect(await readFile(join(hooksDir, "pre-push"), "utf8")).toContain("# diffowl-managed");
   });
 
   it("is refreshed with the post-commit hook, and only when it is installed", async () => {

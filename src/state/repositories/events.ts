@@ -54,6 +54,8 @@ const EventRowSchema = z.object({
   createdAt: z.string(),
 });
 
+const DecidedFindingRowSchema = z.object({ findingId: z.string() });
+
 export function insertFindingEvent(
   db: SqliteDatabase,
   input: InsertFindingEventInput,
@@ -100,6 +102,18 @@ export function listFindingEvents(db: SqliteDatabase, findingId: string): Findin
     .map((rawRow) => EventRowSchema.parse(rawRow));
 
   return rows.map(mapEventRow);
+}
+
+/** Findings with a decision that someone recorded while `commit` was checked out. */
+export function listFindingsDecidedAt(db: SqliteDatabase, commit: string): Set<string> {
+  const rows = db
+    .prepare(`
+      SELECT DISTINCT finding_id AS findingId
+      FROM finding_events
+      WHERE commit_ref = ? AND event_type IN ('dismissed', 'deferred', 'fixed', 'reopened')
+    `)
+    .all(commit);
+  return new Set(rows.map((row) => DecidedFindingRowSchema.parse(row).findingId));
 }
 
 export function getFindingEventById(

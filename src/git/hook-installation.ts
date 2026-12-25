@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 
@@ -53,6 +53,17 @@ async function installNamedHook(name: HookName): Promise<HookInstallResult> {
       name === "pre-push"
         ? `Cannot add DiffOwl to ${hookPath}: it is not a shell script, and a broken pre-push hook would block every push.`
         : `Cannot install DiffOwl hook: ${hookPath} is not a shell script. Run \`diffowl hook-run\` from it instead.`,
+    );
+  }
+  // Husky runs its hooks whatever their mode is.
+  if (
+    name === "pre-push" &&
+    target.kind === "git" &&
+    previous !== undefined &&
+    !hasExecutableMode((await stat(hookPath)).mode)
+  ) {
+    throw new Error(
+      `Cannot add DiffOwl to ${hookPath}: Git ignores this hook because it is not executable, and adding DiffOwl would turn it on. Make it executable or remove it first.`,
     );
   }
   await mkdir(dirname(hookPath), { recursive: true });
@@ -138,8 +149,11 @@ async function uninstallNamedHook(name: HookName): Promise<boolean> {
     }
   }
 
-  // The tracked Husky section also serves teammates, and it does nothing without a launcher.
-  if (target.kind === "husky" && name === "pre-push") return removedLauncher;
+  // The tracked Husky section also serves teammates, and one in a hooks directory outside this
+  // repository serves other repositories. Both do nothing where updates are off.
+  if (name === "pre-push" && (target.kind === "husky" || !(await isInRepository(hookPath)))) {
+    return removedLauncher;
+  }
   if (!existsSync(hookPath)) return removedLauncher;
 
   const content = await readFile(hookPath, "utf-8");
@@ -371,6 +385,21 @@ async function getHookTarget(name: HookName): Promise<HookTarget> {
       name === "pre-push" ? sharedLauncherPath : join(gitDir, "hooks", launcherName(name)),
     sharedLauncherPath,
   };
+}
+
+async function isInRepository(path: string): Promise<boolean> {
+  const { stdout } = await execa(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
+    { reject: false },
+  );
+  return stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .some((directory) => {
+      const inside = relative(directory, path);
+      return !isAbsolute(inside) && inside.split(/[\\/]/)[0] !== "..";
+    });
 }
 
 async function getHooksDir(): Promise<string> {
