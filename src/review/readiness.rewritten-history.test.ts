@@ -129,6 +129,18 @@ describe("review readiness", () => {
       await expectBlocked();
     });
 
+    it("keeps blocking when only the replaced commit's review rated the finding as actionable", async () => {
+      await reviewBranch([{ ...priceDefect, severity: "info" }]);
+      await commit({ "notes.txt": "more work\n" }, "second");
+      await reviewBranch([priceDefect]);
+      await git("commit", "--amend", "-m", "reworded only");
+      await recordHead();
+      await reviewBranch();
+      await expectBlocked();
+      await reviewBranch([{ ...priceDefect, severity: "info" }]);
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
     it("keeps blocking when the reviewed commits are squashed and Git deleted the old ones", async () => {
       await reviewBranch([priceDefect]);
       await commit({ "notes.txt": "more work\n" }, "second");
@@ -191,6 +203,94 @@ describe("review readiness", () => {
 
       // The guard is back, so nothing of the reviewed change is left in this file.
       await commit({ "cart.ts": CART, "price.ts": "export const price = 11;\n" }, "x", "--amend");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
+    it("keeps blocking when a rewrite edits other lines of the reviewed change", async () => {
+      const notes = "// note\n".repeat(5);
+      await git("checkout", "main");
+      await commit({ "cart.ts": `${CART}${notes}` }, "add cart");
+      await recordBase();
+      await git("checkout", "-B", "feature");
+      const edit = (price: string, tail: string) =>
+        UNGUARDED_CART.replace("item.price", price) + notes + tail;
+      await commit({ "cart.ts": edit("item.net", "one();\ntwo();\nthree();\nfour();\n") }, "edit");
+      await reviewBranch([guardDefect]);
+      await commit({ "cart.ts": edit("item.gross", "five();\n") }, "edit", "--amend");
+      await reviewBranch();
+      await expectBlocked();
+    });
+
+    it.each([
+      ["punctuation", "if (closed)\n{\n  report();\n  stop();\n}\n", /[{}]\n/g, ""],
+      ["indentation", "if closed:\n    report()\n    stop()\n", /    stop/, "stop"],
+    ])("keeps blocking when the reviewed change is only %s", async (_, code, pattern, value) => {
+      await git("checkout", "main");
+      await commit({ "stop.txt": code }, "add stop");
+      await recordBase();
+      await git("checkout", "-B", "feature");
+      await commit({ "stop.txt": code.replace(pattern, value) }, "always stop");
+      await reviewBranch([finding("stop.txt", "stop()")]);
+      await rebaseOntoMovedMain();
+      await reviewBranch();
+      await expectBlocked();
+    });
+
+    it("does not follow code that main already has onto a branch that indents it", async () => {
+      await startFromCart();
+      const doubled = CART.replace("return sum -", "log(sum);\n  audit(sum);\n  return sum -");
+      await commit({ "cart.ts": doubled }, "log totals");
+      await reviewBranch([finding("cart.ts", "audit(sum);")]);
+      await git("checkout", "main");
+      await git("merge", "--squash", "feature");
+      await commit({}, "log totals, squashed");
+      await recordBase();
+      await git("checkout", "-b", "later");
+      const indented = doubled.replace(
+        "  log(sum);\n  audit(sum);",
+        "  {\n    log(sum);\n    audit(sum);\n  }",
+      );
+      await commit({ "cart.ts": indented }, "indent");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
+    });
+
+    it("keeps blocking when an earlier commit with other edits is dropped", async () => {
+      await startFromCart();
+      const others = Array.from({ length: 6 }, (_, index) => `export const o${index} = 1;\n`);
+      await commit({ "cart.ts": `${CART}${others.join("")}` }, "other edits");
+      await commit({ "cart.ts": `${UNGUARDED_CART}${others.join("")}` }, "remove the guard");
+      await reviewCommit(head, { findings: [guardDefect] });
+      await git("reset", "--hard", "main");
+      await commit({ "cart.ts": UNGUARDED_CART }, "remove the guard");
+      await reviewBranch();
+      await expectBlocked();
+    });
+
+    it("follows a rename when the flagged line is also on main", async () => {
+      await startFromCart();
+      await commit({ "cart.ts": UNGUARDED_CART }, "simplify");
+      await reviewBranch([guardDefect]);
+      await git("mv", "cart.ts", "basket.ts");
+      await commit({}, "simplify and rename", "--amend");
+      await reviewBranch();
+      await expectBlocked();
+
+      // Another branch makes only the rename.
+      await git("checkout", "-b", "renamed", "main");
+      await git("mv", "cart.ts", "basket.ts");
+      await commit({}, "only rename");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
+
+      // Main renames the file, and another branch edits it there.
+      await git("checkout", "main");
+      await git("mv", "cart.ts", "basket.ts");
+      await commit({}, "rename on main");
+      await recordBase();
+      await git("checkout", "-b", "sibling");
+      await commit({ "basket.ts": `${CART}\nexport const empty = [];\n` }, "add a line");
       await reviewBranch();
       expect(await readiness()).toMatchObject({ result: "ready" });
     });
@@ -261,6 +361,28 @@ describe("review readiness", () => {
       await commit({ "price.ts": "export const price = 13;\n" }, "edited");
       await reviewBranch();
       expect(await readiness()).toMatchObject({ result: "ready", diagnostic: null });
+    });
+
+    it("keeps counting a concern without a quote when later commits edit the same line", async () => {
+      await commit({ "price.ts": "export const price = 13;\n" }, "edit the price again");
+      await reviewCommit(head, { untracked: 1 });
+      await git("commit", "--amend", "-m", "reworded only");
+      await recordHead();
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ blockers: { untracked: 1 } });
+    });
+
+    it("matches a concern without a quote by file, and only in files the review read", async () => {
+      await commit({ "a.ts": "export {};\n", "b.lock": "one\n" }, "add a module");
+      await reviewCommit(head, { untracked: 1 });
+      await commit({ "b.lock": "two\n" }, "regenerate the lockfile", "--amend");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ blockers: { untracked: 1 } });
+
+      await git("checkout", "-b", "sibling", "main");
+      await commit({ "z.ts": "export {};\n" }, "add another module");
+      await reviewBranch();
+      expect(await readiness()).toMatchObject({ result: "ready" });
     });
 
     it("reads repository paths when the project is a subdirectory", async () => {

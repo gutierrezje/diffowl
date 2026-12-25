@@ -44,6 +44,8 @@ const FindingRowSchema = z.object({
   eventId: z.number().int().nullable(),
   statusReason: z.string().nullable(),
   headCommit: z.string().nullable(),
+  /** Where the diff that the review read starts. */
+  fromCommit: z.string().nullable(),
   targetKind: z.string(),
 });
 
@@ -70,7 +72,8 @@ export function readReadinessEvidence(db: SqliteDatabase) {
       }),
     findings: db
       .prepare(`SELECT f.id, f.status, obs.severity, obs.title, obs.file, obs.line, obs.evidence, obs.id AS observationId, obs.review_id AS reviewId,
-      lifecycle.eventId, event.reason AS statusReason, o.head_commit AS headCommit, o.target_kind AS targetKind
+      lifecycle.eventId, event.reason AS statusReason, o.head_commit AS headCommit,
+      COALESCE(o.merge_base_commit, o.base_commit) AS fromCommit, o.target_kind AS targetKind
       FROM finding_observations obs JOIN findings f ON f.id = obs.finding_id
       LEFT JOIN (
         SELECT finding_id, MAX(id) AS eventId FROM finding_events

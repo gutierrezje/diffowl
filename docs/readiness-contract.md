@@ -256,8 +256,9 @@ An amend, rebase, or squash replaces the reviewed commits, so their findings are
 no longer in the branch's history. Such a finding still blocks when the branch
 still has what it flagged. Every worktree shares the ledger, so the replaced
 commit can also belong to another branch. Readiness decides from content, in this
-order, and only for unresolved warnings and errors that no review of the current
-history reported:
+order, and only for unresolved warnings and errors. If a review of the current
+history also reported the finding, that report stands, unless it was informational
+and the replaced commit's review is newer:
 
 1. If the flagged file is unchanged on the branch, the finding does not apply. If
    the file is missing at `HEAD`, readiness follows Git's rename detection from the
@@ -269,32 +270,47 @@ history reported:
    flagged code was removed or edited, and the finding does not block.
 4. Otherwise the quote cannot place the finding: the merge base has that code too,
    or the review quoted removed or abridged lines. The finding blocks when the
-   branch still makes at least half of the reviewed change to that file, counted
-   in added and removed lines. Unrelated branches can share a few generic lines.
+   branch still makes at least half of the reviewed change around the quote,
+   counted in added and removed lines. If no change is near the quote, the whole
+   change to the file counts. The reviewed change is either what the review read or
+   what the branch had changed by that commit. Unrelated branches can share a few
+   generic lines, but rarely half.
 
-Matching a quote ignores case, whitespace, line breaks, and trailing commas, so a
-formatter does not clear a finding. A concern that quoted no code has no file to
-check. It blocks while the branch still makes the whole change its review read, so
-rewording or rebasing does not clear it and editing that change does.
+Matching a quote ignores case, whitespace, line breaks, and trailing commas.
 
-When only such findings explain a `finding-blocked` result, or add to it, the
-diagnostic names each one with its file and reviewed commit. Coverage is unchanged:
-a rewritten branch still needs a new branch review.
+A concern that quoted no code has no file to check. It blocks while the branch
+still makes the whole reviewed change, in every file that the current
+`include` and `exclude` patterns accept. Rewording or rebasing does not clear it.
+Editing that change, or renaming its files, does.
 
-Limits. Step 4 needs the old commit, so if Git has deleted it, the finding stops
-blocking. By then, code that the base also has cannot be told apart from
-another branch's old finding. Code that moved to another file counts as removed
-unless Git detects a rename. An edit to the quoted code during a rewrite clears
-the finding here even if the edit does not fix it; the new review the rewrite
-requires reads the edited code. This rule changes neither review input nor policy,
-so the review policy version stays the same.
+When such a finding or concern contributes to a `finding-blocked` result, the
+diagnostic says so and gives each finding's ID and reviewed commit. Coverage is
+unchanged: a rewritten branch still needs a new branch review.
+
+Limits:
+
+- Step 4 and concerns without a quote need the old commit. If Git has deleted it,
+  they stop blocking, because nothing else tells this branch's report from one on
+  another branch.
+- Any other edit to the quoted code during a rewrite clears the finding here, even
+  one that does not fix it, such as a formatter that changes quote marks. The new
+  review that the rewrite requires reads the edited code.
+- Step 4 compares added and removed lines exactly. A rewrite that also reformats
+  most of the change around the quote clears the finding.
+- Code that moved to another file counts as removed unless Git detects a rename.
+- A finding also blocks another branch that adds the same quoted code to the same
+  file. The ledger already treats those as one finding.
+
+This rule changes neither review input nor policy, so the review policy version
+stays the same.
 
 ### Finding results and dispositions
 
 Version 1 adds `blocking_findings` without changing the counts or the readiness
 decision. It lists each blocking finding with a durable ID once as
 `{ id, status, review_id }`, newest relevant observation first. The `review_id`
-identifies the observation on this branch. Its length equals the sum of `open`,
+identifies the observation on this branch, or on the rewritten commit when no
+review of the current history reported the finding. Its length equals the sum of `open`,
 `regressed`, and `deferred` in `blockers`. Untracked concerns remain count-only.
 
 An operator can verify an open or deferred finding as pre-existing with
@@ -311,7 +327,8 @@ Readiness lists matching records in `pre_existing_findings` and excludes them
 from `blocking_findings` and blocker counts. Regressed and untracked findings
 cannot receive this verification. Deferral alone still blocks readiness.
 
-The branch history determines which observations count. Worktrees still share
+The branch history determines which observations count, apart from those carried
+over from [rewritten commits](#findings-from-rewritten-commits). Worktrees still share
 each finding's current status. Fixing a finding on one branch can clear the same
 ID on another branch that lacks the fix. Verify the fix on the target branch
 when both branches saw the same concern.

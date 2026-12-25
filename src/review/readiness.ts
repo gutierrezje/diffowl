@@ -221,8 +221,8 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     const inHistory = (commit: string) => ancestry.has(commit) || commit === head;
     const rewritten = matchRewrittenHistory(options.projectRoot, target);
-    /** Descriptions of the findings that only a rewritten commit's review reported, by ID. */
-    const carried = new Map<string, string>();
+    /** Findings that only a rewritten commit's review reported. */
+    let carried: { id: string; headCommit: string }[] = [];
     const stateDir = await resolveSharedDiffOwlDir(options.projectRoot);
     const { policy: basePolicy } = await readMergeBasePolicy(
       options.projectRoot,
@@ -252,30 +252,30 @@ async function inspectReadiness(options: ReadinessOptions) {
             ? []
             : [{ ...finding, headCommit: finding.headCommit }],
         );
-        const relevant = new Map<string, (typeof committed)[number]>();
-        for (const finding of committed) {
-          if (inHistory(finding.headCommit) && !relevant.has(finding.id))
-            relevant.set(finding.id, finding);
-        }
+        const reported = new Map(
+          committed
+            .filter(({ headCommit }) => inHistory(headCommit))
+            .reverse()
+            .map((finding) => [finding.id, finding]),
+        );
         // A rewrite removes the reviewed commit from the history, not the defect from the code.
-        const unplaced = committed.filter(
-          ({ id, severity, status }) =>
-            !relevant.has(id) &&
-            severity !== "info" &&
-            status !== "fixed" &&
-            status !== "dismissed",
+        carried = await rewritten.selectFindings(
+          committed.filter((finding) => {
+            if (finding.severity === "info") return false;
+            if (finding.status === "fixed" || finding.status === "dismissed") return false;
+            // The history's own report stands, unless a later one raised it from informational.
+            const own = reported.get(finding.id);
+            return (
+              own === undefined ||
+              (own.severity === "info" && own.observationId < finding.observationId)
+            );
+          }),
         );
-        for (const finding of await rewritten.selectFindings(unplaced)) {
-          relevant.set(finding.id, finding);
-          carried.set(
-            finding.id,
-            `${finding.id} (${finding.file}, reported on ${finding.headCommit.slice(0, 12)})`,
-          );
-        }
-        const newestFirst = [...relevant.values()].sort(
-          (left, right) => right.observationId - left.observationId,
-        );
-        for (const finding of newestFirst) {
+        const seen = new Set<string>();
+        for (const finding of committed) {
+          if (seen.has(finding.id) || !(inHistory(finding.headCommit) || carried.includes(finding)))
+            continue;
+          seen.add(finding.id);
           if (finding.severity === "info") continue;
           const branchFinding: BranchFinding = {
             id: finding.id,
@@ -335,9 +335,11 @@ async function inspectReadiness(options: ReadinessOptions) {
     for (const review of reviews) {
       const count = review.untrackedActionableCount ?? 0;
       if (count === 0 || review.headCommit === null) continue;
-      const from = review.mergeBaseCommit ?? review.baseCommit;
       if (!inHistory(review.headCommit)) {
-        if (from === null || !(await rewritten.keepsWholeChange(from, review.headCommit))) continue;
+        const { reviewFileFilter } = await import("./context.js");
+        const from = review.mergeBaseCommit ?? review.baseCommit;
+        const includes = reviewFileFilter(config);
+        if (!(await rewritten.keepsWholeChange(from, review.headCommit, includes))) continue;
         carriedUntracked += count;
       }
       result.blockers.untracked += count;
@@ -460,7 +462,7 @@ async function inspectReadiness(options: ReadinessOptions) {
         ? (coverageDiagnostic ?? selected.diagnostic)
         : reason === "finding-blocked"
           ? describeCarriedBlockers(
-              blocking.flatMap(({ id }) => carried.get(id) ?? []),
+              carried.filter(({ id }) => blocking.some((finding) => finding.id === id)),
               carriedUntracked,
             )
           : null;
@@ -786,9 +788,12 @@ function isFinishedReview(review: CoverageReview): boolean {
   );
 }
 
-function describeCarriedBlockers(findings: string[], untracked: number): string | null {
+function describeCarriedBlockers(
+  findings: { id: string; headCommit: string }[],
+  untracked: number,
+): string | null {
   const concerns = [
-    ...findings,
+    ...findings.map(({ id, headCommit }) => `${id} (reported on ${headCommit.slice(0, 12)})`),
     ...(untracked > 0 ? [`${untracked} reported concern(s) that quoted no code`] : []),
   ];
   return concerns.length === 0
