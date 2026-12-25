@@ -15,6 +15,10 @@ increments that may include backward-compatible features and fixes.
   directory is inside your home directory. See the
   [setup guide](docs/how-to.md#antigravity).
 
+### Changed
+
+- `diffowl readiness` starts fewer Git processes, so it answers sooner.
+
 ### Fixed
 
 - Cancelling a commit or branch review while its temporary checkout is being created no
