@@ -319,7 +319,9 @@ describe("readiness CLI", () => {
       );
     const premature = await fix();
     expect(premature.exitCode).toBe(1);
-    expect(premature.stderr).toContain("Commit the fix before you record it");
+    expect(premature.stderr).toContain(
+      `Commit the fix, then run diffowl findings fix ${findingId}`,
+    );
     await writeFile(join(repo, "price.ts"), "export const price = 13;\n");
     expect(await query()).toMatchObject({ next_action: "commit-or-restore" });
     await commitAll(repo, "repair");
@@ -2594,6 +2596,15 @@ describe("finding answers", { timeout: 30_000 }, () => {
     });
   });
 
+  it("tells a caller who used latest:N which ID to use after committing the fix", async () => {
+    const { repo, id } = await createReportedRepo();
+
+    expect(failure(await fix(repo, "latest:1"))).toContain(`diffowl findings fix ${id}`);
+    await commitPrice(repo, "export const price = 13;");
+    expect(failure(await fix(repo, "latest:1"))).toContain("use the fnd_ ID");
+    expect((await fix(repo, id)).exitCode).toBe(0);
+  });
+
   it("refuses a fix that returns to any code a review reported it in", async () => {
     const { repo, id } = await createReportedRepo();
     await commitPrice(repo, `${flagged}\nexport const tax = 1;`);
@@ -2613,7 +2624,7 @@ describe("finding answers", { timeout: 30_000 }, () => {
     expect(failure(result)).toContain(`${reported.slice(0, 10)} has the same files as`);
   });
 
-  it("refuses a fix that exists only on another branch", async () => {
+  it("still checks HEAD when --commit names a commit on another branch", async () => {
     const { repo, id } = await createReportedRepo();
     await git(repo, "checkout", "-b", "repair");
     await commitPrice(repo, "export const price = 13;");

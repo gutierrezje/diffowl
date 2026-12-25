@@ -11,7 +11,8 @@ increments that may include backward-compatible features and fixes.
 
 - `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
   exactly the same files as a commit where a review reported it. Commit the fix first, or
-  dismiss the finding if it is wrong.
+  dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`
+  stops working once you commit the fix.
 - Only an interactive terminal can record a decision about a finding as yours. Without
   `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
   left it out looked like you. They now record `agent` outside a terminal, and `--actor user`

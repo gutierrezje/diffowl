@@ -75,7 +75,7 @@ import {
   releaseHookReviewLock,
   writeHookStatus,
 } from "./git/hooks.js";
-import { isGitRepo, hasCommits, readCommitTrees, resolveCommitRef } from "./git/diff.js";
+import { isGitRepo, hasCommits, resolveCommitRef } from "./git/diff.js";
 import {
   agentInstructionExists,
   defaultInstallHook,
@@ -117,7 +117,6 @@ import {
   deferFindingByLocator,
   dismissFindingByLocator,
   fixFindingByLocator,
-  isUnresolvedFinding,
   listUnresolvedFindings,
   LocatorAmbiguousError,
   LocatorNotFoundError,
@@ -135,8 +134,8 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
-import { listReportedCommits } from "./state/repositories/observations.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
+import { refuseUnchangedFix } from "./state/unchanged-fix.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
 import { getReviewFailureExecution, runReviewPipeline } from "./review/run.js";
 import { getSlowestReviewExecutionPhase } from "./review/execution-telemetry.js";
@@ -1888,7 +1887,7 @@ findingsCmd
 findingsCmd
   .command("fix")
   .description("Mark a finding fixed")
-  .argument("<locator>", "Finding id, id prefix, or latest:N")
+  .argument("<locator>", "Finding id or id prefix")
   .requiredOption("--note <text>", "Fix note")
   .option("--verified-by <command>", "Verification command (repeatable)", collectValues, [])
   .option("--commit <ref>", "Commit that contains the fix (default: HEAD)")
@@ -1913,15 +1912,20 @@ findingsCmd
         );
       }
       await runFindingMutation(options, async ({ stateDir, scope, answer }) => {
-        const fix = { ...answer, note: options.note, verifiedBy };
-        if (options.commit) {
-          fix.commitRef = await resolveCommitRef(options.commit, getProjectRoot());
-        }
-        await refuseUnchangedFix(stateDir, locator, scope, [
-          { name: "HEAD", commit: scope.head },
-          { name: options.commit ?? "HEAD", commit: fix.commitRef },
-        ]);
-        return withFindingDatabase(stateDir, (db) => fixFindingByLocator(db, locator, fix, scope));
+        const projectRoot = getProjectRoot();
+        const named = options.commit
+          ? { ref: options.commit, commit: await resolveCommitRef(options.commit, projectRoot) }
+          : null;
+        const id = await refuseUnchangedFix({ stateDir, projectRoot, locator, scope, named });
+        const commitRef = named?.commit ?? answer.commitRef;
+        return withFindingDatabase(stateDir, (db) =>
+          fixFindingByLocator(
+            db,
+            id,
+            { ...answer, commitRef, note: options.note, verifiedBy },
+            scope,
+          ),
+        );
       });
     },
   );
@@ -1968,33 +1972,6 @@ async function runFindingMutation(
     console.log(formatFindingDetail(detail));
   } catch (err) {
     failFindingsCommand(format, CliErrorSchema.parse(err));
-  }
-}
-
-/**
- * Refuses to call a finding fixed in code that a review reported it in. Compares every file, so
- * that a fix outside the reviewed files still counts. A report from a staged review, or from a
- * commit that Git has deleted, leaves nothing to compare with.
- */
-async function refuseUnchangedFix(
-  stateDir: string,
-  locator: string,
-  scope: LocatorScope,
-  fixes: { name: string; commit: string | null }[],
-): Promise<void> {
-  const reported = await withFindingDatabase(stateDir, (db) => {
-    const { finding } = requireFindingDetail(db, locator, scope);
-    return isUnresolvedFinding(finding.status) ? listReportedCommits(db, finding.id) : [];
-  });
-  const commits = [...reported, ...fixes.flatMap(({ commit }) => commit ?? [])];
-  const trees = await readCommitTrees(commits, getProjectRoot());
-  for (const { name, commit } of fixes) {
-    const tree = commit === null ? undefined : trees.get(commit);
-    const same = tree && reported.find((candidate) => trees.get(candidate) === tree);
-    if (!same) continue;
-    throw new Error(
-      `${name} has the same files as ${same.slice(0, 12)}, where a review reported this finding. Commit the fix before you record it. If the finding is wrong, dismiss it instead.`,
-    );
   }
 }
 

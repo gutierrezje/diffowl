@@ -79,7 +79,7 @@ A large text file also prevents readiness when Git's diff hides part of its chan
 
 DiffOwl identifies a finding by its file and the code that the review quotes as evidence. A later review that quotes the same code in the same file matches the existing finding, so the finding keeps its ID and history. A finding without quoted evidence has no durable identity. DiffOwl shows it as untracked, and it cannot receive a disposition.
 
-Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`.
+Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, a unique ID prefix, or `latest:N`. `fix` needs an ID: once you commit a fix, `HEAD` is no longer the commit that `latest:N` reads.
 
 `latest:N` names finding number N in the output of the newest review of your checkout's current `HEAD` commit. Reviews of other commits, including reviews in linked worktrees, do not change it. If two checkouts review the same commit, the newer review wins. It fails with a message when:
 
@@ -126,7 +126,7 @@ verification. To fix or dismiss it, reopen it first.
 - **Commit.** DiffOwl stores the full ID of the commit at `HEAD` as `commitRef`. If an earlier commit contains the fix, name it with `fix --commit <ref>`.
 - **Actor.** `--actor user` means that a person decided, and needs an interactive terminal. `--actor agent` works anywhere. Without `--actor`, DiffOwl records `user` in an interactive terminal and `agent` everywhere else, including when you pipe the output.
 
-`fix` fails if `HEAD`, or the commit you name, has exactly the same files as a commit where a review reported the finding. Commit the fix first. If the finding is wrong, dismiss it. DiffOwl cannot check a finding that only a staged review reported, or whose reviewed commit Git has deleted.
+`fix` fails if `HEAD`, or the commit you name, has exactly the same files as a commit where a review reported the finding. Commit the fix first, then use the finding ID that the message gives you. If the finding is wrong, dismiss it. DiffOwl cannot check a finding that only a staged review reported, or whose reviewed commit Git has deleted.
 
 ### Verify a pre-existing finding
 

@@ -65,12 +65,12 @@ Post-commit hooks may add newer reviews while resolving, which changes what `lat
 SQLite is the source of truth.
 
 1. Run `diffowl findings` before resolving to capture the current unresolved backlog.
-2. Use durable `fnd_*` IDs from the backlog or review output for lifecycle commands. Use `latest:N` only when a durable ID is not practical.
+2. Use durable `fnd_*` IDs from the backlog or review output for lifecycle commands. If you only have `latest:N`, get the ID from `diffowl findings show latest:N --format json` before you commit anything: `fix` needs the ID, because `latest:N` stops working after the commit.
 3. Inspect details as needed with `diffowl findings show <locator> --format json`. For the full backlog, prefer `diffowl findings list --format json`.
 4. For a confirmed fix, run verification and commit the fix first, then record it. DiffOwl refuses a fix while `HEAD` has the same files as a commit where a review reported the finding:
 
 ```bash
-diffowl findings fix <locator> --note <text> --verified-by <command> --actor agent
+diffowl findings fix <fnd_id> --note <text> --verified-by <command> --actor agent
 ```
 
 5. For a false positive:
