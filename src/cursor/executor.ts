@@ -338,13 +338,20 @@ async function execute(
   }
 }
 
+// The worker receives the whole tree in one IPC message, unlike a streamed search.
+const MAX_WORKER_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+
 async function readSnapshotFiles(
   input: ReviewExecutorOptions,
   signal: AbortSignal,
 ): Promise<CursorStart["files"]> {
   const snapshot = await openReviewFiles(input, signal);
   if (!snapshot) return null;
-  const { blobs } = await snapshot.select({ paths: input.review.changedFiles ?? [], search: true });
+  const { blobs } = await snapshot.select({
+    paths: input.review.changedFiles ?? [],
+    search: true,
+    maxTotalBytes: MAX_WORKER_SNAPSHOT_BYTES,
+  });
   const files: NonNullable<CursorStart["files"]> = [];
   for await (const file of blobs) {
     if (file.status === "loaded") files.push({ paths: file.paths, content: file.content });

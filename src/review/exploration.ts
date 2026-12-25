@@ -79,7 +79,15 @@ export async function openReviewFiles(
 
   return { select };
 
-  async function select({ paths, search }: { paths: readonly string[]; search: boolean }) {
+  async function select({
+    paths,
+    search,
+    maxTotalBytes = MAX_SEARCH_BYTES,
+  }: {
+    paths: readonly string[];
+    search: boolean;
+    maxTotalBytes?: number;
+  }) {
     // Cache only the search window. Exact reads beyond it still take priority.
     const entries = new Map<string, string>();
     const wanted = new Set<string>();
@@ -121,7 +129,7 @@ export async function openReviewFiles(
     const blobs = readGitBlobs(root, entries, MAX_CONTEXT_FILE_BYTES, signal, {
       env: LOCAL_GIT,
       textOnly: true,
-      maxTotalBytes: MAX_SEARCH_BYTES,
+      maxTotalBytes: Math.min(maxTotalBytes, MAX_SEARCH_BYTES),
       sizes,
     });
     return { entries, blobs };

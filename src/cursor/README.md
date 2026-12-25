@@ -42,8 +42,9 @@ worker is still alive. A failed teardown cannot produce a successful review.
 
 - Default reviews allow `read`, `grep`, `glob`, and `ls` on a read-only SDK
   filesystem. The [shared file selector](../review/exploration.ts) reads the
-  pinned Git index or commit and applies the same filters and limits as
-  Antigravity. The worker runs in the temporary store outside the repository.
+  pinned Git index or commit and applies the same filters as Antigravity.
+  The worker receives up to 8 MiB of distinct blobs at startup, with changed
+  files first. It runs in the temporary store outside the repository.
 - Shallow reviews use an empty filesystem and disable tools.
 - Explicitly excluded: `shell`, `mcp`, `task`; no host MCP callbacks are supplied.
 - `settingSources: []` disables ambient user/project settings and hooks. This is

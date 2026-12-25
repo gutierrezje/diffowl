@@ -347,11 +347,11 @@ DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for 
 
 [Grok Build](how-to.md#cursor) and [Antigravity](how-to.md#antigravity) can explore only the reviewed Git snapshot. Staged reviews use the pinned index, so an unstaged edit cannot change a tool’s answer. Shallow reviews disable exploration.
 
-At default depth, DiffOwl applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files, and files over 512 KiB. Each search covers up to 10,000 [eligible source files](../src/review/exploration.ts) and 64 MiB of distinct Git blobs. In a partial clone, DiffOwl skips missing blobs. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
+At default depth, DiffOwl applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files, and files over 512 KiB. Each search covers up to 10,000 [eligible source files](../src/review/exploration.ts). In a partial clone, DiffOwl skips missing blobs. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
 
-Grok Build gets a read-only virtual filesystem with the same limits. It can read files, search text, match globs, and list directories. DiffOwl disables shell access, MCP, subagents, and ambient settings. If the repository guard detects a change during the review, DiffOwl rejects the result.
+Grok Build gets a read-only virtual filesystem with up to 8 MiB of distinct Git blobs at startup. Changed files take priority. It can read files, search text, match globs, and list directories within that snapshot. DiffOwl disables shell access, MCP, subagents, and ambient settings. If the repository guard detects a change during the review, DiffOwl rejects the result.
 
-Antigravity can request up to three batches of four reads or literal searches. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups.
+Antigravity can request up to three batches of four reads or literal searches. Each batch can scan up to 64 MiB of distinct Git blobs. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups.
 
 The OpenCode backend allows only the read, grep, and glob tools at the default depth, and no tools at the shallow depth. DiffOwl rejects every OpenCode permission request.
 

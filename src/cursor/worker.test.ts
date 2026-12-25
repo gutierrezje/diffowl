@@ -195,6 +195,18 @@ describe("Cursor SDK worker lifecycle", () => {
     });
   });
 
+  it("prioritizes the staged change within the worker's 8 MiB snapshot budget", async () => {
+    const run = await runScenario(
+      { inspectFiles: true, turns: [finish(validReview("ok"))] },
+      { largeSnapshot: true },
+    );
+    expect(run.error).toBeUndefined();
+    const files = run.log.find((entry) => entry.op === "files");
+    expect(files?.seed).toBe("staged\n");
+    // The changed blob and its alias leave room for 15 distinct 512 KiB blobs.
+    expect(files?.paths.filter((path) => path.startsWith("/repo/0"))).toHaveLength(15);
+  });
+
   it("rejects even a read in shallow mode", async () => {
     const run = await runScenario(
       { turns: [hang({ type: "tool_call", name: "read", status: "running" })] },
@@ -422,6 +434,7 @@ describe("Cursor SDK worker lifecycle", () => {
 });
 
 type RunOptions = {
+  largeSnapshot?: boolean;
   model?: string;
   depth?: "shallow" | "default";
   reasoningVariant?: string;
@@ -438,6 +451,13 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
   try {
     await mkdir(directory);
     await execa("git", ["init", "--quiet", directory]);
+    if (options.largeSnapshot) {
+      for (let i = 0; i < 16; i++) {
+        await writeFile(join(directory, `0-${i}.ts`), String(i).padEnd(512 * 1024, "x"));
+      }
+      await execa("git", ["add", "."], { cwd: directory });
+      await execa("git", ["commit", "--quiet", "-m", "base"], { cwd: directory });
+    }
     await writeFile(join(directory, "seed.ts"), "staged\n");
     if (script.inspectFiles) {
       for (const path of [
@@ -490,6 +510,7 @@ async function runScenario(script: Omit<Script, "logPath">, options: RunOptions 
       target: { kind: "staged" },
       directory,
       config: { ...config, exclude: ["excluded.ts"] },
+      changedFiles: ["seed.ts"],
       depth: options.depth ?? "default",
       onProgress: (event) => {
         if (event.type !== "tool") return;
