@@ -30,7 +30,7 @@ import {
   type BranchReviews,
 } from "./branch-reviews.js";
 import { rangeKey } from "./replay.js";
-import { matchRewrittenHistory } from "./rewritten-history.js";
+import { matchRewrittenHistory, matchVersion } from "./rewritten-history.js";
 import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
 
 export interface ReadinessOptions {
@@ -269,13 +269,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       );
       versions = [
         rewritten,
-        ...[...earlier.values()].map(({ from, to }) =>
-          matchRewrittenHistory(options.projectRoot, {
-            base_commit: from,
-            merge_base_commit: from,
-            head_commit: to,
-          }),
-        ),
+        ...[...earlier.values()].map((range) => matchVersion(options.projectRoot, range)),
       ];
       // Newest first, so a later review of the same commit replaces an earlier report.
       const reports = new Set<string>();
@@ -382,7 +376,6 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     let pending = false;
     let failed = false;
-    const replaced = new Map(standing.flatMap((review) => [...review.replaced]));
     /** Whether a later review covers where an attempt is, or repeats the review of its commit. */
     const superseded = (located: string, createdAt: string, commit: string | null) =>
       standing.some(
@@ -392,10 +385,9 @@ async function inspectReadiness(options: ReadinessOptions) {
       (commit !== null &&
         valid.some(
           (review) =>
-            review.targetKind !== "base" &&
+            (review.targetKind === "commit" || review.targetKind === "last-commit") &&
             review.createdAt >= createdAt &&
-            review.headCommit === commit &&
-            review.baseCommit === (ancestry.get(commit) ?? replaced.get(commit))?.[0],
+            review.headCommit === commit,
         ));
     // A commit is covered when the checkpoint reached it, when it is on the chain, or when a merge
     // on the chain brought it in: reachable from the merge but not from its first parent.
@@ -614,7 +606,7 @@ function selectCoverage(
   if (reviews.some((review) => review.targetKind === "base")) {
     reason = own.size > 0 ? "incompatible-policy" : "incompatible-lineage";
     if (own.size === 0 && replayFailure !== null) {
-      diagnostic = `DiffOwl could not check whether an earlier review still covers this branch: ${replayFailure}. After a rebase or base move, that check needs Git 2.40 or later.`;
+      diagnostic = `DiffOwl could not check whether an earlier review still covers this branch: ${replayFailure}. That check needs Git 2.40 or later.`;
     }
     const incomplete = [...own].find((review) => isIncompleteCoverage(review, policy));
     if (incomplete !== undefined) {

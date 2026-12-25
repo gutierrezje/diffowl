@@ -6,48 +6,49 @@ export interface CommitRange {
   to: string;
 }
 
-/** The change between two commits. Without `from`, all that `to` changed since it left `onto`. */
-interface Change {
-  from: string | null;
-  to: string;
+/** The commits of a branch between two merges of its base, which share a merge base. */
+export interface BranchPart {
+  onto: string;
+  /** First parents, newest first. */
+  commits: string[];
 }
 
 export interface ReplayResult {
   /** The newest commit that makes exactly the reviewed change. Null when there is none. */
-  find(change: Change): string | null;
+  find(range: CommitRange): string | null;
   /** Why Git could not look for the changes, if it could not. */
   failure: string | null;
 }
 
 /**
- * Finds where a branch still makes changes that were made elsewhere, such as what a review read before
- * a rebase, amend, squash or base move. Each change is merged onto `onto`, as a rebase would do, and has to give the same
- * included files as a commit of the branch. A conflict in an included file always needs a review.
+ * Finds where a branch still makes changes that were made elsewhere, such as what a review read
+ * before a rebase, amend, squash or base move. Each change is merged onto the merge base of a
+ * commit, as a rebase would do, and has to give the same included files as that commit. A conflict
+ * in an included file always needs a review.
  *
  * This compares content, so it needs no ancestry. A clean merge can still break behavior when the
  * base and the change disagree without touching the same lines.
  */
 export async function replayChanges(
   cwd: string,
-  branch: {
-    /** The merge base with the queried base. */
-    onto: string;
-    /** The first-parent chain, newest first. */
-    commits: string[];
-  },
-  changes: Change[],
+  /** Newest first. */
+  parts: BranchPart[],
+  ranges: CommitRange[],
   includes: (path: string) => boolean,
 ): Promise<ReplayResult> {
   const found = new Map<string, string>();
   const result: ReplayResult = {
-    find: (change) => found.get(rangeKey(change)) ?? null,
+    find: (range) => found.get(rangeKey(range)) ?? null,
     failure: null,
   };
-  const wanted = new Map(changes.map((change) => [rangeKey(change), change]));
-  if (branch.commits.length === 0 || wanted.size === 0) return result;
+  const wanted = new Map(ranges.map((range) => [rangeKey(range), range]));
+  if (wanted.size === 0) return result;
   try {
-    for (const [key, commit] of await matchChanges(cwd, branch, wanted, includes))
-      found.set(key, commit);
+    const matches = await Promise.all(
+      parts.map((part) => matchChanges(cwd, part, wanted, includes)),
+    );
+    for (const [key, commit] of matches.flatMap((match) => [...match]))
+      if (!found.has(key)) found.set(key, commit);
   } catch (error) {
     // The branch then needs a new review, so this must not fail the whole query.
     result.failure = (error instanceof Error ? error.message : String(error)).slice(0, 300);
@@ -55,8 +56,8 @@ export async function replayChanges(
   return result;
 }
 
-export function rangeKey({ from, to }: Change): string {
-  return `${from ?? ""}..${to}`;
+export function rangeKey({ from, to }: CommitRange): string {
+  return `${from}..${to}`;
 }
 
 /** Included files that differ from `onto`, each with its mode and object. */
@@ -64,16 +65,12 @@ type ChangedFiles = Map<string, string>;
 
 async function matchChanges(
   cwd: string,
-  { onto, commits }: { onto: string; commits: string[] },
-  wanted: Map<string, Change>,
+  { onto, commits }: BranchPart,
+  wanted: Map<string, CommitRange>,
   includes: (path: string) => boolean,
 ): Promise<Map<string, string>> {
   const trees = await readCommitTrees(
-    [
-      onto,
-      ...commits,
-      ...[...wanted.values()].flatMap(({ from, to }) => (from === null ? [to] : [from, to])),
-    ],
+    [onto, ...commits, ...[...wanted.values()].flatMap(({ from, to }) => [from, to])],
     cwd,
   );
   const treeOf = (commit: string) => {
@@ -89,38 +86,37 @@ async function matchChanges(
   );
 
   // Git deletes replaced commits after a while.
-  const available = [...wanted].filter(
-    ([, { from, to }]) => (from === null || trees.has(from)) && trees.has(to),
-  );
-  const ranges = available.flatMap(([key, { from, to }]) =>
-    from === null ? [] : [{ key, from, to }],
-  );
+  const available = [...wanted].filter(([, { from, to }]) => trees.has(from) && trees.has(to));
   const made = await compareTrees(
     cwd,
-    ranges.map(({ from, to }) => [treeOf(from), treeOf(to)]),
+    available.map(([, { from, to }]) => [treeOf(from), treeOf(to)]),
     includes,
   );
   const targets = new Map<string, ChangedFiles>();
-  const elsewhere = available.filter(([, { from }]) => from === null);
   const existing = new Set(await listFiles(cwd, onto));
-  const undecided = new Map<string, { change: Change; names: Set<string>; spare: number }>();
-  for (const [index, { key, from, to }] of ranges.entries()) {
+  interface Replay {
+    range: CommitRange;
+    names: Set<string>;
+  }
+  const elsewhere: (Replay & { key: string })[] = [];
+  const undecided = new Map<string, Replay & { spare: number }>();
+  for (const [index, [key, range]] of available.entries()) {
     const files = changedFiles(made[index]!);
-    if (from === onto) targets.set(key, files);
+    if (range.from === onto) targets.set(key, files);
     else {
       const names = new Set(files.keys());
       const spare = [...names].filter((name) => !existing.has(name)).length;
-      undecided.set(key, { change: { from, to }, names, spare });
+      undecided.set(key, { range, names, spare });
     }
   }
   // The state holds reviews of every branch, and merging them all is slow. The merge gives files
   // that the change does not have only where the base renamed one, which `onto` then lacks.
   walkBack(commits, newest, steps, (_, files) => {
-    for (const [key, { change, names, spare }] of undecided) {
+    for (const [key, { range, names, spare }] of undecided) {
       let left = spare;
       for (const name of files.keys()) if (!names.has(name) && --left < 0) break;
       if (left < 0) continue;
-      elsewhere.push([key, change]);
+      elsewhere.push({ key, range, names });
       undecided.delete(key);
     }
   });
@@ -130,11 +126,11 @@ async function matchChanges(
         cwd,
         env,
         onto,
-        elsewhere.map(([, change]) => change),
+        elsewhere.map(({ range }) => range),
       );
-      const merged = elsewhere.flatMap(([key], index) => {
+      const merged = elsewhere.flatMap(({ key, names }, index) => {
         const { tree, conflicts } = merges[index]!;
-        return conflicts.some(includes) ? [] : [{ key, tree }];
+        return conflicts.some(includes) ? [] : [{ key, names, tree }];
       });
       const replayed = await compareTrees(
         cwd,
@@ -142,8 +138,14 @@ async function matchChanges(
         includes,
         env,
       );
-      for (const [index, { key }] of merged.entries())
-        targets.set(key, changedFiles(replayed[index]!));
+      for (const [index, { key, names }] of merged.entries()) {
+        const files = changedFiles(replayed[index]!);
+        // Each new name must be a file that the change has under the name before a base rename.
+        // Otherwise the base brought a file into scope that the review skipped.
+        const added = [...files.keys()].filter((name) => !names.has(name));
+        const renamed = [...names].filter((name) => !existing.has(name) && !files.has(name));
+        if (added.length <= renamed.length) targets.set(key, files);
+      }
     });
   }
 
@@ -189,26 +191,15 @@ async function mergeOnto(
   cwd: string,
   env: NodeJS.ProcessEnv,
   onto: string,
-  changes: Change[],
+  ranges: CommitRange[],
 ): Promise<{ tree: string; conflicts: string[] }[]> {
   const { stdout } = await execa(
     "git",
-    [
-      "merge-tree",
-      "--write-tree",
-      "--stdin",
-      "-z",
-      "--name-only",
-      "--messages",
-      // One unrelated commit would otherwise stop the whole batch.
-      "--allow-unrelated-histories",
-    ],
+    ["merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--messages"],
     {
       cwd,
       env,
-      input: changes
-        .map(({ from, to }) => (from === null ? `${onto} ${to}\n` : `${from} -- ${onto} ${to}\n`))
-        .join(""),
+      input: ranges.map(({ from, to }) => `${from} -- ${onto} ${to}\n`).join(""),
     },
   );
   const fields = stdout.split("\0");
@@ -222,7 +213,7 @@ async function mergeOnto(
   // list. A message is a count, that many paths, a type, and a text. The messages name every
   // conflict from the root of the repository. The file list is relative to the current directory
   // and omits some conflicts, such as a directory that the base split in two.
-  return changes.map(() => {
+  return ranges.map(() => {
     const status = read();
     const tree = read();
     while (read() !== "");

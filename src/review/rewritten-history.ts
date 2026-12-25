@@ -152,6 +152,15 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
   };
 }
 
+/** The same for an earlier version of the branch, as a review read it. */
+export function matchVersion(cwd: string, { from, to }: { from: string; to: string }) {
+  return matchRewrittenHistory(cwd, {
+    base_commit: from,
+    merge_base_commit: from,
+    head_commit: to,
+  });
+}
+
 function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
   const results = new Map<string, Promise<T>>();
   return (key) => {
@@ -195,11 +204,7 @@ async function findMergeBase(cwd: string, base: string, commit: string): Promise
   throw new Error(`git merge-base failed: ${result.stderr}`.trim());
 }
 
-export async function listChangedPaths(
-  cwd: string,
-  from: string,
-  to: string,
-): Promise<Set<string>> {
+async function listChangedPaths(cwd: string, from: string, to: string): Promise<Set<string>> {
   const { stdout } = await execa(
     "git",
     ["diff", "--name-only", "-z", "--no-renames", "--no-relative", from, to],
@@ -208,7 +213,7 @@ export async function listChangedPaths(
   return new Set(stdout.split("\0").filter(Boolean));
 }
 
-export async function listMissingPaths(
+async function listMissingPaths(
   cwd: string,
   commit: string,
   paths: string[],

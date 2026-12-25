@@ -202,6 +202,17 @@ describe("review readiness", () => {
       await expectReplayed(reviewId);
     });
 
+    it("still covers a reworded commit from before a merge of the base", async () => {
+      await startFeature();
+      const reviewId = await reviewBranch();
+      await git("commit", "--amend", "-m", "reworded");
+      await commit({ "second.ts": "second\n" }, "second");
+      await reviewCommit(head);
+      await moveMain({ "other.ts": "other\n" });
+      await git("merge", "--no-edit", "main");
+      await expectReplayed(reviewId);
+    });
+
     it("asks only for the repair that follows a rebase", async () => {
       await startFeature();
       const reviewId = await reviewBranch();
@@ -343,6 +354,20 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject(needsReview);
     });
 
+    it("needs one when the base brings a file that the review skipped into scope", async () => {
+      await git("checkout", "main");
+      await mkdir(join(root, "dist"));
+      await commit({ "dist/tool.ts": lines(40) }, "add a build output");
+      await recordBase();
+      await git("checkout", "-B", "feature");
+      await commit({ "dist/tool.ts": lines(40, { 5: "five" }), "new.ts": "new\n" }, "feature");
+      await reviewBranch();
+      await moveMain({ "dist/tool.ts": null, "tool.ts": lines(40) });
+      await rebase();
+      expect(await git("diff", "--name-only", "main")).toBe("new.ts\ntool.ts");
+      expect(await readiness()).toMatchObject(needsReview);
+    });
+
     it("needs one when the review started partway through the branch", async () => {
       await startFeature();
       await commit({ "second.ts": "second\n" }, "second");
@@ -381,13 +406,8 @@ describe("review readiness", () => {
       expect(await readiness()).toMatchObject(needsReview);
     });
 
-    it.skipIf(process.platform === "win32")(
-      "falls back to a new review when Git is too old to replay one",
-      async () => {
-        await startFeature();
-        await reviewBranch();
-        await moveMain({ "other.ts": "other\n" });
-        await rebase();
+    describe.skipIf(process.platform === "win32")("when Git is too old to merge in a batch", () => {
+      async function readinessWithOldGit() {
         const bin = join(root, ".diffowl", "bin");
         await mkdir(bin);
         const real = (await execa("which", ["git"])).stdout;
@@ -398,14 +418,45 @@ describe("review readiness", () => {
         );
         vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
         try {
-          const result = await readiness();
-          expect(result).toMatchObject({ ...needsReview, reason: "incompatible-lineage" });
-          expect(result.diagnostic).toContain("Git 2.40");
+          return await readiness();
         } finally {
           vi.unstubAllEnvs();
         }
-      },
-    );
+      }
+
+      it("needs one after a rebase", async () => {
+        await startFeature();
+        await reviewBranch();
+        await moveMain({ "other.ts": "other\n" });
+        await rebase();
+        const result = await readinessWithOldGit();
+        expect(result).toMatchObject({ ...needsReview, reason: "incompatible-lineage" });
+        expect(result.diagnostic).toContain("Git 2.40");
+      });
+
+      it("still covers a reworded commit", async () => {
+        await startFeature();
+        await reviewBranch();
+        await git("commit", "--amend", "-m", "reworded");
+        expect(await readinessWithOldGit()).toMatchObject({ result: "ready" });
+      });
+
+      it("needs one when it cannot tell whether a later review was about this branch", async () => {
+        await startFeature();
+        await reviewBranch();
+        const reviewed = head;
+        await moveMain({ "other.ts": "other\n" });
+        await rebase();
+        await reviewCommit(head, { untracked: 1 });
+        await git("reset", "--hard", reviewed);
+        await git("commit", "--amend", "-m", "reworded");
+        const result = await readinessWithOldGit();
+        expect(result).toMatchObject({
+          result: "not-ready",
+          coverage: { checkpoint_review_id: null },
+        });
+      });
+    });
 
     it("falls back to a new review when Git no longer has the reviewed commit", async () => {
       await startFeature();
@@ -726,6 +777,56 @@ describe("review readiness", () => {
         await expectReplayed(reviewId);
       });
 
+      it.each<[string, () => Promise<string>]>([
+        ["Git has deleted", () => git("rev-parse", "HEAD")],
+        ["is not a commit ID", async () => "main"],
+      ])("needs a new review when the recorded fix commit %s", async (_, readFix) => {
+        await startFeature();
+        await reviewBranch([defect("five")]);
+        await git("branch", "reviewed");
+        await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "fix");
+        await markFixed(await readFix());
+        await git("reset", "--hard", "HEAD~1");
+        await git("commit", "--amend", "-m", "reworded");
+        await git("reflog", "expire", "--expire=now", "--all");
+        await git("gc", "--prune=now", "--quiet");
+        await recordHead();
+        const result = await readiness();
+        expect(result).toMatchObject(needsReview);
+        expect(result.diagnostic).toContain("recorded fix for fnd_");
+
+        await expectReplayed(await reviewBranch());
+      });
+
+      it("does not count the review again when a rebase drops the fix and the commit that was reported", async () => {
+        await startFeature();
+        await reviewBranch();
+        const [reviewed, start] = [head, base];
+        await commit({ "second.ts": "second\n" }, "second");
+        await reviewBranch([defect("five")]);
+        await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "fix");
+        await markFixed(head);
+        await reviewCommit(head);
+        expect(await readiness()).toMatchObject({ result: "ready" });
+        await moveMain({ "other.ts": "other\n" });
+        await git("rebase", "--onto", "main", start, reviewed);
+        await git("checkout", "-B", "feature");
+        await recordHead();
+        expect(await readiness()).toMatchObject(needsReview);
+      });
+
+      it("counts the review when the fix undid the whole change", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch([defect("five")]);
+        await git("commit", "--amend", "-m", "reworded");
+        await commit({ "list.ts": lines(40), "feature.ts": null }, "fix");
+        await markFixed(head);
+        await reviewCommit(head);
+        await commit({ "second.ts": "second\n" }, "second");
+        await reviewCommit(head);
+        await expectReplayed(reviewId);
+      });
+
       it("needs a new review when the state does not say which commit has the fix", async () => {
         await startFeature();
         await reviewBranch([defect("five")]);
@@ -761,6 +862,80 @@ describe("review readiness", () => {
       );
       await git("commit", "--amend", "-m", "reworded again");
       expect(await readiness()).toMatchObject({ reason: "review-pending" });
+    });
+
+    it("keeps a finding about a file that the branch leaves alone between two rewords", async () => {
+      await startFeature();
+      await reviewBranch();
+      await git("commit", "--amend", "-m", "reworded");
+      await recordHead();
+      await reviewCommit(head, { findings: [{ ...defect("price"), file: "price.ts" }] });
+      expect(await readiness()).toMatchObject({ reason: "finding-blocked" });
+      await git("commit", "--amend", "-m", "reworded again");
+      expect(await readiness()).toMatchObject({ reason: "finding-blocked", blockers: { open: 1 } });
+    });
+
+    describe("on one of several commits", () => {
+      /** Replaces both commits of the branch, and keeps what each of them changes. */
+      async function rewordBoth(message: string) {
+        const [tip, first] = [await git("rev-parse", "HEAD"), await git("rev-parse", "HEAD~1")];
+        await git("reset", "--hard", first);
+        await git("commit", "--amend", "-m", `${message} 1`);
+        await git("cherry-pick", tip);
+        await git("commit", "--amend", "-m", `${message} 2`);
+        await recordHead();
+      }
+      async function startTwoCommits() {
+        await startFeature();
+        await commit({ "list.ts": lines(40, { 5: "FIVE" }) }, "second");
+        await reviewBranch();
+        await rewordBoth("reworded");
+      }
+
+      it("keeps a concern that quoted no code between two rewords", async () => {
+        await startTwoCommits();
+        await reviewCommit(await git("rev-parse", "HEAD~1"), { untracked: 1 });
+        const blocked = { reason: "finding-blocked", blockers: { untracked: 1 } };
+        expect(await readiness()).toMatchObject(blocked);
+        await rewordBoth("reworded again");
+        expect(await readiness()).toMatchObject(blocked);
+      });
+
+      it.each(["a finding", "a concern that quoted no code", "a failed review"])(
+        "keeps %s on one commit after a rebase and a squash",
+        async (problem) => {
+          await startTwoCommits();
+          await moveMain({ "other.ts": "other\n" });
+          await rebase();
+          const id = await reviewCommit(await git("rev-parse", "HEAD~1"), {
+            findings: problem === "a finding" ? [{ ...defect("price"), file: "price.ts" }] : [],
+            untracked: problem === "a concern that quoted no code" ? 1 : 0,
+          });
+          if (problem === "a failed review") (await retry(id))();
+          const { reason } = await readiness();
+          expect(reason).toBe(problem === "a failed review" ? "review-failed" : "finding-blocked");
+          await git("reset", "--soft", "main");
+          await git("commit", "-m", "squashed");
+          expect(await readiness()).toMatchObject({ reason });
+        },
+      );
+
+      it("does not hide a failed review when the branch merges the base", async () => {
+        await startTwoCommits();
+        const first = await git("rev-parse", "HEAD~1");
+        await (
+          await retry(await reviewCommit(first))
+        )();
+        await rewordBoth("reworded again");
+        expect(await readiness()).toMatchObject({ reason: "review-failed" });
+        await moveMain({ "other.ts": "other\n" });
+        await git("merge", "--no-edit", "main");
+        await recordHead();
+        expect(await readiness()).toMatchObject({ reason: "review-failed" });
+
+        await reviewCommit(first);
+        expect(await readiness()).toMatchObject({ result: "ready" });
+      });
     });
 
     it("is not confused by a later review of an unrelated history", async () => {

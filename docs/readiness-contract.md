@@ -54,13 +54,16 @@ required. CI and type checking cover that gap for now; impact closure (Plan 030,
 
 A branch review covers a change, not only the commit that held it. After an
 amend, rebase, squash, or base move, readiness checks whether the branch still
-makes exactly the change that the review read. It merges that change onto the
-branch's current merge base, as a rebase would. The review covers a commit on the
-branch's first-parent chain when all of these are true:
+makes exactly the change that the review read. For each commit on the branch's
+first-parent chain, it merges that change onto the commit's merge base with the
+current base, as a rebase would. The review covers the commit when all of these are
+true:
 
 - The merge has no conflict in an accepted file.
 - The merged files equal the commit's files, including file modes.
 - The change is not empty.
+- The merge brings no other file into scope, such as an excluded file that the base
+  renamed to an accepted name.
 
 Only files that the review policy accepts count, so a lockfile can differ or
 conflict. The review must be finished and verified, and must have run under the
@@ -72,8 +75,10 @@ and the current base.
 A branch can also return to what a review read by undoing a later fix. The state
 still lists that finding as fixed, so a review does not carry over to a commit
 unless the branch has every fix recorded since that review, at that commit or after
-it. A fix whose record names no full commit ID counts as missing, and so does a fix
-commit that was edited afterwards. The diagnostic names the finding.
+it. This applies when the review read the flagged code, even if a later review of
+another version reported it. A fix whose record names no full commit ID counts as
+missing, and so does a fix commit that was edited afterwards or that Git has
+deleted. The diagnostic names the finding.
 
 Anything else needs a new branch review: an edit made during the rewrite, a
 resolved conflict, or a review that started partway through the branch. So does
@@ -90,18 +95,21 @@ counts as part of the branch's history. Findings and concerns reported on those
 commits block, and so do running, failed, and queued reviews of them, until they
 are answered or replaced as usual. A branch can be rewritten several times, so the
 same holds for later reviews, attempts, and hook reviews of any other commit whose
-whole change the branch still makes exactly, and for findings from [earlier
-versions](#findings-from-rewritten-commits) that still applied to what the review
-read.
+whole change matches a commit of the branch, or of the version that the review read.
+It also holds for findings from [earlier versions](#findings-from-rewritten-commits)
+that still applied to what the review read.
 
 Limits:
 
 - Commit reviews do not carry over. A repair that was reviewed on its own needs a
   review again after a rebase, unless a later branch review includes it.
 - Git must still have the reviewed commits, and their diff's base.
-- A rebase or base move needs Git 2.40 or later. With an older Git, readiness asks
-  for a new branch review and says why. Rewrites that keep the merge base work with
-  any supported Git.
+- Git 2.40 or later is needed to compare changes that start at different merge bases,
+  as after a rebase or base move. With an older Git, readiness asks for a new branch
+  review and says why. Rewrites that keep the merge base usually work with any
+  supported Git.
+- A failed review of a clean merge of the base can block after a rebase drops that
+  merge. Retry it or review the branch.
 
 When no chain is complete, report the compatible chain with the fewest uncovered
 commits so the next action does not request already covered work.

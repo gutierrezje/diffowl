@@ -2,8 +2,8 @@ import { execa } from "execa";
 import { containsCommit, isAncestor } from "../git/reachability.js";
 import type { CoverageReview, ReadinessEvidence } from "../state/readiness-evidence.js";
 import { ALL_FILES_EXCLUDED } from "./coverage.js";
-import { rangeKey, replayChanges, type CommitRange } from "./replay.js";
-import { listChangedPaths, listMissingPaths } from "./rewritten-history.js";
+import { rangeKey, replayChanges, type BranchPart, type CommitRange } from "./replay.js";
+import { matchRewrittenHistory, matchVersion } from "./rewritten-history.js";
 
 export type CommitGraph = Map<string, readonly string[]>;
 
@@ -27,7 +27,7 @@ export interface BranchReviews {
    * answer another query, such as one about a stack's parent.
    */
   attempts: Map<string, string>;
-  /** The commit of this branch that has what a commit changed, or null for other work. */
+  /** The commit of this branch that includes what a commit changed, or null for other work. */
   locate(commit: string): string | null;
   /** A finding whose recorded fix the branch lacks, which kept a review from standing. */
   undoneFix: string | null;
@@ -62,21 +62,21 @@ export async function matchBranchReviews(
 ): Promise<BranchReviews> {
   const { base, mergeBase, head, ancestry, chain } = branch;
   const onBranch = (commit: string) => ancestry.has(commit) || commit === head;
-  const mergeBases = new Map<string, string>();
-  /** Whether the range starts where this branch does, as seen from one of its commits. */
-  const isOwn = async ({ from, to }: CommitRange) => {
-    if (!onBranch(to)) return false;
-    // The merge base differs for a commit from before the branch merged the base.
-    const start =
-      mergeBases.get(to) ??
-      (containsCommit(ancestry, mergeBase, to)
-        ? mergeBase
-        : (await execa("git", ["merge-base", base, to], { cwd })).stdout);
-    mergeBases.set(to, start);
-    return start === from;
+  const parts = await splitAtBaseMerges(cwd, branch);
+  // A commit's change starts at its own merge base, which a merge of the base moves.
+  const mergeBases = new Map(
+    parts.flatMap(({ onto, commits }) =>
+      commits.map((commit) => [commit, Promise.resolve<string | null>(onto)] as const),
+    ),
+  );
+  const readMergeBase = (commit: string) => {
+    const found = mergeBases.get(commit) ?? findMergeBase(cwd, base, commit);
+    mergeBases.set(commit, found);
+    return found;
   };
-  const replay = (changes: Parameters<typeof replayChanges>[2]) =>
-    replayChanges(cwd, { onto: mergeBase, commits: chain }, changes, includes);
+  /** Whether the range starts where this branch does, as seen from one of its commits. */
+  const isOwn = async ({ from, to }: CommitRange) =>
+    onBranch(to) && (await readMergeBase(to)) === from;
 
   const own = new Set<CoverageReview>();
   const usable: { review: CoverageReview; range: CommitRange }[] = [];
@@ -90,7 +90,12 @@ export async function matchBranchReviews(
     const range = outcome === "completed" ? null : rangeOf(input);
     return range === null ? [] : [range];
   });
-  const changes = await replay([...usable.map(({ range }) => range), ...unfinished]);
+  const changes = await replayChanges(
+    cwd,
+    parts,
+    [...usable.map(({ range }) => range), ...unfinished],
+    includes,
+  );
 
   const commitsByRange = new Map<string, Promise<CommitGraph>>();
   const readCommits = (range: CommitRange) => {
@@ -106,57 +111,107 @@ export async function matchBranchReviews(
   const carried = candidates.filter(
     ({ range, commit }) => commit !== range.to || range.from !== mergeBase || !onBranch(range.to),
   );
-  const read = new Set<string>();
-  for (const { range } of carried)
-    for (const commit of (await readCommits(range)).keys()) read.add(commit);
-
   // A review can carry over several rewrites. What came up on the versions between them is still
   // about this branch, so place it by content too, like the review itself.
   const since = carried.map(({ review }) => review.createdAt).sort()[0];
   const recent = since === undefined ? [] : findings.filter((finding) => isRecent(finding, since));
-  const files = recent.map(({ file }) => file);
-  const [changed, missing] =
-    files.length === 0
-      ? [new Set<string>(), new Set<string>()]
-      : await Promise.all([
-          listChangedPaths(cwd, mergeBase, head),
-          listMissingPaths(cwd, head, files),
-        ]);
-  const related = recent.filter(
-    ({ headCommit, file }) =>
-      onBranch(headCommit!) || read.has(headCommit!) || changed.has(file) || missing.has(file),
-  );
   const elsewhere =
     since === undefined
       ? []
       : [
-          ...related.map(({ headCommit }) => headCommit),
+          ...recent.map(({ headCommit }) => headCommit),
+          // Concerns that quoted no code have no finding.
+          ...reviews
+            .filter(
+              ({ targetKind, untrackedActionableCount, createdAt }) =>
+                targetKind !== "staged" &&
+                (untrackedActionableCount ?? 0) > 0 &&
+                createdAt >= since,
+            )
+            .map(({ headCommit }) => headCommit),
           ...executions
             .filter(({ outcome, createdAt }) => outcome !== "completed" && createdAt >= since)
             .map(({ input }) => input.headCommit),
           ...queued,
         ].filter((commit) => commit !== null && !onBranch(commit));
-  const fixes = related.flatMap(({ status, statusCommit }) =>
+  const fixes = recent.flatMap(({ status, statusCommit }) =>
     // Decisions from older versions can name the commit in any form, or not at all.
-    status === "fixed" && /^[0-9a-f]{40,64}$/.test(statusCommit ?? "") ? [statusCommit!] : [],
+    status === "fixed" && isCommitId(statusCommit) ? [statusCommit] : [],
   );
-  const places = await replay([...elsewhere, ...fixes].map((to) => ({ from: null, to: to! })));
-  const place = (commit: string) => places.find({ from: null, to: commit });
+  const wholeChanges = new Map<string, CommitRange>();
+  await Promise.all(
+    [...new Set([...elsewhere, ...fixes])].map(async (to) => {
+      const from = to === null ? null : await readMergeBase(to);
+      if (to !== null && from !== null) wholeChanges.set(to, { from, to });
+    }),
+  );
+  const places = await replayChanges(cwd, parts, [...wholeChanges.values()], includes);
+  const place = (commit: string) => {
+    const range = wholeChanges.get(commit);
+    return range === undefined ? null : places.find(range);
+  };
 
+  // A squash leaves no commit that makes only part of the change. The version that a review read
+  // still has one, so what came up on that part belongs to the review.
+  const versions = new Map(carried.map(({ range }) => [rangeKey(range), range]));
+  const versionPlaces = new Map(
+    await Promise.all(
+      [...versions].map(async ([key, range]) => {
+        const commits = await readCommits(range);
+        const version = await splitAtBaseMerges(cwd, {
+          base: range.from,
+          mergeBase: range.from,
+          ancestry: commits,
+          chain: firstParents(commits, range.to),
+        });
+        const rest = [...wholeChanges.values(), ...unfinished].filter(
+          (change) => places.find(change) === null && changes.find(change) === null,
+        );
+        return [key, await replayChanges(cwd, version, rest, includes)] as const;
+      }),
+    ),
+  );
+  /** Whether a review read the whole change in the range, in whichever version of the branch. */
+  const hasRead = (review: CommitRange, range: CommitRange | undefined) =>
+    range !== undefined && (versionPlaces.get(rangeKey(review))?.find(range) ?? null) !== null;
+  const placeFailure =
+    places.failure ?? [...versionPlaces.values()].find(({ failure }) => failure)?.failure ?? null;
+
+  const current = matchRewrittenHistory(cwd, {
+    base_commit: base,
+    merge_base_commit: mergeBase,
+    head_commit: head,
+  });
   /**
    * A branch that went back to what a review read has also undone later fixes, and the state still
    * says fixed. A new review can tell, so the old one must not stand there.
    */
   const findUndoneFix = async (createdAt: string, range: CommitRange, commit: string) => {
     const known = await readCommits(range);
-    for (const { id, status, headCommit, statusCommit, decidedAt } of related) {
-      if (status !== "fixed" || (decidedAt !== null && decidedAt < createdAt)) continue;
-      if (!onBranch(headCommit!) && !known.has(headCommit!) && place(headCommit!) === null)
-        continue;
-      const fixed = statusCommit === null ? null : place(statusCommit);
-      if (fixed !== null && containsCommit(ancestry, commit, fixed)) continue;
-      if (statusCommit !== null && (await isAncestor(cwd, statusCommit, mergeBase))) continue;
-      return id;
+    const unplaced: Parameters<typeof current.selectFindings>[0] = [];
+    for (const { headCommit, ...finding } of recent) {
+      const { id, status, statusCommit, decidedAt } = finding;
+      if (headCommit === null || status !== "fixed") continue;
+      if (decidedAt !== null && decidedAt < createdAt) continue;
+      if (isCommitId(statusCommit)) {
+        const fixed = place(statusCommit) ?? (onBranch(statusCommit) ? statusCommit : null);
+        if (fixed !== null && containsCommit(ancestry, commit, fixed)) continue;
+        // A fix commit that Git has deleted counts as missing.
+        if (await isAncestor(cwd, statusCommit, mergeBase).catch(() => false)) continue;
+      }
+      if (
+        onBranch(headCommit) ||
+        known.has(headCommit) ||
+        place(headCommit) !== null ||
+        hasRead(range, wholeChanges.get(headCommit))
+      )
+        return id;
+      unplaced.push({ ...finding, headCommit });
+    }
+    // The branch can have the defect without the commit that a later review reported it on.
+    for (const version of [current, matchVersion(cwd, range)]) {
+      const [finding] = await version.selectFindings(unplaced);
+      if (finding !== undefined) return finding.id;
     }
     return null;
   };
@@ -169,7 +224,7 @@ export async function matchBranchReviews(
       const undone = await findUndoneFix(review.createdAt, range, commit);
       undoneFix ??= undone;
       // Without the places, problems on other versions of the branch would go unnoticed.
-      if (undone !== null || places.failure !== null) {
+      if (undone !== null || placeFailure !== null) {
         if (!own.has(review)) continue;
         commit = range.to;
       }
@@ -180,7 +235,11 @@ export async function matchBranchReviews(
   const locate = (commit: string) =>
     onBranch(commit)
       ? commit
-      : (place(commit) ?? standing.find(({ replaced }) => replaced.has(commit))?.commit ?? null);
+      : (place(commit) ??
+        standing.find(
+          ({ range, replaced }) => replaced.has(commit) || hasRead(range, wholeChanges.get(commit)),
+        )?.commit ??
+        null);
 
   const attempts = new Map<string, string>();
   for (const { id, input } of executions) {
@@ -196,8 +255,10 @@ export async function matchBranchReviews(
     const commit = (await isOwn(range))
       ? to
       : (changes.find(range) ??
-        standing.find(({ range: { from }, replaced }) => from === range.from && replaced.has(to))
-          ?.commit);
+        standing.find(
+          ({ range: read, replaced }) =>
+            (read.from === range.from && replaced.has(to)) || hasRead(read, range),
+        )?.commit);
     if (commit !== undefined) attempts.set(id, commit);
   }
   return {
@@ -206,8 +267,47 @@ export async function matchBranchReviews(
     attempts,
     locate,
     undoneFix,
-    replayFailure: changes.failure ?? places.failure,
+    replayFailure: changes.failure ?? placeFailure,
   };
+}
+
+async function findMergeBase(cwd: string, base: string, commit: string): Promise<string | null> {
+  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
+  // Git also fails when it has deleted the commit.
+  return result.exitCode === 0 ? result.stdout : null;
+}
+
+function firstParents(commits: CommitGraph, head: string): string[] {
+  const chain: string[] = [];
+  for (let cursor: string | undefined = head; cursor !== undefined && commits.has(cursor); ) {
+    chain.push(cursor);
+    cursor = commits.get(cursor)?.[0];
+  }
+  return chain;
+}
+
+/** Splits the first-parent chain where the merge base changes, newest first. */
+async function splitAtBaseMerges(
+  cwd: string,
+  { base, mergeBase, ancestry, chain }: Omit<Branch, "head">,
+): Promise<BranchPart[]> {
+  const parts: BranchPart[] = [];
+  let onto = mergeBase;
+  for (const [index, commit] of chain.entries()) {
+    // Only a merge can change it.
+    if (index > 0 && ancestry.get(chain[index - 1]!)!.length > 1) {
+      // Without a common ancestor, only the newer merge base can say what the commit changes.
+      onto = (await findMergeBase(cwd, base, commit)) ?? onto;
+    }
+    const part = parts.at(-1);
+    if (part?.onto === onto) part.commits.push(commit);
+    else parts.push({ onto, commits: [commit] });
+  }
+  return parts;
+}
+
+function isCommitId(text: string | null): text is string {
+  return text !== null && /^[0-9a-f]{40,64}$/.test(text);
 }
 
 /** Whether a finding was reported or decided since then, and can still matter to the branch. */
