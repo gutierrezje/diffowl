@@ -30,6 +30,13 @@ import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
 import { matchRewrittenHistory } from "./rewritten-history.js";
 import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
+import {
+  chooseReadinessFailure,
+  describeReadinessFailure,
+  executionFailure,
+  failureForHook,
+  type ReadinessFailure,
+} from "./readiness-failure.js";
 
 export interface ReadinessOptions {
   projectRoot: string;
@@ -86,6 +93,7 @@ export interface ReadinessResult {
   blockers: Record<BlockingStatus | "untracked", number>;
   blocking_findings: { id: string; status: BlockingStatus; review_id: string }[];
   pre_existing_findings?: PreExistingFinding[];
+  failure: ReadinessFailure | null;
   diagnostic: string | null;
 }
 
@@ -179,6 +187,7 @@ async function inspectReadiness(options: ReadinessOptions) {
     coverage: { checkpoint_review_id: null, repair_review_ids: [], uncovered_commits: [] },
     blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
     blocking_findings: [],
+    failure: null,
     diagnostic: null,
   };
   try {
@@ -344,7 +353,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       result.blockers.untracked += count;
     }
     let pending = false;
-    let failed = false;
+    let failure: ReadinessFailure | null = null;
     const compatible = valid.filter((review) =>
       review.targetKind === "base"
         ? review.baseCommit === base && review.mergeBaseCommit === mergeBase
@@ -393,7 +402,9 @@ async function inspectReadiness(options: ReadinessOptions) {
       if (execution.outcome === "running") {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
-        else failed = true;
+        else {
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
+        }
       } else {
         const replaced = superseded(
           commit,
@@ -402,12 +413,12 @@ async function inspectReadiness(options: ReadinessOptions) {
         );
         if (replaced) continue;
         if (execution.outcome !== "completed") {
-          failed = true;
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
           continue;
         }
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
         if (publication === undefined || publication.published !== 1) {
-          failed = true;
+          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
@@ -426,15 +437,21 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     if (Object.values(result.blockers).some((count) => count > 0)) reason = "finding-blocked";
     if (checkout.status !== "") reason = "dirty-worktree";
-    if (failed) reason = "review-failed";
+    if (failure !== null) reason = "review-failed";
     if (JSON.stringify(queue) !== JSON.stringify(await readReadinessQueue(options.projectRoot))) {
       throw new Error("Review queue changed during the readiness query. Query again.");
     }
-    for (const failure of queue.failed) {
-      if (!ancestry.has(failure.commit) && failure.commit !== head) continue;
-      if (merges.get(failure.commit)?.kind === "clean-base") continue;
-      if (superseded(failure.commit, failure.timestamp)) pending = true;
-      else reason = "review-failed";
+    for (const queuedFailure of queue.failed) {
+      if (!ancestry.has(queuedFailure.commit) && queuedFailure.commit !== head) continue;
+      if (merges.get(queuedFailure.commit)?.kind === "clean-base") continue;
+      if (superseded(queuedFailure.commit, queuedFailure.timestamp)) pending = true;
+      else {
+        reason = "review-failed";
+        failure = chooseReadinessFailure(
+          failure,
+          failureForHook(queuedFailure.commit, queuedFailure.timestamp, queuedFailure.exitCode),
+        );
+      }
     }
     if (pending || queue.pending.some((commit) => ancestry.has(commit) || commit === head))
       reason = "review-pending";
@@ -452,15 +469,18 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     // Only gates an otherwise-ready result: other reasons already block handoff, and the
     // policy_change field keeps the difference visible while they are repaired.
+    result.failure = reason === "review-failed" ? failure : null;
     result.diagnostic =
-      reason === "incomplete-coverage"
-        ? (coverageDiagnostic ?? selected.diagnostic)
-        : reason === "finding-blocked"
-          ? describeCarriedBlockers(
-              carried.filter(({ id }) => blocking.some((finding) => finding.id === id)),
-              carriedUntracked,
-            )
-          : null;
+      reason === "review-failed" && failure !== null
+        ? describeReadinessFailure(failure)
+        : reason === "incomplete-coverage"
+          ? (coverageDiagnostic ?? selected.diagnostic)
+          : reason === "finding-blocked"
+            ? describeCarriedBlockers(
+                carried.filter(({ id }) => blocking.some((finding) => finding.id === id)),
+                carriedUntracked,
+              )
+            : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
       result.diagnostic = describePolicyChange(

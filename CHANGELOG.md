@@ -38,6 +38,9 @@ increments that may include backward-compatible features and fixes.
 - In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
   without writing an untracked file that blocks `diffowl readiness`. Running
   `diffowl init` or completing interactive first-time setup still creates the file.
+- `diffowl readiness` now identifies the failed execution, abandoned runner, missing
+  publication, or failed hook queue item behind `inspect-failure`. It includes the
+  target, outcome, time, and last known phase when available.
 - On Windows, a completed Codex review is no longer sometimes discarded with "Codex App
   Server did not close cleanly". This happened when Windows gave the process ID of the
   exited Codex to another program.

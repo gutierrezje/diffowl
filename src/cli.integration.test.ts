@@ -293,7 +293,34 @@ describe("readiness CLI", () => {
     expect(await query()).toMatchObject({ next_action: "wait" });
     expect(await readFile(pendingPath, "utf8")).toBe(pending);
     expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(false);
+    const failureTimestamp = "2026-09-19T00:00:01.000Z";
+    const failure = JSON.stringify({ exitCode: 17, timestamp: failureTimestamp, commit: head });
+    const resultPath = join(queue, `${head}.result.json`);
+    await writeFile(resultPath, failure);
+    expect(await query()).toMatchObject({
+      reason: "review-failed",
+      next_action: "inspect-failure",
+      failure: {
+        source: "hook-queue",
+        kind: "failed-hook",
+        execution_id: null,
+        target: { kind: "hook", head_commit: head },
+        timestamp: failureTimestamp,
+        exit_code: 17,
+      },
+    });
+    const textFailure = await run("readiness", "--base", "main");
+    expect(textFailure.exitCode).toBe(1);
+    expect(textFailure.stdout).toContain(head);
+    expect(textFailure.stdout).toContain(failureTimestamp);
+    expect(textFailure.stdout).toContain("diffowl hook status --format json");
+    expect(textFailure.stdout).toContain(".diffowl/hook.log");
+    expect(textFailure.stdout).toContain("#247");
+    expect(await readFile(pendingPath, "utf8")).toBe(pending);
+    expect(await readFile(resultPath, "utf8")).toBe(failure);
+    expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(false);
     await unlink(pendingPath); // The fixture runner settles; readiness did not consume the queue.
+    await unlink(resultPath);
 
     await publish("commit");
     expect(await query()).toMatchObject({
@@ -403,6 +430,7 @@ describe("readiness CLI", () => {
       },
       blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
       blocking_findings: [],
+      failure: null,
       diagnostic: null,
     });
     await execa("git", ["branch", "-f", "main", head], { cwd: repo });
