@@ -1,0 +1,297 @@
+import { execa } from "execa";
+import { readCommitTrees, withScratchObjectStore } from "../git/diff.js";
+
+export interface CommitRange {
+  from: string;
+  to: string;
+}
+
+/** The change between two commits. Without `from`, all that `to` changed since it left `onto`. */
+interface Change {
+  from: string | null;
+  to: string;
+}
+
+export interface ReplayResult {
+  /** The newest commit that makes exactly the reviewed change. Null when there is none. */
+  find(change: Change): string | null;
+  /** Why Git could not look for the changes, if it could not. */
+  failure: string | null;
+}
+
+/**
+ * Finds where a branch still makes changes that were made elsewhere, such as what a review read before
+ * a rebase, amend, squash or base move. Each change is merged onto `onto`, as a rebase would do, and has to give the same
+ * included files as a commit of the branch. A conflict in an included file always needs a review.
+ *
+ * This compares content, so it needs no ancestry. A clean merge can still break behavior when the
+ * base and the change disagree without touching the same lines.
+ */
+export async function replayChanges(
+  cwd: string,
+  branch: {
+    /** The merge base with the queried base. */
+    onto: string;
+    /** The first-parent chain, newest first. */
+    commits: string[];
+  },
+  changes: Change[],
+  includes: (path: string) => boolean,
+): Promise<ReplayResult> {
+  const found = new Map<string, string>();
+  const result: ReplayResult = {
+    find: (change) => found.get(rangeKey(change)) ?? null,
+    failure: null,
+  };
+  const wanted = new Map(changes.map((change) => [rangeKey(change), change]));
+  if (branch.commits.length === 0 || wanted.size === 0) return result;
+  try {
+    for (const [key, commit] of await matchChanges(cwd, branch, wanted, includes))
+      found.set(key, commit);
+  } catch (error) {
+    // The branch then needs a new review, so this must not fail the whole query.
+    result.failure = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+  }
+  return result;
+}
+
+export function rangeKey({ from, to }: Change): string {
+  return `${from ?? ""}..${to}`;
+}
+
+/** Included files that differ from `onto`, each with its mode and object. */
+type ChangedFiles = Map<string, string>;
+
+async function matchChanges(
+  cwd: string,
+  { onto, commits }: { onto: string; commits: string[] },
+  wanted: Map<string, Change>,
+  includes: (path: string) => boolean,
+): Promise<Map<string, string>> {
+  const trees = await readCommitTrees(
+    [
+      onto,
+      ...commits,
+      ...[...wanted.values()].flatMap(({ from, to }) => (from === null ? [to] : [from, to])),
+    ],
+    cwd,
+  );
+  const treeOf = (commit: string) => {
+    const tree = trees.get(commit);
+    if (tree === undefined) throw new Error(`Git cannot read the files in ${commit}.`);
+    return tree;
+  };
+  // Comparing every commit with `onto` would repeat the whole branch each time.
+  const [newest = [], ...steps] = await compareTrees(
+    cwd,
+    [onto, ...commits.slice(0, -1)].map((from, index) => [treeOf(from), treeOf(commits[index]!)]),
+    includes,
+  );
+
+  // Git deletes replaced commits after a while.
+  const available = [...wanted].filter(
+    ([, { from, to }]) => (from === null || trees.has(from)) && trees.has(to),
+  );
+  const ranges = available.flatMap(([key, { from, to }]) =>
+    from === null ? [] : [{ key, from, to }],
+  );
+  const made = await compareTrees(
+    cwd,
+    ranges.map(({ from, to }) => [treeOf(from), treeOf(to)]),
+    includes,
+  );
+  const targets = new Map<string, ChangedFiles>();
+  const elsewhere = available.filter(([, { from }]) => from === null);
+  const existing = new Set(await listFiles(cwd, onto));
+  const undecided = new Map<string, { change: Change; names: Set<string>; spare: number }>();
+  for (const [index, { key, from, to }] of ranges.entries()) {
+    const files = changedFiles(made[index]!);
+    if (from === onto) targets.set(key, files);
+    else {
+      const names = new Set(files.keys());
+      const spare = [...names].filter((name) => !existing.has(name)).length;
+      undecided.set(key, { change: { from, to }, names, spare });
+    }
+  }
+  // The state holds reviews of every branch, and merging them all is slow. The merge gives files
+  // that the change does not have only where the base renamed one, which `onto` then lacks.
+  walkBack(commits, newest, steps, (_, files) => {
+    for (const [key, { change, names, spare }] of undecided) {
+      let left = spare;
+      for (const name of files.keys()) if (!names.has(name) && --left < 0) break;
+      if (left < 0) continue;
+      elsewhere.push([key, change]);
+      undecided.delete(key);
+    }
+  });
+  if (elsewhere.length > 0) {
+    await withScratchObjectStore(cwd, async (env) => {
+      const merges = await mergeOnto(
+        cwd,
+        env,
+        onto,
+        elsewhere.map(([, change]) => change),
+      );
+      const merged = elsewhere.flatMap(([key], index) => {
+        const { tree, conflicts } = merges[index]!;
+        return conflicts.some(includes) ? [] : [{ key, tree }];
+      });
+      const replayed = await compareTrees(
+        cwd,
+        merged.map(({ tree }) => [treeOf(onto), tree]),
+        includes,
+        env,
+      );
+      for (const [index, { key }] of merged.entries())
+        targets.set(key, changedFiles(replayed[index]!));
+    });
+  }
+
+  const found = new Map<string, string>();
+  walkBack(commits, newest, steps, (commit, files) => {
+    for (const [key, target] of targets) {
+      if (target.size !== files.size) continue;
+      if (![...target].every(([name, content]) => files.get(name) === content)) continue;
+      found.set(key, commit);
+      targets.delete(key);
+    }
+  });
+  return found;
+}
+
+/** Visits the commits that change any included file, newest first. */
+function walkBack(
+  commits: string[],
+  newest: FileChange[],
+  steps: FileChange[][],
+  visit: (commit: string, files: ChangedFiles) => void,
+): void {
+  const files = changedFiles(newest);
+  // A file is missing here only while it is the same as in `onto`.
+  const original = new Map(newest.map(({ name, before }) => [name, before]));
+  for (const [index, commit] of commits.entries()) {
+    for (const { name, before, after } of index === 0 ? [] : steps[index - 1]!) {
+      if (!original.has(name)) original.set(name, before);
+      if (after === original.get(name)) files.delete(name);
+      else files.set(name, after);
+    }
+    // An empty change would match every review of work that the base already has.
+    if (files.size > 0) visit(commit, files);
+  }
+}
+
+function changedFiles(changes: FileChange[]): ChangedFiles {
+  return new Map(changes.map(({ name, after }) => [name, after]));
+}
+
+/** Merges each change onto the commit in one Git process. Needs Git 2.40 or later. */
+async function mergeOnto(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  onto: string,
+  changes: Change[],
+): Promise<{ tree: string; conflicts: string[] }[]> {
+  const { stdout } = await execa(
+    "git",
+    [
+      "merge-tree",
+      "--write-tree",
+      "--stdin",
+      "-z",
+      "--name-only",
+      "--messages",
+      // One unrelated commit would otherwise stop the whole batch.
+      "--allow-unrelated-histories",
+    ],
+    {
+      cwd,
+      env,
+      input: changes
+        .map(({ from, to }) => (from === null ? `${onto} ${to}\n` : `${from} -- ${onto} ${to}\n`))
+        .join(""),
+    },
+  );
+  const fields = stdout.split("\0");
+  let next = 0;
+  const read = () => {
+    const field = fields[next++];
+    if (field === undefined) throw new Error("Unexpected output from git merge-tree.");
+    return field;
+  };
+  // Each merge is a status, a tree, the conflicted files, and messages. An empty field ends each
+  // list. A message is a count, that many paths, a type, and a text. The messages name every
+  // conflict from the root of the repository. The file list is relative to the current directory
+  // and omits some conflicts, such as a directory that the base split in two.
+  return changes.map(() => {
+    const status = read();
+    const tree = read();
+    while (read() !== "");
+    const conflicts: string[] = [];
+    for (let count = read(); count !== ""; count = read()) {
+      const paths = Array.from({ length: Number(count) }, read);
+      if (read().startsWith("CONFLICT")) conflicts.push(...paths);
+      read();
+    }
+    if (status !== "1" && conflicts.length === 0)
+      throw new Error("Git reported a conflict without a path.");
+    return { tree, conflicts };
+  });
+}
+
+// Names stay in Latin-1, one character per byte, so that two names that are not valid UTF-8 differ.
+interface FileChange {
+  name: string;
+  /** Mode and object on each side. */
+  before: string;
+  after: string;
+}
+
+/** Compares each pair of trees in one Git process, whatever the user's diff settings are. */
+async function compareTrees(
+  cwd: string,
+  pairs: [from: string, to: string][],
+  includes: (path: string) => boolean,
+  env: NodeJS.ProcessEnv = {},
+): Promise<FileChange[][]> {
+  if (pairs.length === 0) return [];
+  const { stdout } = await execa(
+    "git",
+    ["diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--ignore-submodules=none"],
+    {
+      cwd,
+      env,
+      encoding: "latin1",
+      stripFinalNewline: false,
+      input: pairs.map((pair) => `${pair.join(" ")}\n`).join(""),
+    },
+  );
+  const results: FileChange[][] = [];
+  const fields = stdout.split("\0");
+  for (let index = 0; index < fields.length; index++) {
+    // A line with the two trees starts each pair, also when the trees are equal. An entry is its
+    // modes, objects and status, then a path.
+    const starts = fields[index]!.split("\n");
+    const entry = starts.pop()!;
+    for (const _ of starts) results.push([]);
+    if (entry === "") continue;
+    const name = fields[++index]!;
+    if (!includes(Buffer.from(name, "latin1").toString("utf8"))) continue;
+    const [oldMode, newMode, oldObject, newObject] = entry.slice(1).split(" ");
+    results.at(-1)!.push({
+      name,
+      before: `${oldMode} ${oldObject}`,
+      after: `${newMode} ${newObject}`,
+    });
+  }
+  if (results.length !== pairs.length) throw new Error("Unexpected output from git diff-tree.");
+  return results;
+}
+
+async function listFiles(cwd: string, commit: string): Promise<string[]> {
+  const { stdout } = await execa(
+    "git",
+    ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+    { cwd, encoding: "latin1" },
+  );
+  return stdout.split("\0");
+}

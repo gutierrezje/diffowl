@@ -27,6 +27,13 @@ increments that may include backward-compatible features and fixes.
 - Every decision about a finding records the full ID of the commit it was made on.
   `diffowl findings fix --commit` now stores the full commit ID instead of the text you
   typed, and fails if the commit does not exist.
+- `diffowl readiness` no longer asks for a new branch review after a reword, squash,
+  clean rebase, or base move when the branch still makes exactly the change that was
+  reviewed. Unanswered findings and failed or unfinished reviews of the replaced commits
+  still block. The output names the commits that the review read, in
+  `coverage.replayed_from` in JSON, and says when it did not read newer base code.
+  Checking a review against a moved base needs Git 2.40 or later. See the
+  [readiness contract](docs/readiness-contract.md#reviews-that-survive-a-rewrite-or-a-base-move).
 - `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed

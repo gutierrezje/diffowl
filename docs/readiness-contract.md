@@ -16,8 +16,9 @@ terminal and JSON output project the same result.
 
 The base defaults to the same local default-branch resolution used by branch
 reviews. Explicit refs resolve once to immutable commit IDs. No fetch occurs.
-Changing the resolved base invalidates a proof even when the merge base stays
-the same. A readiness query on an unborn branch is an operational error.
+A proof names one resolved base, so query again after the base moves. An earlier
+review [can still cover the branch](#reviews-that-survive-a-rewrite-or-a-base-move).
+A readiness query on an unborn branch is an operational error.
 
 ## Coverage policy
 
@@ -43,21 +44,68 @@ the first-parent chain by its second parent:
   merge covers it.
 - An octopus merge keeps first-parent review scope.
 
-A checkpoint reviewed against an older base carries over to the current base
-only when its base is an ancestor of the current base, the branch has merged
-exactly the current base tip, and the chain from the checkpoint crosses that
-merge with every intervening commit covered. Otherwise a moved base still
-invalidates the checkpoint.
-
 A clean merge's review no longer examines how the two sides combine. Changes
 that merge without textual conflict can still conflict semantically, for
 example a test fixture from one side that lacks a field the other side made
 required. CI and type checking cover that gap for now; impact closure (Plan 030,
 #160) is the intended answer.
 
+### Reviews that survive a rewrite or a base move
+
+A branch review covers a change, not only the commit that held it. After an
+amend, rebase, squash, or base move, readiness checks whether the branch still
+makes exactly the change that the review read. It merges that change onto the
+branch's current merge base, as a rebase would. The review covers a commit on the
+branch's first-parent chain when all of these are true:
+
+- The merge has no conflict in an accepted file.
+- The merged files equal the commit's files, including file modes.
+- The change is not empty.
+
+Only files that the review policy accepts count, so a lockfile can differ or
+conflict. The review must be finished and verified, and must have run under the
+current policy. It becomes the checkpoint at the newest commit where this holds,
+and later commits need coverage as usual. A review whose commit is still in the
+history also covers that commit when it started at the merge base of that commit
+and the current base.
+
+A branch can also return to what a review read by undoing a later fix. The state
+still lists that finding as fixed, so a review does not carry over to a commit
+unless the branch has every fix recorded since that review, at that commit or after
+it. A fix whose record names no full commit ID counts as missing, and so does a fix
+commit that was edited afterwards. The diagnostic names the finding.
+
+Anything else needs a new branch review: an edit made during the rewrite, a
+resolved conflict, or a review that started partway through the branch. So does
+a base that already contains part of the reviewed change in another form.
+
+`coverage.replayed_from` gives the base, merge base, and head commit that the
+checkpoint read. It is present when the base or merge base has changed since, or
+when that head has left the history. If the base or merge base changed, that review
+did not read the newer base code, which is the same gap as after a clean merge of
+the base.
+
+Problems follow the review. While a review covers the branch, every commit it read
+counts as part of the branch's history. Findings and concerns reported on those
+commits block, and so do running, failed, and queued reviews of them, until they
+are answered or replaced as usual. A branch can be rewritten several times, so the
+same holds for later reviews, attempts, and hook reviews of any other commit whose
+whole change the branch still makes exactly, and for findings from [earlier
+versions](#findings-from-rewritten-commits) that still applied to what the review
+read.
+
+Limits:
+
+- Commit reviews do not carry over. A repair that was reviewed on its own needs a
+  review again after a rebase, unless a later branch review includes it.
+- Git must still have the reviewed commits, and their diff's base.
+- A rebase or base move needs Git 2.40 or later. With an older Git, readiness asks
+  for a new branch review and says why. Rewrites that keep the merge base work with
+  any supported Git.
+
 When no chain is complete, report the compatible chain with the fewest uncovered
 commits so the next action does not request already covered work.
-Rebases and rewritten history cannot reuse a disconnected checkpoint. Staged
+Staged
 reviews and isolated commit reviews cannot establish a branch checkpoint.
 
 Coverage records must establish the reviewed input and effective review policy;
@@ -253,8 +301,10 @@ finding, and neither does rewriting the commit it was reported on.
 ### Findings from rewritten commits
 
 An amend, rebase, or squash replaces the reviewed commits, so their findings are
-no longer in the branch's history. Such a finding still blocks when the branch
-still has what it flagged. Every worktree shares the ledger, so the replaced
+no longer in the branch's history. When a branch review of those commits [still
+covers the branch](#reviews-that-survive-a-rewrite-or-a-base-move), its findings
+block as if nothing had been rewritten. Otherwise such a finding still blocks when
+the branch still has what it flagged. Every worktree shares the ledger, so the replaced
 commit can also belong to another branch. Readiness decides from content, in this
 order, and only for unresolved warnings and errors. If a review of the current
 history also reported the finding, that report stands, unless it was informational
@@ -285,8 +335,7 @@ Editing that change, or renaming its files, does. For a merge commit, the review
 change includes what the merge brought in.
 
 When such a finding or concern contributes to a `finding-blocked` result, the
-diagnostic says so and gives each finding's ID and reviewed commit. Coverage is
-unchanged: a rewritten branch still needs a new branch review.
+diagnostic says so and gives each finding's ID and reviewed commit.
 
 Limits:
 
@@ -294,8 +343,8 @@ Limits:
   they stop blocking, because nothing else tells this branch's report from one on
   another branch.
 - Any other edit to the quoted code during a rewrite clears the finding here, even
-  one that does not fix it, such as a formatter that changes quote marks. The new
-  review that the rewrite requires reads the edited code.
+  one that does not fix it, such as a formatter that changes quote marks. A rewrite
+  that edits the change also needs a new review, which reads the edited code.
 - Step 4 compares added and removed lines exactly. A rewrite that also reformats
   most of the change around the quote clears the finding.
 - Code that moved to another file counts as removed unless Git detects a rename.
@@ -361,7 +410,7 @@ successful result.
 | ------------------------------------------------------------------- | ------------------------ | ------------------------------------------- | ---- |
 | State database absent                                               | missing-review           | full branch review                          | 1    |
 | Only staged or commit reviews                                       | incomplete-coverage      | full branch review                          | 1    |
-| Disconnected checkpoint or moved base                               | incompatible-lineage     | full branch review                          | 1    |
+| No branch review read exactly this branch's change                  | incompatible-lineage     | full branch review                          | 1    |
 | Policy differs or historical evidence insufficient                  | incompatible-policy      | full branch review                          | 1    |
 | Branch policy differs from the merge base's and is not acknowledged | policy-changed-on-branch | ask the user to run `diffowl policy accept` | 1    |
 | HEAD advanced with an uncovered repair                              | stale-coverage           | review uncovered change                     | 1    |

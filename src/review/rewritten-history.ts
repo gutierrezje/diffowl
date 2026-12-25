@@ -195,7 +195,11 @@ async function findMergeBase(cwd: string, base: string, commit: string): Promise
   throw new Error(`git merge-base failed: ${result.stderr}`.trim());
 }
 
-async function listChangedPaths(cwd: string, from: string, to: string): Promise<Set<string>> {
+export async function listChangedPaths(
+  cwd: string,
+  from: string,
+  to: string,
+): Promise<Set<string>> {
   const { stdout } = await execa(
     "git",
     ["diff", "--name-only", "-z", "--no-renames", "--no-relative", from, to],
@@ -204,7 +208,7 @@ async function listChangedPaths(cwd: string, from: string, to: string): Promise<
   return new Set(stdout.split("\0").filter(Boolean));
 }
 
-async function listMissingPaths(
+export async function listMissingPaths(
   cwd: string,
   commit: string,
   paths: string[],

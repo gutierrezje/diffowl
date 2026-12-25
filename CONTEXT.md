@@ -31,5 +31,5 @@ _Avoid_: Latest review
 
 **Review lineage**:
 A connected sequence of compatible review evidence for a branch's committed
-changes under one resolved base and review policy.
+changes under one review policy.
 _Avoid_: Session history
