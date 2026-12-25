@@ -51,6 +51,8 @@ increments that may include backward-compatible features and fixes.
   could reach `ready`.
 - `diffowl findings show|fix|dismiss|defer|reopen ""` reports a blank ID. When the project
   had one finding, it used to act on that finding.
+- OpenCode 1 reviews no longer offer the reviewer tools from your MCP servers and plugins.
+  Only file reading and search are available, and `shallow` reviews get no tools.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
   saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
   when Git tracks it. If you committed yours on purpose, choose your backend and model again.

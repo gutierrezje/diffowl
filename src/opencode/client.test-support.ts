@@ -36,8 +36,6 @@ export async function startServer(options: {
       response.write(": connected\n\n");
     } else if (path === "/session") {
       json(response, { id: "session" });
-    } else if (path === "/experimental/tool/ids") {
-      json(response, []);
     } else if (path === "/session/session/prompt_async") {
       let body = "";
       request.setEncoding("utf8");

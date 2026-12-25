@@ -321,14 +321,7 @@ export async function runReview(
   recordTiming(timings, onProgress, "session-create", "OpenCode session creation", sessionStart);
   onProgress?.({ type: "session", message: "Created review session.", sessionId });
 
-  const toolPolicyStart = performance.now();
-  const tools = await buildToolPolicy(
-    {
-      tool: { ids: () => client.tool.ids({ signal }) },
-    },
-    depth,
-  );
-  recordTiming(timings, onProgress, "tool-policy", "OpenCode tool policy", toolPolicyStart);
+  const tools = buildToolPolicy(depth);
 
   // Build the review prompt
   const promptStart = performance.now();

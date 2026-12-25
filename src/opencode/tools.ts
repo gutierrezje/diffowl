@@ -1,18 +1,10 @@
 import { z } from "zod";
 import type { ReviewContextDepth } from "../config.js";
 import type { ReviewOptions } from "../review/types.js";
-import {
-  BoundaryValueSchema,
-  OpenCodePayloadSchema,
-  type OpenCodePayload,
-  type OpenCodePayloadInput,
-} from "./wire.js";
+import { OpenCodePayloadSchema, type OpenCodePayload, type OpenCodePayloadInput } from "./wire.js";
 
-type ToolPolicy = Record<string, boolean>;
 type PermissionResponse = "once" | "always" | "reject";
 
-type ToolIdsResult = z.input<typeof ToolIdsResultSchema>;
-type ToolClient = { tool?: { ids?: () => Promise<ToolIdsResult> } };
 type PermissionClient = {
   postSessionIdPermissionsPermissionId?: (options: {
     path: { id: string; permissionID: string };
@@ -26,26 +18,6 @@ type PermissionClient = {
   };
 };
 
-const ToolIdsResultSchema = z
-  .object({ data: z.array(BoundaryValueSchema).optional() })
-  .passthrough();
-
-const FALLBACK_TOOL_IDS = [
-  "apply_patch",
-  "bash",
-  "edit",
-  "glob",
-  "grep",
-  "question",
-  "read",
-  "skill",
-  "task",
-  "todowrite",
-  "webfetch",
-  "write",
-];
-
-const READ_SEARCH_TOOLS = new Set(["glob", "grep", "read"]);
 const PERMISSION_REPLY_TIMEOUT_MS = 5_000;
 
 export interface PermissionRequest {
@@ -55,39 +27,13 @@ export interface PermissionRequest {
   title?: string;
 }
 
-export async function buildToolPolicy(
-  client: ToolClient,
-  depth: ReviewContextDepth,
-): Promise<ToolPolicy> {
-  const available = new Set(FALLBACK_TOOL_IDS);
-  try {
-    const result = await client.tool?.ids?.();
-    const parsedResult = ToolIdsResultSchema.safeParse(result);
-    if (parsedResult.success) {
-      for (const id of parsedResult.data.data ?? []) {
-        const parsedId = z.string().safeParse(id);
-        if (parsedId.success) {
-          available.add(parsedId.data);
-        }
-      }
-    }
-  } catch {
-    // Fall back to known OpenCode built-ins. Unknown tools remain unavailable by omission.
-  }
-
-  const allowed = allowedToolsForDepth(depth);
-  const policy: ToolPolicy = {};
-  for (const id of available) {
-    policy[id] = allowed.has(id);
-  }
-  return policy;
-}
-
-function allowedToolsForDepth(depth: ReviewContextDepth): Set<string> {
-  if (depth === "shallow") {
-    return new Set();
-  }
-  return READ_SEARCH_TOOLS;
+/**
+ * OpenCode turns each entry into a permission rule, and the last rule that matches a tool wins. The
+ * wildcard comes first so it also covers MCP and plugin tools, which `tool.ids` does not list.
+ */
+export function buildToolPolicy(depth: ReviewContextDepth) {
+  const allowed = depth !== "shallow";
+  return { "*": false, glob: allowed, grep: allowed, read: allowed };
 }
 
 export async function replyToPermissionRequest(

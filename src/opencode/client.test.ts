@@ -377,33 +377,26 @@ describe("resolveReasoningVariant", () => {
 });
 
 describe("buildToolPolicy", () => {
-  const client = {
-    tool: {
-      ids: async () => ({
-        data: ["read", "grep", "glob", "bash", "edit", "write", "apply_patch", "task"],
-      }),
-    },
-  };
+  // OpenCode turns each entry into a permission rule, and the last rule that matches a tool wins.
+  const offered = (policy: Record<string, boolean>, tool: string) =>
+    Object.entries(policy)
+      .reverse()
+      .find(([name]) => name === "*" || name === tool)?.[1] ?? true;
 
-  it("disables all tools in shallow mode", async () => {
-    const policy = await buildToolPolicy(client, "shallow");
+  // The user's MCP and plugin tools can have any name, and OpenCode does not list them.
+  const otherTools = ["bash", "edit", "write", "apply_patch", "task", "webfetch", "github_push"];
 
-    expect(policy["read"]).toBe(false);
-    expect(policy["grep"]).toBe(false);
-    expect(policy["bash"]).toBe(false);
-    expect(policy["write"]).toBe(false);
+  it("disables every tool in shallow mode", () => {
+    const policy = buildToolPolicy("shallow");
+    for (const tool of ["read", "grep", "glob", ...otherTools]) {
+      expect(offered(policy, tool), tool).toBe(false);
+    }
   });
 
-  it("allows only read and search tools in default mode", async () => {
-    const policy = await buildToolPolicy(client, "default");
-
-    expect(policy["read"]).toBe(true);
-    expect(policy["grep"]).toBe(true);
-    expect(policy["glob"]).toBe(true);
-    expect(policy["bash"]).toBe(false);
-    expect(policy["edit"]).toBe(false);
-    expect(policy["write"]).toBe(false);
-    expect(policy["apply_patch"]).toBe(false);
+  it("allows only read and search tools in default mode", () => {
+    const policy = buildToolPolicy("default");
+    for (const tool of ["read", "grep", "glob"]) expect(offered(policy, tool), tool).toBe(true);
+    for (const tool of otherTools) expect(offered(policy, tool), tool).toBe(false);
   });
 });
 
