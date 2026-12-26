@@ -75,7 +75,7 @@ A large text file also prevents readiness when Git's diff hides part of its chan
 
 ## Comparing two reviews
 
-`diffowl review --format json` reports what a review ran with in `review.execution`. A failed, cancelled, or timed-out review reports it in the top-level `execution` of the error document. DiffOwl also saves it with the review in `.diffowl/state.db`.
+`diffowl review --format json` reports what a review ran with in `review.execution`. A failed, cancelled, or timed-out review reports it in the top-level `execution` of the error document. That field is missing when the review ended before DiffOwl began recording it, for example while Git was creating the review checkout. DiffOwl also saves it with the review in `.diffowl/state.db`.
 
 Two reviews ran under the same conditions when all of these match and none is `null`:
 

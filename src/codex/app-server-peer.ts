@@ -415,10 +415,14 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
           const requestMessage = { id, method };
-          write(
-            params === undefined ? requestMessage : { ...requestMessage, params },
-            requestOptions?.onSent,
-          );
+          write(params === undefined ? requestMessage : { ...requestMessage, params }, () => {
+            // This runs outside the promise, where an uncaught error would end the process.
+            try {
+              requestOptions?.onSent?.();
+            } catch (error) {
+              settleReject(error);
+            }
+          });
         } catch (error) {
           pending.delete(id);
           settleReject(error);

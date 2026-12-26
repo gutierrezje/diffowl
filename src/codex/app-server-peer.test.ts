@@ -162,6 +162,22 @@ describe("startAppServerPeer", () => {
     expect(onSent).not.toHaveBeenCalled();
   });
 
+  it("rejects the request when recording that it was sent fails", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: [fixture],
+      env: { MOCK_APP_SERVER_MODE: "immediate" },
+      closeTimeoutMs: 500,
+    });
+    const failure = new Error("database is locked");
+    const onSent = (): void => {
+      throw failure;
+    };
+
+    await expect(peer.request("first", undefined, { onSent })).rejects.toBe(failure);
+    await expect(peer.request("second")).resolves.toEqual({ request: "second" });
+  });
+
   it("rejects RPC errors without affecting another pending request", async () => {
     const peer = startManagedPeer({
       executable: process.execPath,
