@@ -20,7 +20,9 @@ increments that may include backward-compatible features and fixes.
 ### Changed
 
 - DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
-  review there. `diffowl readiness` fails with `invalid telemetry JSON`.
+  review there. `diffowl readiness` fails with `invalid telemetry JSON`. Their reviews and
+  findings commands also fail while a review from this version is running, or after one
+  crashes, until this version runs another review.
   Update every DiffOwl install and hook that uses the same checkout.
 
 ## [0.7.0] - 2026-12-25
