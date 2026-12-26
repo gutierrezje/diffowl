@@ -402,11 +402,14 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
           cleanup();
           reject(cause);
         };
-        const onAbort = (): void => {
+        /** Rejects a request that Codex may still answer. */
+        const abandon = (cause: unknown): void => {
           pending.delete(id);
           ignoredResponseIds.add(id);
-          settleReject(signal?.reason ?? new Error("App Server request aborted."));
+          settleReject(cause);
         };
+        const onAbort = (): void =>
+          abandon(signal?.reason ?? new Error("App Server request aborted."));
         pending.set(id, { method, resolve: settleResolve, reject: settleReject });
         if (signal?.aborted) {
           onAbort();
@@ -420,7 +423,7 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
             try {
               requestOptions?.onSent?.();
             } catch (error) {
-              settleReject(error);
+              abandon(error);
             }
           });
         } catch (error) {

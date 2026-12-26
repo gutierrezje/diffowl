@@ -178,6 +178,24 @@ describe("startAppServerPeer", () => {
     await expect(peer.request("second")).resolves.toEqual({ request: "second" });
   });
 
+  it("ends notifications normally after a request whose sent callback failed", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: ["-e", "process.stdin.resume();"],
+      closeTimeoutMs: 2_000,
+    });
+    const onSent = (): void => {
+      throw new Error("database is locked");
+    };
+
+    await expect(peer.request("unanswered", undefined, { onSent })).rejects.toThrow(
+      "database is locked",
+    );
+    const notification = expect(peer.nextNotification()).resolves.toBeUndefined();
+    await expect(peer.close()).resolves.toMatchObject({ kind: "eof", code: 0 });
+    await notification;
+  });
+
   it("rejects RPC errors without affecting another pending request", async () => {
     const peer = startManagedPeer({
       executable: process.execPath,
