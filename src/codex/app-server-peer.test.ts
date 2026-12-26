@@ -140,27 +140,31 @@ describe("startAppServerPeer", () => {
     expect(onSent).toHaveBeenCalledTimes(1);
   });
 
-  it("does not report a request as sent when the child has stopped reading", async () => {
-    const peer = startManagedPeer({
-      executable: process.execPath,
-      args: [
-        "-e",
-        `require("node:fs").closeSync(0);
-         console.log(JSON.stringify({ method: "stdin-closed" }));
-         setInterval(() => {}, 1_000);`,
-      ],
-      closeTimeoutMs: 500,
-    });
-    await expect(peer.nextNotification()).resolves.toMatchObject({ method: "stdin-closed" });
+  // On Windows, Node reports success without closing stdin, so the child would still accept input.
+  it.skipIf(process.platform === "win32")(
+    "does not report a request as sent when the child has stopped reading",
+    async () => {
+      const peer = startManagedPeer({
+        executable: process.execPath,
+        args: [
+          "-e",
+          `require("node:fs").closeSync(0);
+           console.log(JSON.stringify({ method: "stdin-closed" }));
+           setInterval(() => {}, 1_000);`,
+        ],
+        closeTimeoutMs: 500,
+      });
+      await expect(peer.nextNotification()).resolves.toMatchObject({ method: "stdin-closed" });
 
-    const onSent = vi.fn();
-    const request = expect(peer.request("unread", undefined, { onSent })).rejects.toBeInstanceOf(
-      AppServerPeerError,
-    );
-    await peer.close();
-    await request;
-    expect(onSent).not.toHaveBeenCalled();
-  });
+      const onSent = vi.fn();
+      const request = expect(peer.request("unread", undefined, { onSent })).rejects.toBeInstanceOf(
+        AppServerPeerError,
+      );
+      await peer.close();
+      await request;
+      expect(onSent).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects the request when recording that it was sent fails", async () => {
     const peer = startManagedPeer({
