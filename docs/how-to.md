@@ -281,6 +281,41 @@ The setting is yours alone: it applies to this repository and its worktrees, and
 
 If you also turned on `include-findings`, updates post finding titles and your dismissal reasons without a preview.
 
+## Switch from npm to Homebrew
+
+Remove the npm copies first. Otherwise an older copy can run instead of the Homebrew one, and `brew link` fails if Homebrew's own npm installed it.
+
+1. List every installed copy:
+
+   ```bash
+   which -a diffowl
+   ```
+
+2. Remove the copy that Homebrew's npm installed. Use the full path, because plain `npm` can belong to nvm or another Node:
+
+   ```bash
+   "$(brew --prefix)/bin/npm" uninstall --global diffowl
+   ```
+
+   Remove any other copies with the `npm` in the same directory as each one.
+
+3. Install DiffOwl:
+
+   ```bash
+   brew install gutierrezje/tap/diffowl
+   ```
+
+   Homebrew asks you to trust the formula the first time. Use the full name, because `brew install diffowl` fails until you trust it.
+
+4. In each repository, reinstall the hooks you use:
+
+   ```bash
+   diffowl hook install
+   diffowl agent-hook install --client claude
+   ```
+
+Your reviews, findings, and settings stay in each repository. To update later, run `brew upgrade gutierrezje/tap/diffowl`. The hooks keep working after an upgrade.
+
 ## Use DiffOwl in scripts and CI
 
 To read a review from a script, ask for the versioned JSON document:
