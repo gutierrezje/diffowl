@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { UNKNOWN_REVIEW_EXECUTION_EVIDENCE } from "./execution-evidence.js";
 import {
   createReviewExecutionTelemetry,
   finishPersistedReviewExecutionTelemetry,
@@ -216,6 +217,14 @@ describe("review execution telemetry", () => {
     });
 
     expect(parsed.provider.window).toEqual({ kind: "closed" });
+  });
+
+  it("loads telemetry recorded before evidence existed with every fact unknown", () => {
+    const { evidence: _evidence, ...legacy } = createReviewExecutionTelemetry().snapshot();
+
+    expect(ReviewExecutionTelemetrySchema.parse(legacy).evidence).toEqual(
+      UNKNOWN_REVIEW_EXECUTION_EVIDENCE,
+    );
   });
 
   it("totals repeated phase spans when selecting the slowest phase", () => {

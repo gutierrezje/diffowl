@@ -7,6 +7,24 @@ increments that may include backward-compatible features and fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `diffowl review --format json` now reports what a review ran with in
+  `review.execution.evidence`, so you can tell whether two reviews are comparable. Codex
+  reviews record the Codex and adapter versions, a hash of the prompt, the review policy
+  hash, the number of attempts and which one was accepted, and token usage. Failed,
+  cancelled, and timed-out reviews keep what was observed before they ended. Other backends
+  record only the policy hash so far. Unknown facts are `null`. The execution's
+  `schema_version` is now 6. See [Comparing two reviews](docs/reference.md#comparing-two-reviews).
+
+### Changed
+
+- DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
+  review there. `diffowl readiness` fails with `invalid telemetry JSON`. Their reviews and
+  findings commands also fail while a review from this version is running, or after one
+  crashes, until this version runs another review.
+  Update every DiffOwl install and hook that uses the same checkout.
+
 ## [0.7.0] - 2026-12-25
 
 DiffOwl can now show its review on your GitHub pull request and keep it current. It also supports

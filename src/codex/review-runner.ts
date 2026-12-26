@@ -260,7 +260,8 @@ export class CodexReviewCancelledError extends ReviewCancelledError {
 type TokenUsageTotal = {
   inputTokens: number;
   cachedInputTokens: number;
-  cacheWriteInputTokens: number;
+  /** `null` when Codex omits it. */
+  cacheWriteInputTokens: number | null;
   outputTokens: number;
   reasoningOutputTokens: number;
 };
@@ -342,6 +343,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   const reader = new NotificationReader(
     peer,
     input.abortReconciliation ?? DEFAULT_ABORT_RECONCILIATION,
+    (notification) => {
+      if (notification.method !== "thread/tokenUsage/updated") return;
+      const event = parseMarkerEvent(notification);
+      if (event?.kind === "usage" && event.threadId === threadId)
+        recordUsage(input.onTelemetry, event.total);
+    },
   );
   let close: AppServerCloseResult | undefined;
   let failure: ThrownValue | undefined;
@@ -378,6 +385,8 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
   const promptSha256 = sha256(prompts.user);
   const localContextSha256 = sha256(input.localContext ?? "");
   const developerInstructionsSha256 = sha256(developerInstructions);
+  // Codex is asked with both, so reviews that differ in either one must not look comparable.
+  const submittedPromptSha256 = sha256(JSON.stringify([developerInstructions, prompts.user]));
   const timed = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
     const started = performance.now();
     try {
@@ -610,7 +619,23 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
       try {
         input.onTelemetry?.({ type: "phase", phase: "turn-start", attempt: turnNumber });
         turnId = await timed("turn-start", () =>
-          startTurn(peer, executionInput, threadId, prompt, deadline, events, capabilities.variant),
+          startTurn(
+            peer,
+            executionInput,
+            threadId,
+            prompt,
+            deadline,
+            events,
+            capabilities.variant,
+            () =>
+              input.onTelemetry?.({
+                type: "evidence",
+                evidence: {
+                  promptSha256: submittedPromptSha256,
+                  structuredOutput: { attempts: turnNumber, acceptedAttempt: null },
+                },
+              }),
+          ),
         );
       } catch (error) {
         await checkRepositoryAfterTurn(ensureThrownValue(error));
@@ -671,6 +696,12 @@ export async function executeCodexReview(input: CodexReviewInput): Promise<Codex
         switch (decision.kind) {
           case "accept":
             input.onTelemetry?.({ type: "validation", outcome: "accepted" });
+            input.onTelemetry?.({
+              type: "evidence",
+              evidence: {
+                structuredOutput: { attempts: turnNumber, acceptedAttempt: turnNumber },
+              },
+            });
             validationAttempts.push({ turnId, outcome: "accepted", issues: [] });
             report = decision.report;
             break;
@@ -924,6 +955,7 @@ async function startTurn(
   deadline: number,
   events: string[],
   reasoningVariant: string | undefined,
+  onSent: () => void,
 ): Promise<string> {
   const baseParams = {
     threadId,
@@ -946,6 +978,7 @@ async function startTurn(
       deadline,
       "turn/start",
       input.signal,
+      onSent,
     );
   } catch (error) {
     const tooLarge =
@@ -1099,6 +1132,20 @@ function recordToolActivity(onTelemetry: CodexReviewInput["onTelemetry"], attemp
   onTelemetry?.({ type: "activity", activity: "tool" });
 }
 
+/** Codex reports the thread's running total, so the latest report covers every attempt. */
+function recordUsage(onTelemetry: CodexReviewInput["onTelemetry"], total: TokenUsageTotal): void {
+  const { tokens, cost } = mapUsage(total);
+  onTelemetry?.({
+    type: "evidence",
+    evidence: {
+      usage: {
+        tokens: { ...tokens, cache: { ...tokens.cache, write: total.cacheWriteInputTokens } },
+        cost,
+      },
+    },
+  });
+}
+
 async function interruptTurn(
   peer: AppServerPeer,
   reader: NotificationReader,
@@ -1142,6 +1189,7 @@ function requestWithin(
   deadline: number,
   phase: string,
   signal?: AbortSignal,
+  onSent?: () => void,
 ): Promise<CodexJsonValue | undefined> {
   if (signal?.aborted) {
     return Promise.reject(new ReviewCancelledError("Review cancelled by user."));
@@ -1153,7 +1201,7 @@ function requestWithin(
   const cancel = (): void =>
     controller.abort(new ReviewCancelledError("Review cancelled by user."));
   signal?.addEventListener("abort", cancel, { once: true });
-  return peer.request(method, params, { signal: controller.signal }).finally(() => {
+  return peer.request(method, params, { signal: controller.signal, onSent }).finally(() => {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
   });
@@ -1350,7 +1398,7 @@ function mapUsage(total: TokenUsageTotal): ReviewUsage {
       input: total.inputTokens,
       output: total.outputTokens,
       reasoning: total.reasoningOutputTokens,
-      cache: { read: total.cachedInputTokens, write: total.cacheWriteInputTokens },
+      cache: { read: total.cachedInputTokens, write: total.cacheWriteInputTokens ?? 0 },
     },
     cost: null,
   };
@@ -1395,8 +1443,8 @@ function requiredNumber(value: CodexJsonObject, key: string, context: string): n
   return result;
 }
 
-function optionalNumber(value: CodexJsonObject, key: string, context: string): number {
-  if (value[key] === undefined) return 0;
+function optionalNumber(value: CodexJsonObject, key: string, context: string): number | null {
+  if (value[key] === undefined) return null;
   return requiredNumber(value, key, context);
 }
 
@@ -1452,6 +1500,8 @@ class NotificationReader {
   constructor(
     private readonly peer: AppServerPeer,
     private readonly abortReconciliation: AbortReconciliationWindow,
+    /** Sees each notification as it arrives, even one that no caller goes on to read. */
+    private readonly onNotification: (notification: AppServerNotification) => void,
   ) {
     void this.pump();
   }
@@ -1532,6 +1582,7 @@ class NotificationReader {
           for (const waiter of this.waiters.splice(0)) waiter.resolve(undefined);
           return;
         }
+        this.onNotification(notification);
         const waiter = this.waiters.shift();
         if (waiter === undefined) this.queue.push(notification);
         else waiter.resolve(notification);

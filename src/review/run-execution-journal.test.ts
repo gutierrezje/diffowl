@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runReviewPipeline } from "./run.js";
+import { getReviewFailureExecution, runReviewPipeline } from "./run.js";
 import { codeFile, makeDeps, makeSnapshot, skipInput } from "./run.test-support.js";
 
 describe("runReviewPipeline execution journal", () => {
@@ -70,5 +70,9 @@ describe("runReviewPipeline execution journal", () => {
     );
     expect(deps.journal.close).toHaveBeenCalledOnce();
     expect(deps.executor.execute).not.toHaveBeenCalled();
+    expect(getReviewFailureExecution(contextError)?.telemetry?.evidence).toMatchObject({
+      policySha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      promptSha256: null,
+    });
   });
 });
