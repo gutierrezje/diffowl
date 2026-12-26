@@ -422,7 +422,7 @@ publishCmd
     }
   });
 
-/** DiffOwl 0.7.0 rejects a preference file with publishing choices, so its hook would not review. */
+/** Builds from before 0.7.0's release can reject publishing choices, so their hook would not review. */
 async function warnAboutStaleReviewHook(): Promise<void> {
   const { installed, stale } = await checkHookStale();
   if (installed && stale) {

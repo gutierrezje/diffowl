@@ -246,14 +246,14 @@ Two choices are saved in your [local preferences](#local-preferences). Both are 
 
 - **Which pull request.** An update needs one open pull request whose head is your local `HEAD`. After a push, DiffOwl looks for it for five minutes. If you open it later, the next event finds it. An update covers the branch that is checked out when it runs. If the repository has projects in subfolders, a push updates from the project whose review or finding last changed in that worktree.
 - **First comment.** DiffOwl posts one only on a pull request you opened, after a finished review of the branch, and it only counts findings. If you delete the comment, the next update posts another.
-- **Findings.** With `include-findings` on, later updates refresh the findings list. Otherwise they leave a list you posted as it was, under the commit it describes, and update only the summary. A finding verified as pre-existing needs a person's confirmation on a public repository, so an update there never lists findings while there is one. DiffOwl cannot keep a list that 0.7.0 posted while it updates the summary, so it leaves that whole comment alone until you turn `include-findings` on or run `diffowl publish` once.
+- **Findings.** With `include-findings` on, later updates refresh the findings list. Otherwise they leave a list you posted as it was, under the commit it describes, and update only the summary. A finding verified as pre-existing needs a person's confirmation on a public repository, so an update there never lists findings while there is one.
 - **Uncommitted changes.** When a finding changes status and the checkout has uncommitted changes, updates wait until you push a new commit or the checkout is clean. The comment could otherwise call a finding fixed before the fix is on the pull request.
 - **Base branch.** If your checkout does not have the tip of the base branch, the update fetches that commit and moves no branch.
 - **Failures.** They go to `.diffowl/hook.log`. They never start a review, or block a commit, a push, or another command.
 
 The pre-push section runs before your own checks and does not affect their result. DiffOwl refuses to add it to a pre-push hook that is not a shell script, or to one that Git ignores because it is not executable. `diffowl publish auto off` removes the section, and `diffowl hook install` refreshes it. If `core.hooksPath` names a directory outside the repository, `diffowl publish auto off` leaves the section there, because other repositories can share it. With Husky, commit the change to `.husky/pre-push`. It does nothing for teammates who have not turned updates on, so `diffowl publish auto off` leaves it there and removes only the launcher in your Git directory.
 
-DiffOwl 0.7.0 cannot read preferences that contain these choices, and its reviews fail. Update every install and hook that uses the repository before you turn one on.
+DiffOwl 0.6.0 and older do not read these choices, so they never update the comment. Update every install and hook that uses the repository before you turn one on.
 
 ## Project configuration
 
