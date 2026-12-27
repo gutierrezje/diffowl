@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
+import packageJson from "../package.json" with { type: "json" };
 import { windowsSystemTool } from "./opencode/windows-tools.js";
 import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
@@ -79,8 +80,9 @@ const CliErrorDocumentSchema = z.object({
   error: z.object({ message: z.string() }),
   execution: z
     .object({
-      schema_version: z.literal(5),
+      schema_version: z.literal(6),
       terminal_outcome: z.string(),
+      evidence: z.json(),
       telemetry: z.object({
         schema_version: z.literal(1),
         terminal: z.object({ outcome: z.string(), phase: z.string().nullable() }),
@@ -1511,7 +1513,7 @@ describe("diffowl CLI", () => {
         effective_model: "gpt-5-codex",
         session_id: "thread-1",
         execution: {
-          schema_version: 5,
+          schema_version: 6,
           cohort_id: null,
           reviewer_id: "single",
           role: "single",
@@ -1522,6 +1524,17 @@ describe("diffowl CLI", () => {
           reasoning_effort: null,
           session_id: "thread-1",
           terminal_outcome: "completed",
+          evidence: {
+            runtime_version: "0.147.0",
+            adapter_version: packageJson.version,
+            prompt_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            structured_output: { attempts: 1, accepted_attempt: 1 },
+            usage: {
+              tokens: { input: 100, output: 200, reasoning: 19, cache: { read: 10, write: 2 } },
+              cost: null,
+            },
+          },
           telemetry: expect.objectContaining({
             schema_version: 1,
             terminal: expect.objectContaining({ outcome: "completed" }),
@@ -1596,6 +1609,60 @@ describe("diffowl CLI", () => {
       const closedResult = await closed;
       expect(closedResult.stderr).not.toContain("EPIPE");
       expect(closedResult.exitCode).toBe(0);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shows whether two Codex reviews of one commit ran under the same conditions",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-evidence-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n.diffowl.yml\n", "utf8");
+      await mkdir(join(repo, "src"));
+      await writeFile(join(repo, "src/app.ts"), "export const value = 1;\n", "utf8");
+      await commitAll(repo, "initial");
+      await writeFile(join(repo, "src/app.ts"), "export const value = 2;\n", "utf8");
+      await commitAll(repo, "change");
+      const executable = await createMockCodexExecutable();
+      const reviewEvidence = async () => {
+        const { stdout } = await execa(
+          process.execPath,
+          [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex", "--format", "json"],
+          {
+            cwd: repo,
+            env: {
+              DIFFOWL_CODEX_EXECUTABLE: executable,
+              MOCK_APP_SERVER_MODE: "spike-marker",
+              MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+            },
+          },
+        );
+        return z
+          .object({
+            prompt_sha256: z.string(),
+            policy_sha256: z.string(),
+          })
+          .parse(
+            z
+              .object({ review: z.object({ execution: z.object({ evidence: z.json() }) }) })
+              .parse(JSON.parse(stdout)).review.execution.evidence,
+          );
+      };
+
+      const first = await reviewEvidence();
+      expect(await reviewEvidence()).toEqual(first);
+
+      const configPath = join(repo, ".diffowl.yml");
+      const config = await readFile(configPath, "utf8");
+      expect(config).toContain("rules: []");
+      await writeFile(
+        configPath,
+        config.replace("rules: []", "rules: [Flag hardcoded secrets.]"),
+        "utf8",
+      );
+      const changedRules = await reviewEvidence();
+      expect(changedRules.prompt_sha256).not.toBe(first.prompt_sha256);
+      expect(changedRules.policy_sha256).not.toBe(first.policy_sha256);
     },
     30_000,
   );
@@ -1821,8 +1888,27 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       expect(result.exitCode).toBe(suspendWon ? 146 : 130);
       expect(document.error.message).toContain(`Ctrl+${suspendWon ? "Z" : "C"}`);
       expect(document.execution).toMatchObject({
-        schema_version: 5,
+        schema_version: 6,
         terminal_outcome: "cancelled",
+        // Only the Codex adapter reports what it observed. DiffOwl knows its own policy.
+        evidence:
+          backend === "codex"
+            ? {
+                runtime_version: "0.147.0",
+                adapter_version: packageJson.version,
+                prompt_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                structured_output: { attempts: 1, accepted_attempt: null },
+                usage: { tokens: { input: 100, output: 7 } },
+              }
+            : {
+                runtime_version: null,
+                adapter_version: null,
+                prompt_sha256: null,
+                policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                structured_output: { attempts: null, accepted_attempt: null },
+                usage: null,
+              },
         telemetry: {
           schema_version: 1,
           terminal: { outcome: "cancelled", phase: expect.any(String) },
@@ -1901,6 +1987,11 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       expect(active.document.error.message).toContain("last provider activity");
       expect(silent.document.execution).toMatchObject({
         terminal_outcome: "timed-out",
+        evidence: {
+          runtime_version: "0.147.0",
+          structured_output: { attempts: 1, accepted_attempt: null },
+          usage: null,
+        },
         telemetry: {
           terminal: { outcome: "timed-out", phase: "provider-work" },
           activity: { status: "silent", count: 0, last_at: null },
@@ -1908,6 +1999,11 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       });
       expect(active.document.execution).toMatchObject({
         terminal_outcome: "timed-out",
+        evidence: {
+          runtime_version: "0.147.0",
+          structured_output: { attempts: 1, accepted_attempt: null },
+          usage: null,
+        },
         telemetry: {
           terminal: { outcome: "timed-out", phase: "provider-work" },
           activity: { status: "active", count: expect.any(Number), last_at: expect.any(String) },

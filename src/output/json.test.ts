@@ -11,6 +11,7 @@ import type { BuildReviewJsonInput } from "./json.js";
 import type { PersistReviewRunResult } from "../state/persist.js";
 import type { PersistedObservation, ReviewExecutionRecord, ReviewRecord } from "../state/types.js";
 import type { ReviewFinding } from "../review/types.js";
+import type { ReviewExecutionEvidence } from "../review/execution-evidence.js";
 import { createReviewExecutionTelemetry } from "../review/execution-telemetry.js";
 import {
   ReviewExecutionIdSchema,
@@ -287,7 +288,17 @@ describe("buildReviewJsonDocument", () => {
   });
 
   it("renders versioned execution telemetry without provider payloads", () => {
-    const execution = telemetryExecution();
+    const execution = telemetryExecution({
+      runtimeVersion: "0.147.0",
+      adapterVersion: "0.6.0",
+      promptSha256: "a".repeat(64),
+      policySha256: "b".repeat(64),
+      structuredOutput: { attempts: 2, acceptedAttempt: 2 },
+      usage: {
+        tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: null } },
+        cost: null,
+      },
+    });
     const document = buildDocument({
       review,
       persisted: { ...persisted, execution },
@@ -297,8 +308,19 @@ describe("buildReviewJsonDocument", () => {
     });
 
     expect(document.review.execution).toMatchObject({
-      schema_version: 5,
+      schema_version: 6,
       terminal_outcome: "completed",
+      evidence: {
+        runtime_version: "0.147.0",
+        adapter_version: "0.6.0",
+        prompt_sha256: "a".repeat(64),
+        policy_sha256: "b".repeat(64),
+        structured_output: { attempts: 2, accepted_attempt: 2 },
+        usage: {
+          tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: null } },
+          cost: null,
+        },
+      },
       telemetry: {
         schema_version: 1,
         active_phase: "completion",
@@ -319,7 +341,6 @@ describe("buildReviewJsonDocument", () => {
         validation: { attempts: 0, repairs: 0 },
       },
     });
-    expect(JSON.stringify(document.review.execution)).not.toContain("prompt");
     expect(JSON.stringify(document.review.execution)).not.toContain("payload");
   });
 
@@ -715,7 +736,15 @@ describe("renderJsonErrorDocument", () => {
       schema_version: 10,
       error: { message: "Review failed." },
       execution: {
-        schema_version: 5,
+        schema_version: 6,
+        evidence: {
+          runtime_version: null,
+          adapter_version: null,
+          prompt_sha256: null,
+          policy_sha256: null,
+          structured_output: { attempts: null, accepted_attempt: null },
+          usage: null,
+        },
         telemetry: {
           schema_version: 1,
           terminal: { outcome: "completed" },
@@ -725,8 +754,11 @@ describe("renderJsonErrorDocument", () => {
   });
 });
 
-function telemetryExecution(): ReviewExecutionRecord {
+function telemetryExecution(
+  evidence: Partial<ReviewExecutionEvidence> = {},
+): ReviewExecutionRecord {
   const telemetry = createReviewExecutionTelemetry();
+  telemetry.record({ type: "evidence", evidence });
   telemetry.record({ type: "phase", phase: "context-build" });
   telemetry.record({ type: "phase", phase: "completion" });
   telemetry.record({ type: "terminal", outcome: "completed" });

@@ -201,6 +201,8 @@ async function runReviewInCheckout(
       ? null
       : await deps.readReviewCheckout(directory, { disposable });
   const executionTelemetry = createReviewExecutionTelemetry();
+  const policySha256 = reviewPolicySha256(input.config, input.depth);
+  executionTelemetry.record({ type: "evidence", evidence: { policySha256 } });
   executionTelemetry.record({ type: "phase", phase: "context-build" });
   const { executor } = input;
   const executionJournal = await deps.startReviewExecutionJournal(input.diffOwlDir, {
@@ -256,7 +258,12 @@ async function runReviewInCheckout(
       throw new ReviewInputTooLargeError(inputChars, REVIEW_INPUT_LIMIT_CHARS);
     }
   } catch (error) {
-    finishFailedExecutionJournal(executionJournal, executor, null, input.onWarning);
+    finishFailedExecutionJournal(
+      executionJournal,
+      executor,
+      ReviewExecutionFailureSchema.safeParse(error).data,
+      input.onWarning,
+    );
     throw error;
   }
   executionJournal.record({ type: "phase", phase: "protocol-check" });
@@ -292,11 +299,10 @@ async function runReviewInCheckout(
     execution = await executor.execute(executorOptions);
     if (input.signal?.aborted) throw new ReviewCancelledError("Review cancelled by user.");
   } catch (error) {
-    const parsedFailure = ReviewExecutionFailureSchema.safeParse(error);
     finishFailedExecutionJournal(
       executionJournal,
       executor,
-      parsedFailure.success ? parsedFailure.data : null,
+      ReviewExecutionFailureSchema.safeParse(error).data,
       input.onWarning,
     );
     throw error;
@@ -365,7 +371,7 @@ async function runReviewInCheckout(
       input.onWarning?.(diagnostic);
     }
     coverage = {
-      policySha256: reviewPolicySha256(input.config, input.depth),
+      policySha256,
       inputVerified:
         checkoutBefore.status === "" &&
         checkoutAfter?.status === "" &&
@@ -399,11 +405,10 @@ async function runReviewInCheckout(
   try {
     persisted = await deps.persistCanonicalReview(input.diffOwlDir, persistInput);
   } catch (error) {
-    const parsedFailure = ReviewExecutionFailureSchema.safeParse(error);
     finishFailedExecutionJournal(
       executionJournal,
       executor,
-      parsedFailure.success ? parsedFailure.data : null,
+      ReviewExecutionFailureSchema.safeParse(error).data,
       input.onWarning,
     );
     throw error;
@@ -465,7 +470,7 @@ async function runReviewInCheckout(
 function finishFailedExecutionJournal(
   journal: ReviewExecutionJournal,
   executor: AssignedReviewExecutor,
-  failure: ReviewExecutionFailure | null,
+  failure: ReviewExecutionFailure | undefined,
   onWarning: ReviewPipelineInput["onWarning"],
 ): void {
   const terminalOutcome = failure?.terminalOutcome ?? "failed";
@@ -473,7 +478,7 @@ function finishFailedExecutionJournal(
     const execution = journal.finish(
       createFailedReviewExecutionProvenance(executor.assignment, terminalOutcome),
     );
-    if (failure !== null) failureExecutionStore.set(failure.cause, execution);
+    if (failure !== undefined) failureExecutionStore.set(failure.cause, execution);
     if (failure?.cause instanceof ReviewTimeoutError && execution.telemetry !== null) {
       failure.cause.message = formatReviewTimeoutMessage(
         failure.cause.message,
