@@ -1,0 +1,21 @@
+{
+  "id": "B13",
+  "category": "bug",
+  "language": "typescript",
+  "description": "An invalid --min-confidence value silently disables filtering. Backticks in evidence can break the Markdown code span.",
+  "source": {
+    "kind": "history",
+    "commit": "80ef4c2b67b9c98cd8cd5ffeb66c566b8aacc8c5"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/cli.ts",
+      "line": 151
+    },
+    {
+      "file": "src/review/formatter.ts",
+      "line": 28
+    }
+  ]
+}

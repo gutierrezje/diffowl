@@ -1,0 +1,17 @@
+{
+  "id": "B10",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The documentation filename check matches code files such as README.ts, so skip_doc_only can suppress a code review.",
+  "source": {
+    "kind": "history",
+    "commit": "13c0b3b7021a01115df0b9e3ecde7b79ba270bfa"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/git/diff.ts",
+      "line": 299
+    }
+  ]
+}

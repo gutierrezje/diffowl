@@ -1,0 +1,21 @@
+{
+  "id": "B23",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The chat picker prompts even when input or output lacks a terminal. On Windows, a slash-only suffix check can list latest.md alongside the same timestamped report.",
+  "source": {
+    "kind": "history",
+    "commit": "df88675cb08a0eb8e3b91b39a9bef466cbf6a597"
+  },
+  "tags": ["holdout"],
+  "expected": [
+    {
+      "file": "src/cli.ts",
+      "line": 369
+    },
+    {
+      "file": "src/review/report-path.ts",
+      "line": 25
+    }
+  ]
+}

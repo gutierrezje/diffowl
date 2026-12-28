@@ -1,0 +1,17 @@
+{
+  "id": "B04",
+  "category": "bug",
+  "language": "typescript",
+  "description": "Dropping missing values independently in each run lets the two averages cover different cases.",
+  "source": {
+    "kind": "history",
+    "commit": "898100bbdce30bcf58dd28c0dcf13b94949c1b13"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/eval/delta.ts",
+      "line": 64
+    }
+  ]
+}

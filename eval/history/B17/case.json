@@ -1,0 +1,17 @@
+{
+  "id": "B17",
+  "category": "bug",
+  "language": "typescript",
+  "description": "The comparison uses overall recall for mixed cases, so replacing a required hit with an optional hit can hide a regression.",
+  "source": {
+    "kind": "history",
+    "commit": "b25ea6631f0ba967d298fd4274fc5bcd30a86793"
+  },
+  "tags": ["holdout"],
+  "expected": [
+    {
+      "file": "src/eval/compare.ts",
+      "line": 268
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "B09",
+  "category": "bug",
+  "language": "typescript",
+  "description": "Comparing a full path against bare lockfile names lets packages/a/pnpm-lock.yaml into the review context.",
+  "source": {
+    "kind": "history",
+    "commit": "ed580a2942915085f5d52af55d47453e05da454a"
+  },
+  "tags": ["development"],
+  "expected": [
+    {
+      "file": "src/review/context.ts",
+      "line": 370
+    }
+  ]
+}

@@ -1,6 +1,23 @@
 {
-  "version": "90c30ff442d5cd166e4d96770004b00bdcbbdb10475a4138e4c2deaca2331dbf",
-  "cases": [],
+  "version": "c0efaf9aa6583e67a7bfd3a6f453fcf19f1411b05faf44b8b994668a8665daa8",
+  "cases": [
+    "B01",
+    "B02",
+    "B04",
+    "B05",
+    "B07",
+    "B09",
+    "B10",
+    "B11",
+    "B12",
+    "B13",
+    "B16",
+    "B17",
+    "B18",
+    "B19",
+    "B23",
+    "W01"
+  ],
   "frozen_at": "2026-12-25",
-  "notes": "History cases and review settings in eval/history. Cases enter the suite after labeling."
+  "notes": "DiffOwl history cases and review settings. Use only cases tagged development for tuning."
 }
