@@ -1137,7 +1137,7 @@
           <div class="h2">Install. Init. <strong>Review.</strong></div>
           <p class="lede">
             You need Node.js 22.14.0 or newer, a Git repository with at least one commit, and one
-            review backend that is installed and signed in.
+            review backend that is installed and signed in. Homebrew installs Node for you.
           </p>
           <div class="qs">
             <div class="term">
@@ -1148,6 +1148,11 @@
               <div class="term-body">
                 <div class="o"># install DiffOwl</div>
                 <div><span class="p">$</span> <span class="c">npm install -g diffowl</span></div>
+                <div class="o"># or use Homebrew</div>
+                <div>
+                  <span class="p">$</span>
+                  <span class="c">brew install gutierrezje/tap/diffowl</span>
+                </div>
                 <div class="o"># in your repo, pick a model</div>
                 <div><span class="p">$</span> <span class="c">diffowl init</span></div>
                 <div class="o"># review the last commit</div>
@@ -1301,7 +1306,7 @@
                 </tr>
                 <tr>
                   <td>Posts pull-request comments</td>
-                  <td class="us" data-label="DiffOwl">Only when you publish</td>
+                  <td class="us" data-label="DiffOwl">Only if you ask it to</td>
                   <td data-label="Hosted bots"><span class="y"></span>Yes</td>
                   <td data-label="Agent self-review"><span class="n"></span>No</td>
                 </tr>
@@ -1310,9 +1315,9 @@
           </div>
           <p class="cmp-note">
             A hosted bot comments on your pull request. DiffOwl posts a summary there only when you
-            run <code>diffowl publish</code>, and it does not change your code. It stores findings
-            in your checkout. It reviews any text diff and extracts changed declarations in Python,
-            Go, Rust, Java, JavaScript, and TypeScript.
+            run <code>diffowl publish</code> or turn on automatic updates, and it does not change
+            your code. It stores findings in your checkout. It reviews any text diff and extracts
+            changed declarations in Python, Go, Rust, Java, JavaScript, and TypeScript.
           </p>
         </div>
       </section>

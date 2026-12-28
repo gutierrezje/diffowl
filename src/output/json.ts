@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ReviewFinding, ReviewTiming, ReviewUsage } from "../review/types.js";
 import type { ReviewSelection } from "../review/backend-selection.js";
+import type { ReviewExecutionEvidence } from "../review/execution-evidence.js";
 import type { ReviewExecutionTelemetry } from "../review/execution-telemetry.js";
 import type {
   LegacyReviewInputIdentity,
@@ -35,7 +36,7 @@ export interface ReviewJsonErrorDocument {
   error: {
     message: string;
   };
-  execution?: ReviewJsonExecutionV5;
+  execution?: ReviewJsonExecutionV6;
 }
 
 export type ReviewJsonClassification = ObservationClassification | "untracked";
@@ -184,12 +185,26 @@ export interface ReviewJsonExecutionTelemetryV1 {
   };
 }
 
-export interface ReviewJsonExecutionV5 extends Omit<
+/** What the execution ran with. `null` marks a fact that DiffOwl did not observe. */
+export interface ReviewJsonExecutionEvidence {
+  runtime_version: string | null;
+  adapter_version: string | null;
+  prompt_sha256: string | null;
+  policy_sha256: string | null;
+  structured_output: {
+    attempts: number | null;
+    accepted_attempt: number | null;
+  };
+  usage: ReviewExecutionEvidence["usage"];
+}
+
+export interface ReviewJsonExecutionV6 extends Omit<
   ReviewJsonExecutionV4,
   "schema_version" | "context_manifest_sha256"
 > {
-  schema_version: 5;
+  schema_version: 6;
   context_manifest_sha256: string | null;
+  evidence: ReviewJsonExecutionEvidence;
   telemetry: ReviewJsonExecutionTelemetryV1;
 }
 
@@ -216,7 +231,7 @@ export interface ReviewJsonDocumentV10 {
       | ReviewJsonExecutionV2
       | ReviewJsonExecutionV3
       | ReviewJsonExecutionV4
-      | ReviewJsonExecutionV5
+      | ReviewJsonExecutionV6
       | null;
     reasoning: ReviewRecord["reasoning"];
     depth: string;
@@ -337,8 +352,8 @@ export function renderJsonErrorDocument(
   };
   if (execution?.telemetry !== null && execution?.telemetry !== undefined) {
     const mappedExecution = mapJsonExecution(execution);
-    if (mappedExecution.schema_version !== 5) {
-      throw new Error("Telemetry-bearing execution did not map to JSON execution schema 5.");
+    if (mappedExecution.schema_version !== 6) {
+      throw new Error("Telemetry-bearing execution did not map to JSON execution schema 6.");
     }
     document.execution = mappedExecution;
   }
@@ -356,7 +371,7 @@ function mapJsonExecution(
   | ReviewJsonExecutionV2
   | ReviewJsonExecutionV3
   | ReviewJsonExecutionV4
-  | ReviewJsonExecutionV5 {
+  | ReviewJsonExecutionV6 {
   const common = {
     cohort_id: execution.cohortId,
     reviewer_id: execution.reviewerId,
@@ -392,9 +407,10 @@ function mapJsonExecution(
   if ("telemetry" in execution && execution.telemetry !== null) {
     return {
       ...common,
-      schema_version: 5,
+      schema_version: 6,
       input: mapJsonInputIdentity(execution.input),
       context_manifest_sha256: execution.contextManifestSha256,
+      evidence: mapJsonExecutionEvidence(execution.telemetry.evidence),
       telemetry: mapJsonExecutionTelemetry(execution.telemetry),
     };
   }
@@ -406,6 +422,20 @@ function mapJsonExecution(
     schema_version: execution.schemaVersion,
     input: mapJsonInputIdentity(execution.input),
     context_manifest_sha256: execution.contextManifestSha256,
+  };
+}
+
+function mapJsonExecutionEvidence(evidence: ReviewExecutionEvidence): ReviewJsonExecutionEvidence {
+  return {
+    runtime_version: evidence.runtimeVersion,
+    adapter_version: evidence.adapterVersion,
+    prompt_sha256: evidence.promptSha256,
+    policy_sha256: evidence.policySha256,
+    structured_output: {
+      attempts: evidence.structuredOutput.attempts,
+      accepted_attempt: evidence.structuredOutput.acceptedAttempt,
+    },
+    usage: evidence.usage,
   };
 }
 
