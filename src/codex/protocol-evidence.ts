@@ -13,6 +13,8 @@ export type ProtocolEvidenceOptions = {
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Called with the bare CLI version once it is known, before the slower schema checks. */
+  onVersion?: (version: string) => void;
 };
 
 export type CodexProtocolEvidence = {
@@ -349,6 +351,7 @@ export async function inspectCodexProtocol(
         "protocol-incompatible",
         "Codex CLI returned an invalid version.",
       );
+    options.onVersion?.(version.slice("codex-cli ".length));
     throwIfCancelled(options.signal, "generate-ts");
     const typesRoot = join(outputRoot, "types");
     const jsonRoot = join(outputRoot, "json");

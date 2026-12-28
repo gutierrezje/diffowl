@@ -2,7 +2,6 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import { execa } from "execa";
 import { buildCodexEnvironment } from "../codex/environment.js";
 import {
@@ -12,6 +11,7 @@ import {
 } from "../codex/repository-guard.js";
 import { inspectReviewText } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
+import { processGroupExists, stopProcessTree } from "../process-tree.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import type { ReviewExecutionResult, ReviewExecutor } from "../review/types.js";
 import { CursorReviewError } from "./errors.js";
@@ -224,16 +224,16 @@ async function execute(
           /* The tree backstop below owns forced cleanup. */
         }
       }
-      const groupAlive =
-        child.pid !== undefined && process.platform !== "win32" && isAlive(-child.pid);
-      if (!exited || groupAlive) {
+      if (!exited || (child.pid !== undefined && processGroupExists(child.pid))) {
         if (child.pid !== undefined) {
           try {
-            await killTree(child.pid);
+            await stopProcessTree(child.pid);
           } catch (error) {
             failure = withCleanupFailure(
               failure,
-              error instanceof Error ? error : new Error(String(error)),
+              new CursorReviewError("teardown", "Unable to stop Cursor worker process group.", {
+                cause: error,
+              }),
             );
           }
         }
@@ -252,17 +252,6 @@ async function execute(
             "Cursor worker left running descendants after disposal.",
           ),
         );
-      }
-      if (child.pid !== undefined && process.platform !== "win32") {
-        for (let attempt = 0; attempt < 10 && isAlive(-child.pid); attempt++) await delay(25);
-        if (isAlive(-child.pid))
-          failure = withCleanupFailure(
-            failure,
-            new CursorReviewError(
-              "teardown",
-              "Cursor worker process group is still present after cleanup.",
-            ),
-          );
       }
       // Observe the reader after any forced close; its failure is already captured above.
       void messages.catch(() => undefined);
@@ -340,38 +329,6 @@ function workerEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv
     if (value !== undefined) environment[name] = value;
   }
   return environment;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-    if (error instanceof Error && "code" in error && error.code === "EPERM") return true;
-    throw error;
-  }
-}
-
-async function killTree(pid: number): Promise<void> {
-  if (process.platform === "win32") {
-    await execa("taskkill", ["/pid", String(pid), "/t", "/f"], {
-      reject: false,
-      timeout: 5_000,
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-  } else {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) {
-        throw new CursorReviewError("teardown", "Unable to stop Cursor worker process group.", {
-          cause: error,
-        });
-      }
-    }
-  }
 }
 
 async function within<T>(promise: PromiseLike<T>, ms: number): Promise<T> {
