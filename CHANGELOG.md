@@ -33,6 +33,8 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- A review of staged changes no longer fails with "Repository changed during" the review because
+  another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Reviews now report incomplete input and its cause in diagnostics, and their text output
   names the reviewed scope and actionable finding count. Deferred and dismissed findings are
   counted separately.
