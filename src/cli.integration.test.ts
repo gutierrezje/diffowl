@@ -1211,15 +1211,16 @@ describe("diffowl CLI", () => {
   });
 
   it.skipIf(process.platform === "win32").each([
-    { installed: "1.2.27", running: "1.2.27", upgrade: true },
-    { installed: "1.2.27", running: "1.19.6", upgrade: true },
-    { installed: "1.3.0", running: "1.2.27", upgrade: false },
-    { installed: "2.0.1", running: "1.19.6", upgrade: false },
-    { installed: "1.2.27", running: null, upgrade: true },
-    { installed: "1.3.0", running: null, upgrade: false },
+    { installed: "1.2.27", running: "1.2.27", notice: "too old" },
+    { installed: "1.2.27", running: "1.19.6", notice: "too old" },
+    { installed: "1.3.0", running: "1.2.27", notice: "deprecated" },
+    { installed: "2.0.1", running: "1.19.6", notice: "none" },
+    { installed: "1.2.27", running: null, notice: "too old" },
+    { installed: "1.19.6", running: null, notice: "deprecated" },
+    { installed: "2.7.0", running: null, notice: "none" },
   ])(
-    "asks for an OpenCode upgrade with $installed installed and $running running: $upgrade",
-    async ({ installed, running, upgrade }) => {
+    "gives OpenCode version advice with $installed installed and $running running: $notice",
+    async ({ installed, running, notice }) => {
       const repo = await createRepo("diffowl-cli-opencode-version-");
       const bin = await mkdtemp(join(tmpdir(), "diffowl-cli-opencode-version-bin-"));
       tempDirs.push(bin);
@@ -1244,7 +1245,10 @@ describe("diffowl CLI", () => {
           running === null ? "No server on port" : `Server version: ${running}`,
         );
         for (const { stdout } of [backend, status]) {
-          expect(stdout.includes("Reviews need OpenCode 1.3.0 or later")).toBe(upgrade);
+          expect(stdout.includes("Reviews need OpenCode 1.3.0 or later")).toBe(
+            notice === "too old",
+          );
+          expect(stdout.includes("OpenCode 1 support is deprecated")).toBe(notice === "deprecated");
         }
       } finally {
         server.close();

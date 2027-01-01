@@ -62,7 +62,7 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
 1. Install OpenCode and start it:
 
    ```bash
-   npm install --global opencode-ai
+   npm install --global @opencode/cli
    opencode
    ```
 

@@ -1,3 +1,4 @@
+import { OPENCODE_1_DEPRECATED } from "./inspection.js";
 import type { RunningServer } from "./server.js";
 import { parseBackendModel } from "../review/backend-selection.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
@@ -41,6 +42,8 @@ export function createOpenCodeReviewExecutor(
         signal.throwIfAborted();
         const server = await dependencies.prepareServer(options.review.config, signal);
         signal.throwIfAborted();
+        // Without a callback, warnings join the failure message, where this would mislead.
+        if (server.protocol === "v1") options.onWarning?.(OPENCODE_1_DEPRECATED);
         const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
         const reviewStart = performance.now();
         options.onStatus?.("Reviewing changes...");

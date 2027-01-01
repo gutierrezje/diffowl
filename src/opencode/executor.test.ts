@@ -63,6 +63,15 @@ const server: servers.RunningServer = {
   protocol: "v1",
   transport: createVerifiedTransport(4096, async () => false),
 };
+const v2Server: servers.RunningServer = {
+  healthy: true,
+  protocol: "v2",
+  version: "2.7.0",
+  port: 4096,
+  listenerPid: process.pid,
+  authenticated: false,
+  transport: createVerifiedTransport(4096, async () => false),
+};
 afterEach(() => vi.restoreAllMocks());
 const releaseDirectory = async () => {};
 
@@ -190,6 +199,39 @@ describe("createOpenCodeReviewExecutor", () => {
     ]);
   });
 
+  it.each([
+    { running: server, warnings: [expect.stringContaining("OpenCode 1 support is deprecated")] },
+    { running: v2Server, warnings: [] },
+  ])("warns that OpenCode 1 is deprecated only on $running.protocol", async (scenario) => {
+    const warnings: string[] = [];
+    const executor = createOpenCodeReviewExecutor(assignment, {
+      prepareServer: async () => scenario.running,
+      runReview: async () => result(),
+      releaseDirectory,
+    });
+
+    await executor.execute({
+      review: reviewOptions(),
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(warnings).toEqual(scenario.warnings);
+  });
+
+  it("keeps the OpenCode 1 deprecation out of a failure's cause", async () => {
+    const executor = createOpenCodeReviewExecutor(assignment, {
+      prepareServer: async () => server,
+      runReview: async () => {
+        throw new Error("provider failed");
+      },
+      releaseDirectory,
+    });
+
+    await expect(executor.execute({ review: reviewOptions() })).rejects.toThrow(
+      /^provider failed$/,
+    );
+  });
+
   it("rejects when auto-start is disabled and OpenCode is unavailable", async () => {
     const ensureServer = vi.spyOn(servers, "ensureServer");
     vi.spyOn(servers, "getRunningServer").mockResolvedValue(null);
@@ -277,7 +319,7 @@ describe("createOpenCodeReviewExecutor", () => {
   it("keeps the review result and warns when a review checkout cannot be released", async () => {
     const warnings: string[] = [];
     const executor = createOpenCodeReviewExecutor(assignment, {
-      prepareServer: async () => server,
+      prepareServer: async () => v2Server,
       runReview: async () => result({ sessionId: "kept" }),
       releaseDirectory: async () => {
         throw new Error("connect ECONNREFUSED");

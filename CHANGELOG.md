@@ -23,6 +23,13 @@ increments that may include backward-compatible features and fixes.
   publication, or failed hook queue item behind `inspect-failure`. It includes the
   target, outcome, time, and last known phase when available.
 
+### Deprecated
+
+- OpenCode 1 support is deprecated, and an upcoming release will remove it. Reviews on
+  OpenCode 1 still work, but reviews, `diffowl backend`, and `diffowl server status` now ask
+  you to [upgrade to OpenCode 2](docs/how-to.md#upgrade-from-opencode-1). The setup guide
+  installs OpenCode 2.
+
 ### Changed
 
 - The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
