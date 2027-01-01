@@ -128,6 +128,33 @@ This rule governs SQLite migrations, not JSON/API contract versions or review
 policy hashes, whose compatibility identities must change when their semantics
 change. See the [durable-state verification recipe](.agents/skills/verify-diffowl-cli/features/durable-state.md).
 
+## Homebrew release
+
+[gutierrezje/homebrew-tap](https://github.com/gutierrezje/homebrew-tap) installs
+the package from npm, so publish to npm first. The tap checks npm once a day and
+opens a pull request for a new version. To update it right after a release:
+
+1. Start the check:
+
+   ```bash
+   gh workflow run autobump.yml --repo gutierrezje/homebrew-tap
+   ```
+
+2. Open the new pull request. Confirm the version, then select **Approve
+   workflows to run**. GitHub holds CI on pull requests that a workflow opens.
+3. When CI passes, publish the commit you reviewed:
+
+   ```bash
+   gh workflow run publish.yml --repo gutierrezje/homebrew-tap --field pull_request=<number> --field head_sha=<commit>
+   ```
+
+Do not use the merge button. It skips the prebuilt packages (bottles), so every
+user would run `npm install` and could get different dependency versions. The
+workflow adds the change to `main` and closes the pull request.
+
+If CI fails with `ETARGET`, a dependency may be too new. Homebrew ignores npm
+packages published in the last day, so rerun CI a day later.
+
 ## Parallel work
 
 Each active issue owns one branch, worktree, and pull request. Do not run two

@@ -32,6 +32,13 @@ import {
 } from "./branch-reviews.js";
 import { matchRewrittenHistory } from "./rewritten-history.js";
 import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
+import {
+  chooseReadinessFailure,
+  describeReadinessFailure,
+  executionFailure,
+  failureForHook,
+  type ReadinessFailure,
+} from "./readiness-failure.js";
 
 export interface ReadinessOptions {
   projectRoot: string;
@@ -98,6 +105,7 @@ export interface ReadinessResult {
   blockers: Record<BlockingStatus | "untracked", number>;
   blocking_findings: { id: string; status: BlockingStatus; review_id: string }[];
   pre_existing_findings?: PreExistingFinding[];
+  failure: ReadinessFailure | null;
   diagnostic: string | null;
 }
 
@@ -105,8 +113,10 @@ export interface ReadinessResult {
 export interface BranchEvidence {
   /** The finished branch review that reaches the most commits, or null when there is none. */
   review: {
-    /** Commits that neither it nor a later review of a single commit covers. */
-    unreviewedCommits: number;
+    /** Commits that neither it nor a later review of a single commit covers, oldest first. */
+    unreviewedCommits: string[];
+    /** Who did it and those later reviews, as `backend:model`. */
+    reviewers: string[];
     /** True when the settings excluded every changed file, so no review read anything. */
     readNothing: boolean;
     /** False when no review compared the branch with the base's current commit. */
@@ -191,6 +201,7 @@ async function inspectReadiness(options: ReadinessOptions) {
     coverage: { checkpoint_review_id: null, repair_review_ids: [], uncovered_commits: [] },
     blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
     blocking_findings: [],
+    failure: null,
     diagnostic: null,
   };
   try {
@@ -361,12 +372,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       result.blockers.untracked += count;
     }
     let pending = false;
-    let failed = false;
-    /** Failed attempts at commits that the branch replaced, which the output has to name. */
-    const failedElsewhere = new Set<string>();
-    const recordFailure = (commit: string | null) => {
-      if (commit !== null && !onBranch(commit)) failedElsewhere.add(commit);
-    };
+    let failure: ReadinessFailure | null = null;
     /**
      * Whether a later review covers where an attempt is, or repeats the review of its commit or of
      * the commit that replaced it.
@@ -401,22 +407,21 @@ async function inspectReadiness(options: ReadinessOptions) {
     for (const execution of evidence?.executions ?? []) {
       const located = branchReviews.attempts.get(execution.id);
       if (located === undefined) continue;
-      const commit = execution.input.targetKind === "base" ? null : execution.input.headCommit;
+      const attempted = execution.input.headCommit ?? located;
+      const commit = execution.input.targetKind === "base" ? null : attempted;
       // A clean merge of the base needs no review, so an old attempt at it cannot block.
       if (commit !== null && merges.get(commit)?.kind === "clean-base") continue;
       if (execution.outcome === "running") {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
         else {
-          failed = true;
-          recordFailure(execution.input.headCommit);
+          failure = chooseReadinessFailure(failure, executionFailure(execution, attempted));
         }
       } else {
         if (superseded(located, execution.createdAt, commit)) continue;
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
         if (execution.outcome !== "completed" || publication?.published !== 1) {
-          failed = true;
-          recordFailure(execution.input.headCommit);
+          failure = chooseReadinessFailure(failure, executionFailure(execution, attempted));
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
@@ -435,20 +440,23 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     if (Object.values(result.blockers).some((count) => count > 0)) reason = "finding-blocked";
     if (checkout.status !== "") reason = "dirty-worktree";
-    if (failed) reason = "review-failed";
+    if (failure !== null) reason = "review-failed";
     if (JSON.stringify(queue) !== JSON.stringify(await readReadinessQueue(options.projectRoot))) {
       throw new Error("Review queue changed during the readiness query. Query again.");
     }
-    for (const failure of queue.failed) {
-      const located = locate(failure.commit);
+    for (const queuedFailure of queue.failed) {
+      const located = locate(queuedFailure.commit);
       if (located === null) continue;
-      if (merges.get(failure.commit)?.kind === "clean-base") continue;
-      if (superseded(located, failure.timestamp, failure.commit)) {
+      if (merges.get(queuedFailure.commit)?.kind === "clean-base") continue;
+      if (superseded(located, queuedFailure.timestamp, queuedFailure.commit)) {
         // Its marker still waits for the hook, which matters only for a commit of this branch.
-        if (onBranch(failure.commit)) pending = true;
+        if (onBranch(queuedFailure.commit)) pending = true;
       } else {
         reason = "review-failed";
-        recordFailure(failure.commit);
+        failure = chooseReadinessFailure(
+          failure,
+          failureForHook(queuedFailure.commit, queuedFailure.timestamp, queuedFailure.exitCode),
+        );
       }
     }
     if (pending || queue.pending.some((commit) => locate(commit) !== null))
@@ -467,15 +475,16 @@ async function inspectReadiness(options: ReadinessOptions) {
     }
     // Only gates an otherwise-ready result: other reasons already block handoff, and the
     // policy_change field keeps the difference visible while they are repaired.
+    result.failure = reason === "review-failed" ? failure : null;
     result.diagnostic =
-      reason === "incomplete-coverage"
-        ? (coverageDiagnostic ?? selected.diagnostic)
-        : reason === "incompatible-lineage" || reason === "stale-coverage"
-          ? selected.diagnostic
-          : reason === "finding-blocked"
-            ? describeCarriedBlockers(replacedReports, carriedUntracked)
-            : reason === "review-failed" && failedElsewhere.size > 0
-              ? describeReplacedFailures([...failedElsewhere])
+      reason === "review-failed" && failure !== null
+        ? describeFailure(failure, onBranch(failure.target.head_commit))
+        : reason === "incomplete-coverage"
+          ? (coverageDiagnostic ?? selected.diagnostic)
+          : reason === "incompatible-lineage" || reason === "stale-coverage"
+            ? selected.diagnostic
+            : reason === "finding-blocked"
+              ? describeCarriedBlockers(replacedReports, carriedUntracked)
               : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
@@ -498,8 +507,8 @@ async function inspectReadiness(options: ReadinessOptions) {
               branchReviews.own,
             )
           : {
-              unreviewedCommits: result.coverage.uncovered_commits.length,
-              readNothing: readNothing(reviews, [
+              unreviewedCommits: result.coverage.uncovered_commits,
+              ...describeReviews(reviews, [
                 result.coverage.checkpoint_review_id,
                 ...result.coverage.repair_review_ids,
               ]),
@@ -740,13 +749,17 @@ function findLatestReview(
       ancestry.has(review.mergeBaseCommit)
     )
       continue;
-    const walk = walkToCheckpoint(target.head_commit, review.headCommit, finished, parents, merges);
+    // `currentPolicy` describes only the branch review, so it cannot speak for a repair reviewed
+    // under settings that are neither the branch review's nor the current ones.
+    const repairs = finished.filter(
+      ({ policySha256 }) => policySha256 === policy || policySha256 === review.policySha256,
+    );
+    const walk = walkToCheckpoint(target.head_commit, review.headCommit, repairs, parents, merges);
     if (!walk.reached) continue;
-    const unreviewedCommits = walk.uncovered.length;
-    if (latest !== null && latest.unreviewedCommits <= unreviewedCommits) continue;
+    if (latest !== null && latest.unreviewedCommits.length <= walk.uncovered.length) continue;
     latest = {
-      unreviewedCommits,
-      readNothing: readNothing(reviews, [review.id, ...walk.repairs]),
+      unreviewedCommits: walk.uncovered,
+      ...describeReviews(reviews, [review.id, ...walk.repairs]),
       // A branch that has merged the base needs only that merge reviewed, which the walk counts.
       // Containing the base is not enough: a stacked branch does so without ever being compared
       // with it.
@@ -757,8 +770,12 @@ function findLatestReview(
   return latest;
 }
 
-function readNothing(reviews: CoverageReview[], ids: (string | null)[]): boolean {
-  return !reviews.some((review) => ids.includes(review.id) && review.skippedReason === null);
+function describeReviews(reviews: CoverageReview[], ids: (string | null)[]) {
+  const ran = ids.flatMap((id) =>
+    reviews.filter((review) => review.id === id && review.skippedReason === null),
+  );
+  const reviewers = new Set(ran.flatMap(({ reviewer }) => reviewer ?? []));
+  return { readNothing: ran.length === 0, reviewers: [...reviewers] };
 }
 
 function describeCarriedBlockers(
@@ -774,8 +791,11 @@ function describeCarriedBlockers(
     : `Reviewed commits are no longer in this branch's history, but the branch still has the change they flagged: ${concerns.join(", ")}. A later review that omits a finding does not resolve it.`;
 }
 
-function describeReplacedFailures(commits: string[]): string {
-  return `A review did not finish on ${commits.map((commit) => commit.slice(0, 12)).join(", ")}, which this branch has replaced. Run that review on the commit that replaced it, or run a new branch review.`;
+function describeFailure(failure: ReadinessFailure, onBranch: boolean): string {
+  const description = describeReadinessFailure(failure);
+  return onBranch
+    ? description
+    : `${description} This branch has replaced that commit. Run that review on the commit that replaced it, or run a new branch review.`;
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {

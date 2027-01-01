@@ -152,8 +152,12 @@ review, so it overrides two readiness actions:
   second review, leave them for it. After it, apply the repair rule above.
 - `review-branch`: run it only at the points above.
 
-Include the exact readiness response. If it still lists uncovered repairs, name
-each commit and how you verified it. Do not report that branch as `ready`.
+Tell the user the readiness result, the reason, and the next step in a sentence.
+Include the JSON, unchanged, only when another agent or tool will read it or the
+user asks.
+
+If commits landed after the last review, name each one and how you verified it. Do
+not report that branch as `ready`.
 
 ## Key Configs
 

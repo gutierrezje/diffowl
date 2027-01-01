@@ -51,7 +51,7 @@ export const reviewBackends = {
   },
   cursor: {
     lineFamily: null,
-    label: "Cursor",
+    label: "Grok Build (Cursor SDK)",
     example: "composer-2.5",
     model: bareModel("Cursor"),
     version: async () => (await import("../cursor/runtime.js")).getInstalledCursorVersion(),

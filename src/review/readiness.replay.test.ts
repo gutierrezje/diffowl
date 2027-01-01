@@ -1282,8 +1282,11 @@ describe("review readiness", () => {
       await git("commit", "--amend", "-m", "reworded");
       await recordHead();
       const failed = await readiness();
-      expect(failed).toMatchObject({ reason: "review-failed" });
-      expect(failed.diagnostic).toContain(replaced.slice(0, 12));
+      expect(failed).toMatchObject({
+        reason: "review-failed",
+        failure: { kind: "failed-execution", target: { kind: "commit", head_commit: replaced } },
+      });
+      expect(failed.diagnostic).toContain("This branch has replaced that commit.");
       await reviewCommit(head);
       expect(await readiness()).toMatchObject({ result: "ready" });
     });

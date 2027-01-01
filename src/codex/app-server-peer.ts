@@ -94,7 +94,11 @@ export type AppServerPeer = {
   request(
     method: string,
     params?: CodexJsonValue,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Called once the whole request is written. Never called for a request that was not sent. */
+      onSent?: (() => void) | undefined;
+    },
   ): Promise<CodexJsonPayload>;
   notify(method: string, params?: CodexJsonValue): void;
   nextNotification(): Promise<AppServerNotification | undefined>;
@@ -179,11 +183,14 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
   };
   const closedError = (): AppServerPeerError =>
     terminalError ?? new AppServerPeerError("closed", "App Server peer is closed.");
-  const write = (message: CodexEnvelope): void => {
+  const write = (message: CodexEnvelope, onWritten?: () => void): void => {
     if (terminalError !== undefined || closing) throw closedError();
     const stdin = child.stdin;
     if (stdin === null) throw new AppServerPeerError("process", "App Server stdin is unavailable.");
-    stdin.write(`${JSON.stringify(message)}\n`);
+    // A write to a child that stopped reading fails here, after `write` has returned.
+    stdin.write(`${JSON.stringify(message)}\n`, (error) => {
+      if (!error) onWritten?.();
+    });
   };
   const parse = (raw: CodexJsonPayload): AppServerMessage => {
     if (!isRecord(raw)) {
@@ -395,11 +402,14 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
           cleanup();
           reject(cause);
         };
-        const onAbort = (): void => {
+        /** Rejects a request that Codex may still answer. */
+        const abandon = (cause: unknown): void => {
           pending.delete(id);
           ignoredResponseIds.add(id);
-          settleReject(signal?.reason ?? new Error("App Server request aborted."));
+          settleReject(cause);
         };
+        const onAbort = (): void =>
+          abandon(signal?.reason ?? new Error("App Server request aborted."));
         pending.set(id, { method, resolve: settleResolve, reject: settleReject });
         if (signal?.aborted) {
           onAbort();
@@ -408,8 +418,14 @@ export function startAppServerPeer(options: AppServerPeerOptions): AppServerPeer
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
           const requestMessage = { id, method };
-          if (params === undefined) write(requestMessage);
-          else write({ ...requestMessage, params });
+          write(params === undefined ? requestMessage : { ...requestMessage, params }, () => {
+            // This runs outside the promise, where an uncaught error would end the process.
+            try {
+              requestOptions?.onSent?.();
+            } catch (error) {
+              abandon(error);
+            }
+          });
         } catch (error) {
           pending.delete(id);
           settleReject(error);

@@ -138,6 +138,7 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
+import { ProcessLeaseStartupError } from "./state/process-lease.js";
 import { recordFix } from "./state/record-fix.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
@@ -422,7 +423,7 @@ publishCmd
     }
   });
 
-/** DiffOwl 0.7.0 rejects a preference file with publishing choices, so its hook would not review. */
+/** Builds from before 0.7.0's release can reject publishing choices, so their hook would not review. */
 async function warnAboutStaleReviewHook(): Promise<void> {
   const { installed, stale } = await checkHookStale();
   if (installed && stale) {
@@ -721,7 +722,7 @@ program
       } else {
         // The review is saved, so a reader that closes the pipe early, like `head`, is no failure.
         containStdoutErrors();
-        await writeFully(process.stdout, `${formatReview(report)}\n\n`).catch(
+        await writeFully(process.stdout, `${formatReview(report, { target })}\n\n`).catch(
           (error: NodeJS.ErrnoException) => {
             if (error.code !== "EPIPE") throw error;
           },
@@ -778,9 +779,14 @@ program
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      const backendName = formatReviewBackend(selection.backend);
-      const guidance = getReviewBackendFailureGuidance(selection.backend, err);
-      const failureMessage = `${backendName} review failed: ${message}`;
+      // No reviewer ran, so its name and setup advice would mislead.
+      const listenerFailed = err instanceof ProcessLeaseStartupError;
+      const guidance = listenerFailed
+        ? []
+        : getReviewBackendFailureGuidance(selection.backend, err);
+      const failureMessage = listenerFailed
+        ? `Review failed: ${message}`
+        : `${formatReviewBackend(selection.backend)} review failed: ${message}`;
       if (jsonMode) {
         writeJsonError(
           appendReviewWarnings(
@@ -1211,7 +1217,7 @@ program
 
 const cursorCmd = program
   .command("cursor")
-  .description("Manage Cursor SDK authentication and models");
+  .description("Manage Grok Build (Cursor SDK) authentication and models");
 
 cursorCmd
   .command("login")
@@ -1245,11 +1251,14 @@ cursorCmd
 
 cursorCmd
   .command("models")
-  .description("List model ids available to the Cursor SDK account")
+  .description("List Grok Build model IDs and reasoning options for this account")
   .action(async () => {
     try {
       const { listCursorModels } = await import("./cursor/models.js");
-      for (const model of await listCursorModels()) console.log(`${model.id}\t${model.name}`);
+      for (const model of await listCursorModels()) {
+        const effort = model.reasoning.length ? `\t${model.reasoning.join(", ")}` : "";
+        console.log(`${model.id}\t${model.name}${effort}`);
+      }
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       for (const line of getReviewBackendFailureGuidance("cursor", error))
@@ -1925,14 +1934,15 @@ findingsCmd
   .command("show")
   .description("Show one finding by locator")
   .argument("<locator>", "Finding id, id prefix, or latest:N")
+  .option("--review <review-id>", "Show the observation recorded by this review ID")
   .option("--format <format>", "Output format: text or json", "text")
-  .action(async (locator: string, options: { format?: string }) => {
+  .action(async (locator: string, options: { review?: string; format?: string }) => {
     await loadConfigOrExit();
     const format = resolveReviewOutputFormat(options.format);
     try {
       const scope = await readLocatorScope(locator);
       const detail = await withFindingDatabase(await getSharedDiffOwlDir(), (db) =>
-        requireFindingDetail(db, locator, scope),
+        requireFindingDetail(db, locator, scope, options.review),
       );
       if (format === "json") {
         process.stdout.write(renderFindingDetailJson(detail));

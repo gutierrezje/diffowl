@@ -94,6 +94,7 @@ export function formatFindingDetail(detail: FindingDetail): string {
   if (detail.observation) {
     lines.push(
       "",
+      `Review: ${detail.observation.reviewId}`,
       `Location: ${detail.observation.file}:${detail.observation.line}`,
       `Severity: ${detail.observation.severity}`,
       `Confidence: ${detail.observation.confidence}`,

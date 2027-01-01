@@ -133,21 +133,16 @@ export function isUntrackedFinding(finding: ReviewFinding): boolean {
   return computeFindingFingerprint(toFindingCandidate(finding)) === null;
 }
 
-export function formatLifecycleSuppressedSummary(counts: {
-  dismissed: number;
-  deferred: number;
-}): string | null {
-  const parts: string[] = [];
-  if (counts.dismissed > 0) {
-    parts.push(`${counts.dismissed} dismissed`);
-  }
-  if (counts.deferred > 0) {
-    parts.push(`${counts.deferred} deferred`);
-  }
-  if (parts.length === 0) {
-    return null;
-  }
-  return `Suppressed ${parts.join(" and ")} previously resolved finding(s).`;
+function formatLifecycleSuppressedSummary(reconcile: ReconcileReviewFindingsResult): string | null {
+  const { dismissed, deferred } = reconcile.suppressedCounts;
+  if (dismissed === 0 && deferred === 0) return null;
+
+  const summary = `Hidden findings: ${deferred} deferred, ${dismissed} dismissed.`;
+  const firstDeferred = reconcile.observations.find(({ finding }) => finding.status === "deferred");
+  const inspect = firstDeferred
+    ? ` Inspect a deferred finding with diffowl findings show ${firstDeferred.finding.id}.`
+    : "";
+  return `${summary}${inspect} Use --verbose to include hidden details.`;
 }
 
 export function splitFindingsByLifecycleSuppression(
@@ -313,7 +308,7 @@ async function persistReviewOutput(
         ),
       );
       const diagnostics = [...input.diagnostics];
-      const lifecycleSummary = formatLifecycleSuppressedSummary(reconcile.suppressedCounts);
+      const lifecycleSummary = formatLifecycleSuppressedSummary(reconcile);
       if (lifecycleSummary) diagnostics.push(lifecycleSummary);
       const { actionableFindings, lifecycleSuppressedFindings } =
         splitFindingsByLifecycleSuppression(uniqueIdentifiable, reconcile);

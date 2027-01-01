@@ -16,7 +16,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl backend`       | View or change the local review backend                               |
 | `diffowl model`         | View or change the model for the selected backend                     |
 | `diffowl reasoning`     | View or change reasoning for the selected model                       |
-| `diffowl cursor`        | Sign in to the Cursor SDK and list its models                         |
+| `diffowl cursor`        | Sign in to Grok Build and list models and reasoning options           |
 | `diffowl hook`          | Manage the post-commit hook                                           |
 | `diffowl agent-hook`    | Manage agent client session hooks                                     |
 | `diffowl server`        | Manage the local OpenCode server                                      |
@@ -73,6 +73,34 @@ A large text file also prevents readiness when Git's diff hides part of its chan
 
 `--depth shallow` caps the diff at 12K characters, puts `.test` and `.spec` files last, and skips nearby line excerpts, related files, and import references.
 
+## Comparing two reviews
+
+`diffowl review --format json` reports what a review ran with in `review.execution`. A failed, cancelled, or timed-out review reports it in the top-level `execution` of the error document. That field is missing when the review ended before DiffOwl began recording it, for example while Git was creating the review checkout. DiffOwl also saves it with the review in `.diffowl/state.db`.
+
+Two reviews are comparable when all of these match and none is `null`. A match is strong evidence of the same conditions, not proof:
+
+| Field                              | What it identifies                                                                           |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `input`, `context_manifest_sha256` | The reviewed change and the local context collected for it                                   |
+| `backend`, `effective_model`       | The backend and the model it reported                                                        |
+| `evidence.runtime_version`         | The version of the backend's CLI or server                                                   |
+| `evidence.adapter_version`         | The DiffOwl version that ran the backend                                                     |
+| `evidence.prompt_sha256`           | The instructions and prompt sent on the first attempt                                        |
+| `evidence.policy_sha256`           | The [review policy](readiness-contract.md), including rules, focus, file patterns, and depth |
+
+Also compare `reasoning_effort`, where `null` means the backend's default. It is the effort you requested. If Codex's model list shows that the model does not support it, DiffOwl uses the model's default. If DiffOwl cannot check the model list, it sends the effort anyway. The review notes both cases in `diagnostics`.
+
+A failed, cancelled, or timed-out review always reports `effective_model` as `null`, even if the backend named a model before the review ended.
+
+The other evidence describes what happened, so a difference does not make two reviews incomparable:
+
+- `evidence.structured_output.attempts` counts how often DiffOwl asked for a review document, and `accepted_attempt` is the one it used. If `attempts` is known and `accepted_attempt` is `null`, no attempt was accepted.
+- `evidence.usage` is the token usage the provider reported across every attempt.
+
+In `evidence`, `null` means DiffOwl did not observe the fact. DiffOwl never fills one in from the model you requested. Only Codex reviews record all of this evidence today. The other backends record `policy_sha256` and leave the rest `null`. JSON from DiffOwl 0.7.0 and earlier has no `evidence` at all, and its execution `schema_version` is below 6.
+
+DiffOwl stores hashes, versions, and counts here. It does not store the prompt, credentials, account details, environment values, repository contents, or raw provider responses.
+
 ## Findings
 
 ### Identity
@@ -87,6 +115,8 @@ Finding IDs start with `fnd_`. Commands that take a finding accept the full ID, 
 - the number belongs to a finding that quoted no code and has no durable ID, or matches no finding in that review. Findings that `--verbose` lists as suppressed have no number.
 
 In those cases, use the `fnd_` ID printed beside the finding.
+
+`diffowl findings show <fnd_id> --review <review_id>` reads the exact observation from that review. The finding ID and review ID must identify an observation recorded together; a missing pair fails instead of falling back. Without `--review`, an ID shows the newest observation across all reviews. `latest:N` shows the observation from the newest review of the current `HEAD`; do not combine it with `--review`. Status, event history, and occurrence count describe the durable finding across reviews, even when its observation is selected from an older review.
 
 ### States
 
@@ -160,8 +190,9 @@ in this attestation with actual values.
 ```
 
 Use the full `merge_base_commit` and `head_commit` from readiness. Set `review_id`
-to the `review_id` in the matching `blocking_findings` entry. The observation
-shown by `findings show` can belong to another branch. All strings must be
+to the `review_id` in the matching `blocking_findings` entry, then inspect the exact
+pair with `diffowl findings show <fnd_id> --review <review_id> --format json`.
+All strings must be
 nonempty. The issue must be an absolute HTTP or HTTPS URL. The two observations
 must match and differ from the expected result.
 
@@ -201,9 +232,10 @@ The JSON output includes the resolved base and `HEAD`, the review IDs that provi
 
 - **Snapshot.** Local `HEAD` must equal the head of the pull request. Readiness uses the current tip of the pull request's base branch on GitHub, so your checkout must have fetched it.
 - **Result.** The comment says how much of the branch has a finished review at the named commit, and why that review is not current when `diffowl readiness` does not return `ready`. It also says when the review was not against the latest base branch, which can be true of a ready branch. It does not judge the pull request. Publishing a branch that is not ready succeeds with exit code 0. The command exits with code 1 when it posts nothing, except on a dry run.
+- **Commits and reviewers.** The comment names up to five commits that no current review covers, oldest first. A commit reviewed only under other settings than the rest of the branch, such as another depth, is one of them. "Reviewer" names the backend and model of each review that covers the branch: the model the backend reported, or the one you requested when it reported none. A finding can come from an earlier review by another model.
 - **Counts.** The counts cover the warnings and errors that reviews of the branch's current commits reported, with each finding's current status. "Open" includes regressed findings. A finding that was reported only on a commit you later rebased away is counted while it is unresolved and the branch still has the code it flagged.
 - **Updates.** The command edits a comment only when you wrote it and it starts with DiffOwl's marker.
-- **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. With it, the comment gives the status, severity, title, and location of every finding that is not fixed, and the reason you recorded when you dismissed or deferred one. Read those reasons with `--dry-run` first. This text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later commit on your branch does not lift the requirement. A fixed finding is only counted, so it needs no confirmation. DiffOwl does not detect other findings that also affect the base branch.
+- **Privacy.** Without `--include-findings`, the comment has no finding text, file paths, dismissal reasons, or commands. It always names the reviewer, which can include the name of a custom provider. With `--include-findings`, the comment gives the status, severity, title, and location of every finding that is not fixed, and the reason you recorded when you dismissed or deferred one. Read those reasons with `--dry-run` first. This text appears as code, so it cannot mention people or link issues. On a public repository, `--include-findings` requires a typed confirmation in a terminal when a finding was ever [verified as pre-existing](#verify-a-pre-existing-finding), because that bug was already in the base branch. A later commit on your branch does not lift the requirement. A fixed finding is only counted, so it needs no confirmation. DiffOwl does not detect other findings that also affect the base branch.
 
 Two choices are saved in your [local preferences](#local-preferences). Both are off by default.
 
@@ -218,14 +250,14 @@ Two choices are saved in your [local preferences](#local-preferences). Both are 
 
 - **Which pull request.** An update needs one open pull request whose head is your local `HEAD`. After a push, DiffOwl looks for it for five minutes. If you open it later, the next event finds it. An update covers the branch that is checked out when it runs. If the repository has projects in subfolders, a push updates from the project whose review or finding last changed in that worktree.
 - **First comment.** DiffOwl posts one only on a pull request you opened, after a finished review of the branch, and it only counts findings. If you delete the comment, the next update posts another.
-- **Findings.** With `include-findings` on, later updates refresh the findings list. Otherwise they leave a list you posted as it was, under the commit it describes, and update only the summary. A finding verified as pre-existing needs a person's confirmation on a public repository, so an update there never lists findings while there is one. DiffOwl cannot keep a list that 0.7.0 posted while it updates the summary, so it leaves that whole comment alone until you turn `include-findings` on or run `diffowl publish` once.
+- **Findings.** With `include-findings` on, later updates refresh the findings list. Otherwise they leave a list you posted as it was, under the commit it describes, and update only the summary. A finding verified as pre-existing needs a person's confirmation on a public repository, so an update there never lists findings while there is one.
 - **Uncommitted changes.** When a finding changes status and the checkout has uncommitted changes, updates wait until you push a new commit or the checkout is clean. The comment could otherwise call a finding fixed before the fix is on the pull request.
 - **Base branch.** If your checkout does not have the tip of the base branch, the update fetches that commit and moves no branch.
 - **Failures.** They go to `.diffowl/hook.log`. They never start a review, or block a commit, a push, or another command.
 
 The pre-push section runs before your own checks and does not affect their result. DiffOwl refuses to add it to a pre-push hook that is not a shell script, or to one that Git ignores because it is not executable. `diffowl publish auto off` removes the section, and `diffowl hook install` refreshes it. If `core.hooksPath` names a directory outside the repository, `diffowl publish auto off` leaves the section there, because other repositories can share it. With Husky, commit the change to `.husky/pre-push`. It does nothing for teammates who have not turned updates on, so `diffowl publish auto off` leaves it there and removes only the launcher in your Git directory.
 
-DiffOwl 0.7.0 cannot read preferences that contain these choices, and its reviews fail. Update every install and hook that uses the repository before you turn one on.
+DiffOwl 0.6.0 and older do not read these choices, so they never update the comment. Update every install and hook that uses the repository before you turn one on.
 
 ## Project configuration
 
@@ -348,7 +380,7 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 
 - **Codex** checks the visible account catalog for a native name or the newest stable version in that line. A newer Sol release cannot change `luna`. Explicit IDs such as `gpt-6-luna` stay pinned.
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
-- **Cursor** checks `diffowl cursor models` for an exact name or a versioned line such as `sol`, `fable`, `neon`, or `composer`.
+- **Grok Build (Cursor SDK)** checks the account catalog for an exact ID, then a unique alias. A bare name such as `grok` can also select the latest stable version in that line. If an alias names several models, use an ID from `diffowl cursor models`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
 - **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. Other catalog examples include `gemini-4-carbon-high` and `gemini-helium-high`. You can also pair `gemini-helium` with `diffowl reasoning high`.
 
@@ -358,7 +390,9 @@ If a catalog has no unique match, pin an explicit ID. DiffOwl never retries a fa
 
 Reasoning variants are backend-native names, not a shared DiffOwl scale. A model can offer `low` and `high`, `thinking`, one value, or none. DiffOwl never translates one backend's names into another's. With no preference saved, the backend default applies.
 
-A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode or Codex metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
+A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode, Codex, or Grok Build metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
+
+For Grok Build, `diffowl cursor models` lists the efforts available on your account. If several variants offer the requested effort, DiffOwl prefers one without Max mode, then one without Fast mode. A plan with a single variant uses that variant’s parameters.
 
 When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl prints a warning before the review starts. It does not lower the reasoning or extend the deadline. To give a slow review more time, raise `timeout` in `.diffowl.yml`.
 
@@ -366,15 +400,17 @@ DiffOwl still reads the deprecated `reasoning.effort` key in `.diffowl.yml` for 
 
 ## Backend tool policies
 
-[Antigravity](how-to.md#antigravity) can request up to three batches of four reads or literal searches at default depth. DiffOwl searches up to 10,000 [recognized source files](../src/review/ast/index.ts) per batch, capped at 64 MiB of distinct Git blobs. It applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files and files over 512 KiB. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups. Shallow reviews skip these requests.
+[Grok Build](how-to.md#cursor) and [Antigravity](how-to.md#antigravity) can explore only the reviewed Git snapshot. Staged reviews use the pinned index, so an unstaged edit cannot change a tool’s answer. Shallow reviews disable exploration.
 
-In a partial clone, Antigravity’s read and search requests skip blobs that are missing locally. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
+At default depth, DiffOwl applies the project’s include and exclude patterns and skips hidden paths, symlinks, binary files, and files over 512 KiB. Each search covers up to 10,000 [eligible source files](../src/review/exploration.ts). In a partial clone, DiffOwl skips missing blobs. This requires Git with `--no-lazy-fetch` support. If your Git version lacks that option, upgrade Git or use `--depth shallow`.
+
+Grok Build gets a read-only virtual filesystem with up to 8 MiB of distinct Git blobs at startup. Changed files take priority. It can read files, search text, match globs, and list directories within that snapshot. DiffOwl disables shell access, MCP, subagents, and ambient settings. If the repository guard detects a change during the review, DiffOwl rejects the result.
+
+Antigravity can request up to three batches of four reads or literal searches. Each batch can scan up to 64 MiB of distinct Git blobs. Each read returns up to 100 numbered lines or 12,000 characters. A search returns up to 16 matching lines. After the last batch, DiffOwl asks for a final review and rejects further lookups.
 
 The OpenCode backend allows only the read, grep, and glob tools at the default depth, and no tools at the shallow depth. DiffOwl rejects every OpenCode permission request.
 
 The Codex backend starts each review in a read-only sandbox with approvals denied and network access turned off. The [Codex adapter notes](../src/codex/README.md) have the details.
-
-The Cursor backend allows the read, search, glob, and directory-list tools. It turns off shell, MCP, subagents, and ambient project settings. If its repository guard sees a change during the review, DiffOwl rejects the review. This policy limits tools. It is not an operating-system sandbox, and it does not restrict which files the reviewer can read.
 
 The [Claude adapter notes](../src/claude/README.md) describe the Claude Code backend's policy.
 
@@ -397,7 +433,10 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 .git/diffowl/preferences.yml                  # Local backend, model, reasoning, reviewer, and publishing choices
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/hook.log                             # Output of hook reviews and comment updates
+.diffowl/.gitignore                           # Keeps everything in .diffowl/ out of Git
 ```
+
+DiffOwl writes `.diffowl/.gitignore` only when it is missing, so you can edit it.
 
 DiffOwl 0.6 and earlier also wrote each review to a Markdown file in `.diffowl/reviews/`. DiffOwl no longer writes or reads those files and does not delete them.
 

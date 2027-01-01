@@ -9,34 +9,24 @@ increments that may include backward-compatible features and fixes.
 
 ### Added
 
-- Antigravity reviews now run on Windows. DiffOwl stops the processes `agy` started when a
-  review ends early, and rejects a review that leaves any running. Your own `agy` hooks, MCP
-  servers, plugins, rules, and skills stay out of reviews without any setup. See the
-  [setup guide](docs/how-to.md#antigravity).
-- `diffowl publish auto on` keeps the pull request comment current without running
-  `diffowl publish` again. DiffOwl updates it in the background after a review, a finding
-  change, or a push, and posts the first comment on pull requests you opened. The choice is
-  personal and off by default. An update never starts a review or blocks a commit or push.
-- `diffowl publish include-findings on` describes unfixed findings every time, as
-  `--include-findings` does for one run.
-
-**Before you turn either setting on,** update every DiffOwl install and hook that uses the
-repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its reviews fail.
+- `diffowl findings show` accepts `--review <review-id>` to inspect the exact observation
+  from a review. `latest:N` uses the selected `HEAD` review's observation, and text output
+  includes its review ID.
+- `diffowl review --format json` now reports what a review ran with in
+  `review.execution.evidence`, so you can tell whether two reviews are comparable. Codex
+  reviews record the Codex and adapter versions, a hash of the prompt, the review policy
+  hash, the number of attempts and which one was accepted, and token usage. Failed,
+  cancelled, and timed-out reviews keep what was observed before they ended. Other backends
+  record only the policy hash so far. Unknown facts are `null`. The execution's
+  `schema_version` is now 6. See [Comparing two reviews](docs/reference.md#comparing-two-reviews).
+- `diffowl readiness` now identifies the failed execution, abandoned runner, missing
+  publication, or failed hook queue item behind `inspect-failure`. It includes the
+  target, outcome, time, and last known phase when available.
+- The pull request comment from `diffowl publish` now names the backend and model that
+  reviewed the branch, and the commits that no current review covers.
 
 ### Changed
 
-- The findings list in a published comment names the commit it describes.
-- `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
-  exactly the same files as a commit where a review reported it. Commit the fix first, or
-  dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`
-  stops working once you commit the fix.
-- Only an interactive terminal can record a decision about a finding as yours. Without
-  `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
-  left it out looked like you. They now record `agent` outside a terminal, and `--actor user`
-  fails there. Scripts that pass `--actor user` need `--actor agent`.
-- Every decision about a finding records the full ID of the commit it was made on.
-  `diffowl findings fix --commit` now stores the full commit ID instead of the text you
-  typed, and fails if the commit does not exist.
 - `diffowl readiness` no longer asks for a new branch review after a reword, squash,
   clean rebase, or base move when the branch still makes exactly the change that was
   reviewed. Unanswered findings and failed or unfinished reviews of the replaced commits
@@ -45,32 +35,34 @@ repository. DiffOwl 0.7.0 cannot read preferences that contain them, and its rev
   `coverage.replayed_from` in JSON, and says when it did not read newer base code.
   Checking a review against a moved base needs Git 2.40 or later. See the
   [readiness contract](docs/readiness-contract.md#reviews-that-survive-a-rewrite-or-a-base-move).
-- `diffowl readiness` starts fewer Git processes, so it answers sooner.
+- The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
+  aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
+- DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
+  review there. `diffowl readiness` fails with `invalid telemetry JSON`. Their reviews and
+  findings commands also fail while a review from this version is running, or after one
+  crashes, until this version runs another review.
+  Update every DiffOwl install and hook that uses the same checkout.
 
 ### Fixed
 
-- On macOS, cancelling an Antigravity review no longer sometimes reports `Cleanup failed: kill EPERM`,
-  and stopping a Cursor worker no longer reports that it could not be stopped when it had. macOS
-  gives that error for processes that have already exited.
-- On Windows, `diffowl review` now shows the PowerShell policy message when
-  `Add-Type` is blocked. `diffowl backend` explains why a configured or installed
-  `agy` could not start or timed out. On macOS and Linux, both commands now
-  flag a possible missing interpreter or dynamic loader when `agy` exists
-  but cannot start. A missing `agy` still shows as unavailable.
-- Cancelling a commit or branch review while its temporary checkout is being created no
-  longer leaves a locked entry in `git worktree list`.
-- `diffowl backend` now says when it could not stop a process that `agy` started during the
-  version check, and exits with status 1. It previously reported Antigravity as unavailable.
-- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
-  without writing an untracked file that blocks `diffowl readiness`. Running
-  `diffowl init` or completing interactive first-time setup still creates the file.
-- On Windows, a completed Codex review is no longer sometimes discarded with "Codex App
-  Server did not close cleanly". This happened when Windows gave the process ID of the
-  exited Codex to another program.
+- A review of staged changes no longer fails with "Repository changed during" the review because
+  another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
+- Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
+  longer hide a bug in a staged change. Shallow reviews disable file tools.
+- Reviews now report incomplete input and its cause in diagnostics, and their text output
+  names the reviewed scope and actionable finding count. Deferred and dismissed findings are
+  counted separately.
+- DiffOwl now keeps `.diffowl/` out of Git without an ignore rule in your project. It adds a
+  `.gitignore` inside the directory and leaves one that is already there unchanged. Run
+  `diffowl hook install` again so that an installed hook does the same.
+- The hook of a repository without `.diffowl.yml` no longer writes its log to a parent folder that
+  has one. Run `diffowl hook install` again to update an installed hook.
+- A review that cannot open its local listener, as in some sandboxes, now names the address and
+  the cause instead of suggesting that you check the reviewer's setup.
 
-## [0.7.0] - 2026-12-24
+## [0.7.0] - 2026-12-25
 
-DiffOwl can now show its review on your GitHub pull request. It also supports
+DiffOwl can now show its review on your GitHub pull request and keep it current. It also supports
 OpenCode 2 and Antigravity, reviews test files by default, and gives the reviewer
 more context in every language.
 
@@ -81,11 +73,14 @@ more context in every language.
   (`diffowl review --base <ref>`) on each open branch after upgrading.
 - Update every DiffOwl install and hook that uses the same checkout. An older DiffOwl
   that shares a database with this version reports `review-failed` for the new version's
-  reviews, and it no longer sees your saved backend, model, and reviewer choices. Run
-  `diffowl hook install` if a Git hook points to an older CLI.
+  reviews, and it no longer sees your saved backend, model, and reviewer choices.
+- If you use the Git hook, run `diffowl hook install` once in each repository. The
+  installed script changed, and `diffowl hook status` reports the old one as stale.
 - Scripts can no longer read `report_path` or new files in `.diffowl/reviews/`. See
   Changed below.
-- OpenCode reviews on macOS and Linux now need `lsof`.
+- Agents and scripts that pass `--actor user` to `diffowl findings` commands need
+  `--actor agent`. See Changed below.
+- OpenCode reviews now need OpenCode 1.3.0 or later, and `lsof` on macOS and Linux.
 
 ### Added
 
@@ -95,14 +90,22 @@ more context in every language.
   findings that are not fixed, with the reasons for dismissing them. On a public
   repository, a person must confirm before it posts a finding verified as pre-existing.
   Preview with `--dry-run`. Set `publish.attribution: false` to drop the DiffOwl link.
+- `diffowl publish auto on` keeps that comment current without running `diffowl publish`
+  again. DiffOwl updates it in the background after a review, a finding change, or a push,
+  and posts the first comment on pull requests you opened. The choice is personal and off by
+  default. An update never starts a review or blocks a commit or push.
+- `diffowl publish include-findings on` describes unfixed findings every time, as
+  `--include-findings` does for one run.
 - The `opencode` backend works with OpenCode 2 as well as OpenCode 1, with no config
   change. For both versions, DiffOwl now checks that each new connection reaches a
   server running under your account before it sends review data. Launchers that hand the
   server to a separate process need an upgrade.
-- The new `antigravity` backend runs reviews through Google's `agy` CLI on macOS and
-  Linux, with your existing sign-in. It does not start if it finds global hooks, plugins,
-  MCP servers, rules, or skills, including any in `~/.agents/skills`. Select it with `diffowl backend antigravity`, or add an entry
-  such as `antigravity:gemini-neon-high` to `diffowl reviewers`.
+- The new `antigravity` backend runs reviews through Google's `agy` CLI on macOS, Linux,
+  and Windows, with your existing sign-in. Your own `agy` hooks, plugins, MCP servers, rules,
+  and skills stay out of reviews. On Windows this needs no setup. On macOS and Linux, a review
+  does not start if DiffOwl finds any, including any in `~/.agents/skills`. Select it with
+  `diffowl backend antigravity`, or add an entry such as `antigravity:gemini-neon-high` to
+  `diffowl reviewers`. See the [setup guide](docs/how-to.md#antigravity).
 - Short model names, such as `codex:luna` or `openai/luna` in OpenCode, follow the newest
   stable release of that model, unless your provider already offers a model under that
   exact name. Full IDs, such as `gpt-6-luna`, stay pinned. If a name has no unique match,
@@ -141,9 +144,24 @@ more context in every language.
   `review.id` to identify a review.
 - When your file filters exclude every changed file, DiffOwl records a skipped review and
   does not start a reviewer. Readiness accepts it for that exact committed change.
+- `diffowl findings fix` refuses to mark a finding fixed when the checked-out commit has
+  exactly the same files as a commit where a review reported it. Commit the fix first, or
+  dismiss the finding if it is wrong. Name the finding by its `fnd_` ID, because `latest:N`
+  stops working once you commit the fix.
+- Only an interactive terminal can record a decision about a finding as yours. Without
+  `--actor`, `diffowl findings` commands used to record `user` for everyone, so agents that
+  left it out looked like you. They now record `agent` outside a terminal, and `--actor user`
+  fails there.
+- Every decision about a finding records the full ID of the commit it was made on.
+  `diffowl findings fix --commit` now stores the full commit ID instead of the text you
+  typed, and fails if the commit does not exist.
+- `diffowl readiness` starts fewer Git processes, so it answers sooner.
 
 ### Fixed
 
+- In repositories without `.diffowl.yml`, `diffowl review` now uses the defaults
+  without writing an untracked file that blocks `diffowl readiness`. Running
+  `diffowl init` or completing interactive first-time setup still creates the file.
 - When a review reports several findings on the same quoted code, DiffOwl keeps the most
   severe one. It used to keep the first, so a note could hide an error and the branch
   could reach `ready`.
@@ -169,6 +187,8 @@ more context in every language.
   the commit it was reported on. If the next review missed the defect, the branch could
   report `ready` with the flagged code still in it. The finding now blocks until you resolve
   it or the rewrite removes or edits the flagged code. The output names the replaced commit.
+- Cancelling a commit or branch review while its temporary checkout is being created no
+  longer leaves a locked entry in `git worktree list`.
 - Checking out a branch that contains `.diffowl/preferences.yml` no longer replaces your
   saved backend and model, or deletes them when you switch back. DiffOwl ignores that file
   when Git tracks it. If you committed yours on purpose, choose your backend and model again.
@@ -205,6 +225,11 @@ more context in every language.
 - Codex reviews are kept when Codex returns a valid report but then shuts down slowly
   or with an error. The review output notes how Codex ended. DiffOwl previously discarded
   the finished review and recorded it as failed.
+- On Windows, a completed Codex review is no longer sometimes discarded with "Codex App
+  Server did not close cleanly". This happened when Windows gave the process ID of the
+  exited Codex to another program.
+- On macOS, stopping a Cursor review no longer sometimes reports that its worker could not be
+  stopped when it had already exited.
 - On macOS, a Claude review that failed because the CLI left processes running could
   report `kill EPERM` instead. It now says that descendants were left running.
 - A Claude review is now rejected when the CLI exits but leaves a process holding its

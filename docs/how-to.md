@@ -86,27 +86,22 @@ DiffOwl starts `agy` in a temporary workspace outside the repository. The agent 
 
 The CLI confirms the model it initialized. It does not identify the serving model in the final result, so DiffOwl leaves `effective_model` null in JSON. A conflicting effort override fails. Choose a matching slug or run `diffowl reasoning --reset`.
 
-### Cursor
+<a id="cursor"></a>
 
-Cursor reviews use the official Cursor SDK. The SDK needs its own sign-in. It does not reuse a Cursor CLI login.
+### Grok Build (Cursor SDK)
+
+Use `cursor` for Grok Build in commands and saved preferences. The SDK needs a separate sign-in from the Cursor CLI. If you already have a key, set `CURSOR_API_KEY` and skip the login command.
 
 ```bash
 diffowl cursor login
 diffowl cursor models
 diffowl backend cursor
-diffowl model composer-2.5
+diffowl model grok-4.7
 ```
 
-Pick the model ID from the list that `diffowl cursor models` prints for your account. `diffowl cursor login` creates a named API key that expires, and stores it in Cursor's credential store. To use an existing key instead, set `CURSOR_API_KEY`. Cursor bills usage to your Cursor account. To check the sign-in state without showing credentials, run `diffowl cursor status`.
+Choose a model ID from your account’s list. The last column shows the reasoning options for models that offer them. To try one on a single review, run `diffowl review --staged --reasoning high`. To save it for this model, run `diffowl reasoning high`.
 
-The Cursor backend does not support reasoning overrides yet. If you saved one, clear it:
-
-```bash
-diffowl backend cursor
-diffowl reasoning --reset
-```
-
-If `.diffowl.yml` still has a deprecated `reasoning` block, delete that block too. `diffowl reasoning --reset` changes only your local preferences, not project policy.
+`diffowl cursor login` creates an expiring API key in Cursor’s credential store. Usage is billed to that account. Run `diffowl cursor status` to check which sign-in method the SDK uses without printing the key.
 
 ## Review the right change
 
@@ -159,7 +154,10 @@ Branch review compares the merge base with `HEAD`. It does not include staged or
 
    ```bash
    diffowl findings show fnd_abc
+   diffowl findings show fnd_abc --review rev_def --format json
    ```
+
+Without `--review`, an ID shows the newest observation from any review. To inspect the observation named by a readiness `blocking_findings` entry, pass that entry's `review_id` with the finding ID. `latest:N` selects the observation from the current checkout's newest `HEAD` review automatically.
 
 3. Record the outcome:
 
@@ -261,9 +259,9 @@ The [agent handoff workflow](agent-handoff.md) has the full loop and adapters fo
 
 DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment. To skip that step, [turn on automatic updates](#keep-the-comment-current-automatically).
 
-The comment says how much of the branch was reviewed, at which commit, and counts the findings:
+The comment says how much of the branch was reviewed, at which commit, and by which model. It names the commits that no current review covers and counts the findings:
 
-> **DiffOwl** reviewed this branch at `abc1234`: 6 findings, 4 fixed, 2 dismissed, none open.
+> **DiffOwl** reviewed this branch at `abc1234`, except 1 commit: 6 findings, 4 fixed, 2 dismissed, none open. No current review covers `abc1234`. Reviewer: `codex:gpt-6.3-astra`.
 
 To describe the findings that are not fixed, use `--include-findings`. It adds each title and location, and the reason you recorded when you dismissed or deferred a finding. Check those reasons in the preview, because on a public repository anyone can read them. If you verified a finding as pre-existing, its bug is already in the base branch, so a person must confirm in a terminal before DiffOwl posts it. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
 
@@ -281,6 +279,41 @@ The setting is yours alone: it applies to this repository and its worktrees, and
 
 If you also turned on `include-findings`, updates post finding titles and your dismissal reasons without a preview.
 
+## Switch from npm to Homebrew
+
+Remove the npm copies first. Otherwise an older copy can run instead of the Homebrew one, and `brew link` fails if Homebrew's own npm installed it.
+
+1. List every installed copy:
+
+   ```bash
+   which -a diffowl
+   ```
+
+2. Remove the copy that Homebrew's npm installed. Use the full path, because plain `npm` can belong to nvm or another Node:
+
+   ```bash
+   "$(brew --prefix)/bin/npm" uninstall --global diffowl
+   ```
+
+   Remove any other copies with the `npm` in the same directory as each one.
+
+3. Install DiffOwl:
+
+   ```bash
+   brew install gutierrezje/tap/diffowl
+   ```
+
+   Homebrew asks you to trust the formula the first time. Use the full name, because `brew install diffowl` fails until you trust it.
+
+4. In each repository, reinstall the hooks you use:
+
+   ```bash
+   diffowl hook install
+   diffowl agent-hook install --client claude
+   ```
+
+Your reviews, findings, and settings stay in each repository. To update later, run `brew upgrade gutierrezje/tap/diffowl`. The hooks keep working after an upgrade.
+
 ## Use DiffOwl in scripts and CI
 
 To read a review from a script, ask for the versioned JSON document:
@@ -297,6 +330,8 @@ diffowl review --base --fail-on-findings
 
 To make that the default for the repository, set `gate.fail_on_findings: true` in `.diffowl.yml`.
 
+In review JSON, `review.target` identifies the requested scope. `review.status: "resolved"` means this review reported no actionable findings. Check `diagnostics` separately for incomplete input. Check `suppressed.lifecycle` for separate deferred and dismissed counts. The diagnostic includes a `diffowl findings show <id>` command for the first deferred finding, including in staged reviews. Use `--verbose` to include all hidden details and `diffowl readiness --base <ref> --format json` for branch-wide coverage and blockers.
+
 To read the finding backlog, use `--format json` with `diffowl findings list`, `diffowl findings show`, or `diffowl findings summary`.
 
 ## Fix common problems
@@ -305,5 +340,6 @@ To read the finding backlog, use `--format json` with `diffowl findings list`, `
 - **Codex runtime missing.** Install the Codex CLI and make sure `codex` is on your `PATH`.
 - **Codex authentication missing.** Run `codex` and sign in with ChatGPT.
 - **Review timed out.** Retry with `--depth shallow`, or raise `timeout` in `.diffowl.yml`.
+- **Local review listener could not start.** DiffOwl listens on `127.0.0.1` to show that a review is running. Allow local listeners in your sandbox, or run the review outside it.
 - **Hook review failed.** Run the retry command that the next foreground DiffOwl command prints, or read `.diffowl/hook.log`.
 - **Agent did not load `diffowl-resolve`.** Run `npx skills list` to confirm that the skill is installed, then restart or reload the agent.

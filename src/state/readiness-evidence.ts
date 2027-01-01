@@ -26,6 +26,8 @@ const CoverageRowSchema = z.object({
   published: z.union([z.literal(0), z.literal(1)]),
   skippedReason: z.string().nullable(),
   outcome: z.string().nullable(),
+  /** `backend:model`, or null when no reviewer ran or an old execution did not record it. */
+  reviewer: z.string().nullable(),
 });
 export type CoverageReview = z.output<typeof CoverageRowSchema> & {
   contextManifest: ReviewContextManifest | null;
@@ -72,8 +74,10 @@ export function readReadinessEvidence(db: SqliteDatabase) {
           id,
           input: operation.input,
           createdAt: execution.createdAt,
+          updatedAt: execution.updatedAt,
           outcome: execution.terminalOutcome,
           ownerLease: execution.ownerLease,
+          telemetry: execution.telemetry,
         };
       }),
     findings: db
@@ -100,7 +104,8 @@ export function readCoverageReviews(db: SqliteDatabase): CoverageReview[] {
     o.head_commit AS headCommit, c.policy_sha256 AS policySha256, c.input_verified AS inputVerified,
     c.untracked_actionable_count AS untrackedActionableCount,
     (c.review_id IS NOT NULL OR r.report_path IS NOT NULL) AS published,
-    r.skipped_reason AS skippedReason, e.terminal_outcome AS outcome
+    r.skipped_reason AS skippedReason, e.terminal_outcome AS outcome,
+    e.backend || ':' || COALESCE(e.effective_model, e.requested_model) AS reviewer
     FROM reviews r JOIN review_operations o ON o.id = r.operation_id
     LEFT JOIN review_coverage c ON c.review_id = r.id
     LEFT JOIN review_executions e ON e.id = r.source_execution_id

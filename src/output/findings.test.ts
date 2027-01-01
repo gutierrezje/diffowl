@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatFindingDetail,
   formatFindingList,
   renderFindingListJson,
   renderFindingSummaryJson,
@@ -61,6 +62,20 @@ describe("shortenFindingId", () => {
   it("returns copyable prefixes without unicode ellipsis", () => {
     expect(shortenFindingId(baseFinding.id)).toBe("fnd_aaaaaaaa");
     expect(shortenFindingId(baseFinding.id)).not.toContain("…");
+  });
+});
+
+describe("formatFindingDetail", () => {
+  it("prints the review ID associated with its observation", () => {
+    const output = formatFindingDetail({
+      finding: baseFinding,
+      observation: baseObservation,
+      events: [],
+      occurrence_count: 1,
+    });
+
+    expect(output).toContain("Review: rev_test");
+    expect(output).toContain("Location: src/auth.ts:12");
   });
 });
 

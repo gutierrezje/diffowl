@@ -43,7 +43,7 @@ by the caller's execution policy.
 | `acknowledge-policy-change` | The branch's `.diffowl.yml` yields a different review policy than the merge base's; `policy_change.base_policy_sha256` and `policy_sha256` are the two sides. Stop and ask the user. Do not change review policy to reach readiness, and do not edit, script, or fake the acknowledgement: the user reviews the change and runs, in a terminal, the exact command in `diagnostic`: `diffowl policy accept --base <target.base_commit>` plus `--depth <depth>` when readiness was queried with `--depth`. If the change was not requested, revert it. Re-query afterwards. |
 | `disposition-findings`      | Inspect the durable candidates and record each decision through the lifecycle below. Re-query after every mutation.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `commit-or-restore`         | Commit the coherent verified changes when authorized, or restore only explicitly disposable/authorized edits. Preserve unrelated work. If neither action is authorized, report the dirty checkout as blocked.                                                                                                                                                                                                                                                                                                                                                             |
-| `inspect-failure`           | Inspect the failed execution/runner output or `diffowl hook status --format json` for a hook failure. Repair its cause within scope, re-query, then explicitly retry the failed target if still required. Stop with the failure evidence if it persists; do not retry indefinitely.                                                                                                                                                                                                                                                                                       |
+| `inspect-failure`           | Inspect the readiness `failure` object for the target, execution ID, outcome, timestamp, and last phase when available. Match execution IDs to runner output; inspect publication when a completed execution has no review. Repair its cause within scope, re-query, then explicitly retry the failed target if still required. Stop with the failure evidence if it persists; do not retry indefinitely.                                                                                                                                                                 |
 | `repair-dependency`         | Report and repair the named Git/config/database/runtime read failure within scope. Schema migration is a separate explicit write; incompatible versions need a compatible CLI. Re-query after repair.                                                                                                                                                                                                                                                                                                                                                                     |
 | `handoff`                   | Emit the current proof below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
@@ -52,6 +52,15 @@ checkpoint. Readiness decides whether existing checkpoint plus repair coverage
 is sufficient; clients do not implement their own freshness or coverage policy.
 Keep the handoff checkout until the final query even if a review runner cleans
 up its own temporary worktree.
+
+An `abandoned-runner` failure has a persisted `running` outcome but no terminal
+result or live owner. Its timestamp is the last time it was reported running,
+not the time it stopped; use the execution ID and last known phase to find the
+stalled work. For a `hook-queue` failure, `diffowl hook status --format json`
+shows queue state but does not currently provide cause details; inspect
+`.diffowl/hook.log` for hook output when available. See
+[issue #247](https://github.com/gutierrezje/diffowl/issues/247) for that hook
+diagnostic gap. Readiness does not print raw provider output or credentials.
 
 ## Review policy changes
 
@@ -72,9 +81,11 @@ any further policy edit needs a new one; a moved base with unchanged policies do
 
 Use `blocking_findings` from readiness for this branch. The repository backlog
 can include unrelated work and omits deferred findings. Inspect each ID with
-`diffowl findings show <fnd_id> --format json` and verify the concern against the
-current branch. If an older CLI only returns counts, use exact review receipts
-to establish scope or report the missing IDs as a blocker.
+`diffowl findings show <fnd_id> --review <review_id> --format json`, using the
+`review_id` in the same readiness entry, and verify the concern against the
+current branch. An unscoped ID may show a newer observation from another review.
+If an older CLI only returns counts, use exact review receipts to establish scope
+or report the missing IDs as a blocker.
 
 Reopen a deferred finding before fixing or dismissing it. Record each decision
 with its durable ID.
@@ -99,8 +110,8 @@ resolve it. Never dismiss a real issue to reach ready or edit the stored state.
 If the same failure occurs on the merge base and `HEAD`, track it separately.
 Reproduce it in both clean snapshots and record the expected and observed
 results in an attestation. Use the full finding ID and `review_id` from the
-matching `blocking_findings` entry in readiness. The latest observation shown
-by `findings show` can belong to another branch. Include an absolute issue URL.
+matching `blocking_findings` entry in readiness. Inspect that exact pair with
+`findings show <fnd_id> --review <review_id> --format json`. Include an absolute issue URL.
 See the [evidence format](reference.md#verify-a-pre-existing-finding). Keep the
 evidence file outside the checkout.
 
@@ -110,26 +121,31 @@ diffowl findings verify-pre-existing <fnd_id> --base <base-ref> --evidence <path
 
 Use the same `--depth` as readiness when one was selected. The command trusts
 the operator's attestation. It does not run the reproduction or fetch the issue.
-Re-query readiness and include `pre_existing_findings` in the final proof when
-present. The finding keeps its lifecycle status. A changed base, `HEAD`, policy,
-review observation, or lifecycle state requires fresh verification. Leave an
-unverified finding blocked.
+Re-query readiness and report any `pre_existing_findings` in the handoff. The
+finding keeps its lifecycle status. A changed base, `HEAD`, policy, review
+observation, or lifecycle state requires fresh verification. Leave an unverified
+finding blocked.
 
 ## Handoff proof
 
-Attach the final CLI JSON unchanged. State the total finding blockers
-(`open + regressed + deferred + untracked`) alongside it. Keep the full commit
-and review IDs. A mutable report alias cannot identify the reviewed change.
+Match the report to its reader:
+
+- **A person:** state the result, the reason, and the next step in a sentence, and
+  give the total finding blockers (`open + regressed + deferred + untracked`) if
+  there are any. Do not paste the JSON unless they ask for it.
+- **Another agent or a tool:** attach the final CLI JSON unchanged, with the full
+  commit and review IDs. A mutable report alias cannot identify the reviewed
+  change.
 
 Report a dirty worktree or operational error separately. Either can prevent
 handoff even with zero finding blockers.
 
-For not-ready or error, attach the actual response and name the unresolved
-action/diagnostic. If no valid response exists, include the command, process
-failure, and stderr instead; do not fabricate proof fields. Verification results
-can still be reported, but the branch is not ready. Any subsequent mutation
-invalidates this handoff response and requires a new query. A ready proof is
-local review evidence; it does not grant commit, push, or merge authority.
+For not-ready or error, name the unresolved action/diagnostic. If no valid
+response exists, report the command, process failure, and stderr instead; do not
+fabricate proof fields. Verification results can still be reported, but the
+branch is not ready. Any subsequent mutation invalidates this result and requires
+a new query. A ready proof is local review evidence; it does not grant commit,
+push, or merge authority.
 
 ## Client adapters
 
@@ -143,7 +159,7 @@ table or readiness calculation:
 
 | Client        | Adapter/example                                                                                                                                               |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex         | Keep the managed block in the project `AGENTS.md`; include its proof in the final response or delegated handoff.                                              |
+| Codex         | Keep the managed block in the project `AGENTS.md`; report its result as described in [Handoff proof](#handoff-proof).                                         |
 | Claude Code   | In `CLAUDE.md`, add: “Before completion, read and follow the DiffOwl section in AGENTS.md.” Its optional SessionStart findings summary supplies context only. |
 | Cursor        | In a project rule, add: “Before completion, read and follow the DiffOwl section in AGENTS.md.”                                                                |
 | Generic agent | Load the DiffOwl section of AGENTS.md into the task instructions and capture both stdout and exit status from the CLI.                                        |

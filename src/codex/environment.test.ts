@@ -6,6 +6,7 @@ describe("buildCodexEnvironment", () => {
     const environment = buildCodexEnvironment(
       {
         MOCK_APP_SERVER_MODE: "immediate",
+        MOCK_APP_SERVER_EVIDENCE: "fixture evidence",
         MOCK_CLI_STDERR_VALUE: "visible-control",
         MOCK_OPENAI_API_KEY: "mock-api-secret",
         MOCK_SECRET: "mock-secret",
@@ -39,6 +40,7 @@ describe("buildCodexEnvironment", () => {
       XDG_CONFIG_HOME: "/tmp/config",
       SSL_CERT_FILE: "/tmp/cert.pem",
       MOCK_APP_SERVER_MODE: "immediate",
+      MOCK_APP_SERVER_EVIDENCE: "fixture evidence",
       MOCK_CLI_STDERR_VALUE: "visible-control",
     });
     if (process.platform === "win32") {
