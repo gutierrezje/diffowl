@@ -153,8 +153,8 @@ review, so it overrides two readiness actions:
 - `review-branch`: run it only at the points above.
 
 Tell the user the readiness result, the reason, and the next step in a sentence.
-Do not paste the JSON, even though the handoff workflow says to attach it. Include
-it unchanged only when another agent or tool will read it, or the user asks.
+Include the JSON, unchanged, only when another agent or tool will read it or the
+user asks.
 
 If commits landed after the last review, name each one and how you verified it. Do
 not report that branch as `ready`.

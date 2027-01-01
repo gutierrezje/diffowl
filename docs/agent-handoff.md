@@ -121,26 +121,31 @@ diffowl findings verify-pre-existing <fnd_id> --base <base-ref> --evidence <path
 
 Use the same `--depth` as readiness when one was selected. The command trusts
 the operator's attestation. It does not run the reproduction or fetch the issue.
-Re-query readiness and include `pre_existing_findings` in the final proof when
-present. The finding keeps its lifecycle status. A changed base, `HEAD`, policy,
-review observation, or lifecycle state requires fresh verification. Leave an
-unverified finding blocked.
+Re-query readiness and report any `pre_existing_findings` in the handoff. The
+finding keeps its lifecycle status. A changed base, `HEAD`, policy, review
+observation, or lifecycle state requires fresh verification. Leave an unverified
+finding blocked.
 
 ## Handoff proof
 
-Attach the final CLI JSON unchanged. State the total finding blockers
-(`open + regressed + deferred + untracked`) alongside it. Keep the full commit
-and review IDs. A mutable report alias cannot identify the reviewed change.
+Match the report to its reader:
+
+- **A person:** state the result, the reason, and the next step in a sentence, and
+  give the total finding blockers (`open + regressed + deferred + untracked`) if
+  there are any. Do not paste the JSON unless they ask for it.
+- **Another agent or a tool:** attach the final CLI JSON unchanged, with the full
+  commit and review IDs. A mutable report alias cannot identify the reviewed
+  change.
 
 Report a dirty worktree or operational error separately. Either can prevent
 handoff even with zero finding blockers.
 
-For not-ready or error, attach the actual response and name the unresolved
-action/diagnostic. If no valid response exists, include the command, process
-failure, and stderr instead; do not fabricate proof fields. Verification results
-can still be reported, but the branch is not ready. Any subsequent mutation
-invalidates this handoff response and requires a new query. A ready proof is
-local review evidence; it does not grant commit, push, or merge authority.
+For not-ready or error, name the unresolved action/diagnostic. If no valid
+response exists, report the command, process failure, and stderr instead; do not
+fabricate proof fields. Verification results can still be reported, but the
+branch is not ready. Any subsequent mutation invalidates this result and requires
+a new query. A ready proof is local review evidence; it does not grant commit,
+push, or merge authority.
 
 ## Client adapters
 
@@ -154,7 +159,7 @@ table or readiness calculation:
 
 | Client        | Adapter/example                                                                                                                                               |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex         | Keep the managed block in the project `AGENTS.md`; include its proof in the final response or delegated handoff.                                              |
+| Codex         | Keep the managed block in the project `AGENTS.md`; report its result as described in [Handoff proof](#handoff-proof).                                         |
 | Claude Code   | In `CLAUDE.md`, add: “Before completion, read and follow the DiffOwl section in AGENTS.md.” Its optional SessionStart findings summary supplies context only. |
 | Cursor        | In a project rule, add: “Before completion, read and follow the DiffOwl section in AGENTS.md.”                                                                |
 | Generic agent | Load the DiffOwl section of AGENTS.md into the task instructions and capture both stdout and exit status from the CLI.                                        |
