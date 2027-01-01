@@ -219,6 +219,12 @@ To show the open finding summary when a Claude Code session starts, install the 
 diffowl agent-hook install --client claude
 ```
 
+If you write code in Antigravity, Cursor or OpenCode, install the [author hook](reference.md#author-hooks) so DiffOwl can pick a reviewer from another model family:
+
+```bash
+diffowl agent-hook install --client opencode
+```
+
 ## Check that a branch is ready for handoff
 
 Run the readiness query against the base branch:

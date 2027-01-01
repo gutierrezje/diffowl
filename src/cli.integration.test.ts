@@ -15,6 +15,7 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -47,6 +48,17 @@ import type { FindingCandidate, ReviewSeverity } from "./state/types.js";
 
 const projectRoot = join(import.meta.dirname, "..");
 const cliPath = join(projectRoot, "dist/cli.js");
+/** The suite can run inside an agent session, which must not pass for the one under test. */
+const NO_AGENT_SESSION = {
+  AI_AGENT: "",
+  ANTIGRAVITY_CONVERSATION_ID: "",
+  CLAUDECODE: "",
+  CODEX_THREAD_ID: "",
+  CURSOR_CONVERSATION_ID: "",
+  DIFFOWL_AUTHOR: "",
+  DIFFOWL_MODEL: "",
+  OPENCODE_SESSION_ID: "",
+};
 const mockCodexCliPath = join(projectRoot, "src/codex/fixtures/mock-codex-cli.mjs");
 const fakeGhPath = join(projectRoot, "src/github/fixtures/fake-gh.mjs");
 const mockClaudeCliPath = join(projectRoot, "src/claude/fixtures/mock-claude.mjs");
@@ -686,9 +698,7 @@ describe("diffowl CLI", () => {
             { id: "gpt-6.1-luna", model: "gpt-6.1-luna", hidden: true },
           ],
         ]),
-        AI_AGENT: "",
-        DIFFOWL_AUTHOR: "",
-        DIFFOWL_MODEL: "",
+        ...NO_AGENT_SESSION,
       };
       for (const [thread, claude, backend, model] of [
         ["test", "", "claude", "fable"],
@@ -4298,6 +4308,179 @@ describe("diffowl agent-hook install", () => {
     expect(existsSync(join(repo, ".claude", "settings.json"))).toBe(false);
     expect(existsSync(join(repo, ".claude"))).toBe(false);
   });
+});
+
+describe("author detection hooks", () => {
+  const author = async (cwd: string, env: NodeJS.ProcessEnv) => {
+    const args = [cliPath, "reviewers", "--format", "json"];
+    const { stdout } = await execa(process.execPath, args, {
+      cwd,
+      env: { ...NO_AGENT_SESSION, ...env },
+    });
+    return z.object({ author: z.string() }).parse(JSON.parse(stdout)).author;
+  };
+  const install = (cwd: string, client: string) =>
+    execa(process.execPath, [cliPath, "agent-hook", "install", "--client", client], { cwd });
+
+  // Each client's own file, a hook the user already has there, and where DiffOwl's command lands.
+  const shellClients = [
+    {
+      client: "cursor",
+      file: ".cursor/hooks.json",
+      workingDirectory: ".",
+      variable: "CURSOR_CONVERSATION_ID",
+      existing: { version: 1, hooks: { preToolUse: [{ command: "./mine.sh" }], stop: [] } },
+      commands: z
+        .object({ hooks: z.object({ preToolUse: z.array(z.object({ command: z.string() })) }) })
+        .transform(({ hooks }) => hooks.preToolUse.map(({ command }) => command)),
+      userCommands: ["./mine.sh"],
+      payload: (id: string, model?: string) =>
+        JSON.stringify({ conversation_id: id, model, tool_name: "Shell" }),
+    },
+    {
+      client: "antigravity",
+      file: ".agents/hooks.json",
+      workingDirectory: ".agents",
+      variable: "ANTIGRAVITY_CONVERSATION_ID",
+      existing: { mine: { PreToolUse: [{ matcher: "*", hooks: [{ command: "./mine.sh" }] }] } },
+      commands: z
+        .record(
+          z.string(),
+          z.object({
+            PreToolUse: z.array(z.object({ hooks: z.array(z.object({ command: z.string() })) })),
+          }),
+        )
+        .transform((hooks) =>
+          Object.values(hooks).flatMap(({ PreToolUse }) =>
+            PreToolUse.flatMap((group) => group.hooks.map(({ command }) => command)),
+          ),
+        ),
+      userCommands: ["./mine.sh"],
+      payload: (id: string, model?: string) =>
+        JSON.stringify({ conversationId: id, modelName: model }),
+    },
+  ];
+
+  it.skipIf(process.platform === "win32").each(shellClients)(
+    "follows the model of a $client conversation",
+    async ({ client, file, workingDirectory, variable, existing, commands, ...rest }) => {
+      const repo = await createRepo(`diffowl-cli-author-${client}-`);
+      await writeFile(join(repo, "README.md"), "hello\n");
+      await commitAll(repo, "initial");
+      const path = join(repo, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(existing));
+      await install(repo, client);
+      await install(repo, client);
+
+      const installed = commands.parse(JSON.parse(await readFile(path, "utf8")));
+      expect(installed).toHaveLength(2);
+      expect(installed.slice(0, 1)).toEqual(rest.userCommands);
+      const hook = async (input: string) => {
+        const result = await execa("sh", ["-c", installed[1]!], {
+          cwd: join(repo, workingDirectory),
+          input,
+        });
+        // Anything else could approve or block the command the agent is about to run.
+        expect(result.stdout).toBe("{}");
+      };
+
+      expect(await author(repo, { [variable]: "one" })).toBe("unknown");
+      await hook(rest.payload("one", "gemini-4-neon-high"));
+      await hook(rest.payload("two", "grok-4.7"));
+      expect(await author(repo, { [variable]: "one" })).toBe("google");
+      expect(await author(repo, { [variable]: "two" })).toBe("xai");
+
+      await hook(rest.payload("one", "claude-opus-5-5-high"));
+      expect(await author(repo, { [variable]: "one" })).toBe("anthropic");
+      // A session started from another agent's shell inherits that agent's variables.
+      expect(await author(repo, { [variable]: "one", CODEX_THREAD_ID: "outer" })).toBe("unknown");
+      expect(await author(repo, { [variable]: "one", DIFFOWL_AUTHOR: "gpt" })).toBe("openai");
+
+      const linked = join(repo, "linked");
+      await execa("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: repo });
+      expect(await author(linked, { [variable]: "one" })).toBe("anthropic");
+
+      await hook("not json");
+      expect(await author(repo, { [variable]: "one" })).toBe("anthropic");
+      await hook(rest.payload("one"));
+      expect(await author(repo, { [variable]: "one" })).toBe("unknown");
+    },
+    15000,
+  );
+
+  it("follows the model of an OpenCode session in both plugin formats", async () => {
+    const repo = await createRepo("diffowl-cli-author-opencode-");
+    await install(repo, "opencode");
+    const path = join(repo, ".opencode", "plugins", "diffowl-author.js");
+    const { default: plugin } = await import(pathToFileURL(path).href);
+
+    const v1 = await plugin.server();
+    const send = (modelID: string) =>
+      v1["chat.message"](
+        { sessionID: "first" },
+        { message: { model: { providerID: "opencode-go", modelID } } },
+      );
+    const shell = { env: {} };
+    await v1["shell.env"]({ cwd: repo, sessionID: "first" }, shell);
+    await send("glm-5.4");
+    expect(await author(repo, shell.env)).toBe("zhipu");
+    await send("qwen4-max");
+    expect(await author(repo, shell.env)).toBe("qwen");
+    // A terminal the user opens in OpenCode has no session.
+    const terminal = { env: {} };
+    await v1["shell.env"]({ cwd: repo }, terminal);
+    expect(terminal.env).toEqual({});
+
+    type ModelRequest = { sessionID: string; model: { providerID: string; id: string } };
+    let context: (event: ModelRequest) => Promise<void> = async () => {};
+    await plugin.setup({
+      session: { hook: async (_name: string, callback: typeof context) => (context = callback) },
+    });
+    await context({ sessionID: "second", model: { providerID: "minimax", id: "minimax-m4" } });
+    expect(await author(repo, { OPENCODE_SESSION_ID: "second" })).toBe("minimax");
+  }, 15000);
+
+  it("leaves a file it did not create alone", async () => {
+    const repo = await createRepo("diffowl-cli-author-foreign-");
+    const plugin = join(repo, ".opencode", "plugins", "diffowl-author.js");
+    await mkdir(dirname(plugin), { recursive: true });
+    await writeFile(plugin, "export default {};\n");
+    await expect(install(repo, "opencode")).rejects.toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("was not created by DiffOwl"),
+    });
+    expect(await readFile(plugin, "utf8")).toBe("export default {};\n");
+  });
+
+  it("queues a commit with the recorded author and drops records after 30 days", async () => {
+    const repo = await createRepo("diffowl-cli-author-queue-");
+    await stageCodeChange(repo);
+    await commitAll(repo, "initial");
+    const record = (id: string, model: string) =>
+      execa(process.execPath, [cliPath, "agent-hook", "record", "--client", "opencode"], {
+        cwd: repo,
+        input: JSON.stringify({ sessionID: id, model }),
+      });
+    await record("old", "openai/gpt-6.2-astra");
+    const records = join(repo, ".diffowl", "agent-sessions");
+    const [old] = await readdir(records);
+    const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    await utimes(join(records, old!), expired, expired);
+    await record("current", "openrouter/x-ai/grok-4.7");
+    expect(await readdir(records)).toHaveLength(1);
+    expect(await author(repo, { OPENCODE_SESSION_ID: "old" })).toBe("unknown");
+
+    // Hold the worker lock so the commit stays queued.
+    await writeFile(join(repo, ".diffowl", "hook-review.lock"), String(process.pid));
+    await execa(process.execPath, [cliPath, "hook-run"], {
+      cwd: repo,
+      env: { ...NO_AGENT_SESSION, OPENCODE_SESSION_ID: "current" },
+    });
+    const pending = join(repo, ".diffowl", "pending-reviews");
+    const [queued] = await readdir(pending);
+    expect(JSON.parse(await readFile(join(pending, queued!), "utf8")).author).toBe("xai");
+  }, 15000);
 });
 
 /**

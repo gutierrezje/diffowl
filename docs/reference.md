@@ -18,7 +18,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl reasoning`     | View or change reasoning for the selected model                       |
 | `diffowl cursor`        | Sign in to Grok Build and list models and reasoning options           |
 | `diffowl hook`          | Manage the post-commit hook                                           |
-| `diffowl agent-hook`    | Manage agent client session hooks                                     |
+| `diffowl agent-hook`    | Manage agent client hooks                                             |
 | `diffowl server`        | Manage the local OpenCode server                                      |
 
 ## Review scopes
@@ -359,11 +359,31 @@ diffowl reviewers --reset
 Use a model ID supported by each account. The preview never starts a provider. When you run a review, DiffOwl sends the review context to the selected provider. A failed provider stops that review without trying another.
 
 1. An explicit `--backend`, `--model` or `DIFFOWL_MODEL` bypasses the list and uses the usual manual settings for any missing choice.
-2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Conflicting signals or no signal mean the author is unknown. An unrecognized explicit author stops automatic selection. Use `--author unknown` to request the first reviewer. DiffOwl does not inspect Git identities or guess who wrote a branch.
-3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning.
+2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Antigravity, Cursor and OpenCode need the [author hook](#author-hooks). Sessions that disagree, or no signal, mean the author is unknown. An unrecognized explicit author stops automatic selection. Use `--author unknown` to request the first reviewer. DiffOwl does not inspect Git identities or guess who wrote a branch.
+3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning. Names that do not say which model runs, such as `cursor:auto` and `opencode/big-pickle`, have no known family.
 4. `--reasoning` overrides saved reasoning. A saved variant applies only to the same backend and model.
 
 The post-commit hook saves the author family and any `DIFFOWL_MODEL` override when it queues the commit. The worker uses those values even on retry and reads the current reviewer list at review time. Older queue entries have an unknown author. To identify a writer in a regular shell, run `DIFFOWL_AUTHOR=opus git commit` or set the variable for that session. If your hook points to an older CLI, run `diffowl hook install` with the updated build.
+
+#### Author hooks
+
+Antigravity, Cursor and OpenCode can each run models from several families, and their shells do not say which one is active. Install a hook in each repository where you use them:
+
+```sh
+diffowl agent-hook install --client antigravity   # .agents/hooks.json
+diffowl agent-hook install --client cursor        # .cursor/hooks.json
+diffowl agent-hook install --client opencode      # .opencode/plugins/diffowl-author.js
+```
+
+Then start a new session in the client. The hook saves the model of each conversation in `.diffowl/agent-sessions`, and DiffOwl looks it up when that conversation runs a review or commits. It saves the model name and a hash of the conversation ID, never prompts or commands, and drops a record after 30 days. If you switch models, later reviews and commits use the new one.
+
+- The hook never approves or blocks a command. If it fails, the author is unknown.
+- The files contain the paths to Node and DiffOwl on your machine. An uncommitted file counts as a local change in `diffowl readiness`, so commit it or ignore it. Linked worktrees need the file too. Run the install command again if those paths change.
+- The OpenCode plugin works with version 2, and with version 1 from 1.3.4. The Antigravity and Cursor hooks do not support Windows yet.
+- An agent started from another agent's shell inherits its variables. If the two use different families, the author is unknown.
+- Without the hook, use `--author` or `DIFFOWL_AUTHOR`.
+
+To remove a hook, delete the OpenCode file, the `diffowl-author` entry for Antigravity, or the entry that ends in `'record' '--client' 'cursor'` for Cursor.
 
 ### Model names and versions
 

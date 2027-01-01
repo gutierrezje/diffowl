@@ -22,6 +22,11 @@ increments that may include backward-compatible features and fixes.
 - `diffowl readiness` now identifies the failed execution, abandoned runner, missing
   publication, or failed hook queue item behind `inspect-failure`. It includes the
   target, outcome, time, and last known phase when available.
+- Automatic reviewer selection can now tell which model is writing in Antigravity, Cursor and
+  OpenCode 1 and 2. Run `diffowl agent-hook install --client antigravity`, `cursor` or
+  `opencode` in a repository to turn it on. See [Author hooks](docs/reference.md#author-hooks).
+- Automatic reviewer selection recognizes the GLM, Qwen and MiniMax model families, so those
+  reviewers count as independent of other families.
 
 ### Changed
 

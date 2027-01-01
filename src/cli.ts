@@ -5,6 +5,7 @@ import chalk from "chalk";
 import ora from "ora";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
+import { text } from "node:stream/consumers";
 import { authorFamily, canRouteReviewer, parseReviewers, selectReviewer } from "./reviewers.js";
 import {
   loadConfigWithDiagnostics,
@@ -91,6 +92,8 @@ import {
   yesNoPromptSuffix,
   type AgentPathResult,
 } from "./integrations/agent-path.js";
+import { isSessionClient, recordSessionModel } from "./integrations/agent-sessions.js";
+import { installAuthorHook } from "./integrations/author-hooks.js";
 import { installClaudeCodeHook } from "./integrations/claude-code.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
 import { formatReview, printHeader } from "./review/formatter.js";
@@ -477,7 +480,7 @@ program
     }
 
     const reviewOverrides: Parameters<typeof loadEffectiveReviewConfigOrExit>[0] = {
-      author: authorFamily(process.env, options.author),
+      author: await authorFamily(process.env, options.author),
     };
     if (options.backend !== undefined) {
       reviewOverrides.backend = options.backend;
@@ -1101,7 +1104,7 @@ program
           : entries.length
             ? parseReviewers(entries)
             : (await loadReviewPreferences()).reviewers;
-        const author = authorFamily(process.env, options.author);
+        const author = await authorFamily(process.env, options.author);
         const override = process.env["DIFFOWL_MODEL"]?.trim() || undefined;
         const route = canRouteReviewer(undefined, override)
           ? selectReviewer(reviewers, author)
@@ -1647,38 +1650,57 @@ program
   });
 
 // Agent client hooks. Distinct from the `hook` group above, which is the git post-commit hook.
-const AGENT_HOOK_CLIENTS = ["claude"] as const;
+const AGENT_HOOK_CLIENTS = ["claude", "antigravity", "cursor", "opencode"] as const;
 
-const agentHookCmd = program.command("agent-hook").description("Manage agent client session hooks");
+const agentHookCmd = program.command("agent-hook").description("Manage agent client hooks");
 
 agentHookCmd
   .command("install")
-  .description("Install the session-start findings hook for an agent client")
+  .description("Show findings in Claude Code, or identify the model writing in another client")
   .requiredOption("--client <client>", `Agent client: ${AGENT_HOOK_CLIENTS.join(", ")}`)
-  .action(async (options: { client: string }) => {
-    // Exhaustive local dispatch rather than a registry: one adapter does not yet prove a shared
-    // contract, and the rejecting default keeps the supported set explicit (D-13, D-19).
-    switch (options.client) {
-      case "claude": {
-        try {
-          // Anchor to the project root, not the invocation directory: Claude loads
-          // .claude/settings.json from the project root, so installing from a subdirectory would
-          // otherwise write a hook that never runs. Same anchor the rest of the CLI uses.
-          const result = await installClaudeCodeHook(getProjectRoot());
-          console.log(chalk.green(`✓ Claude Code session hook ${result.action}`));
-          console.log(chalk.dim("Client: claude"));
-          console.log(chalk.dim(`Settings: ${result.settingsPath}`));
-        } catch (err) {
-          console.error(chalk.red(err instanceof Error ? err.message : String(err)));
-          process.exit(1);
-        }
+  .action(async ({ client }: { client: string }) => {
+    if (client !== "claude" && !isSessionClient(client)) {
+      console.error(chalk.red(`Unsupported client: ${client}`));
+      console.error(chalk.dim(`Supported clients: ${AGENT_HOOK_CLIENTS.join(", ")}`));
+      process.exit(1);
+    }
+    try {
+      // Anchor to the project root, not the invocation directory: each client loads its project
+      // settings from there, so installing from a subdirectory would otherwise write a hook that
+      // never runs. Same anchor the rest of the CLI uses.
+      const projectRoot = getProjectRoot();
+      if (client === "claude") {
+        const result = await installClaudeCodeHook(projectRoot);
+        console.log(chalk.green(`✓ Claude Code session hook ${result.action}`));
+        console.log(chalk.dim("Client: claude"));
+        console.log(chalk.dim(`Settings: ${result.settingsPath}`));
         return;
       }
-      default:
-        console.error(chalk.red(`Unsupported client: ${options.client}`));
-        console.error(chalk.dim(`Supported clients: ${AGENT_HOOK_CLIENTS.join(", ")}`));
-        process.exit(1);
+      const result = await installAuthorHook(client, projectRoot);
+      console.log(chalk.green(`✓ Author detection ${result.action}`));
+      console.log(chalk.dim(`Client: ${client}`));
+      console.log(chalk.dim(`Settings: ${result.path}`));
+      console.log(chalk.dim("Start a new session in the client to load it."));
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
     }
+  });
+
+agentHookCmd
+  .command("record", { hidden: true })
+  .description("Record the model named by a client hook payload on standard input")
+  .requiredOption("--client <client>", "Agent client")
+  .action(async ({ client }: { client: string }) => {
+    try {
+      if (!isSessionClient(client)) throw new Error(`Unsupported client: ${client}`);
+      await recordSessionModel(client, await text(process.stdin));
+    } catch (err) {
+      // The client is about to run the agent's command, and this must never stop it.
+      console.error(`diffowl: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    // An empty object answers the hook without an opinion on the command's permission.
+    console.log("{}");
   });
 
 function collectEvalCaseIds(value: string, previous: string[]): string[] {
