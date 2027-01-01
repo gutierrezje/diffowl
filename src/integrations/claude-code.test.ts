@@ -362,7 +362,7 @@ async function expectRunningNode(command: string): Promise<void> {
 function isManagedEntry(entry: ClaudeHookEntry): boolean {
   const signature = [...CLAUDE_HOOK_ARGS_SIGNATURE];
   const args = entry.args ?? [];
-  return args.slice(-signature.length).join(" ") === signature.join(" ");
+  return args.slice(-signature.length).join("\0") === signature.join("\0");
 }
 
 async function createProject(prefix: string): Promise<string> {
