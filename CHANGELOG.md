@@ -9,6 +9,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Added
 
+- `diffowl findings show` accepts `--review <review-id>` to inspect the exact observation
+  from a review. `latest:N` uses the selected `HEAD` review's observation, and text output
+  includes its review ID.
 - `diffowl review --format json` now reports what a review ran with in
   `review.execution.evidence`, so you can tell whether two reviews are comparable. Codex
   reviews record the Codex and adapter versions, a hash of the prompt, the review policy

@@ -64,8 +64,9 @@ function formatReviewScope(target: ReviewTarget): string {
 }
 
 /**
- * Print the whole finding. `diffowl findings show` reads the newest review that reported it, and
- * findings without an ID are not stored, so this output is the only record of what this review said.
+ * Print the whole finding. `diffowl findings show` can select an exact review observation, and an
+ * unscoped ID reads the newest one across reviews. Findings without an ID are not stored, so this
+ * output is the only record of what this review said.
  */
 function formatFinding(finding: ReviewFinding, marker: string): string {
   const { durable } = finding;
