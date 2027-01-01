@@ -168,7 +168,12 @@ describe.skipIf(process.platform === "win32")(
 
     async function reviewBranch(
       findings: ReviewFinding[] = [],
-      overrides: { from?: string; targetKind?: "commit"; skippedReason?: string } = {},
+      overrides: {
+        from?: string;
+        targetKind?: "commit";
+        skippedReason?: string;
+        model?: string;
+      } = {},
     ): Promise<string[]> {
       const { from = base, ...rest } = overrides;
       const stateDir = join(root, ".diffowl");
@@ -230,7 +235,7 @@ describe.skipIf(process.platform === "win32")(
       expect(after[1]?.body).toBe(
         [
           COMMENT_MARKER,
-          `**DiffOwl** reviewed this branch at \`${head.slice(0, 7)}\`: no warnings or errors.`,
+          `**DiffOwl** reviewed this branch at \`${head.slice(0, 7)}\`: no warnings or errors. Reviewer: \` opencode:test/model \`.`,
           "",
           "<sub>Checked locally with [DiffOwl](https://github.com/gutierrezje/diffowl)</sub>",
         ].join("\n"),
@@ -270,7 +275,7 @@ describe.skipIf(process.platform === "win32")(
       await publish();
       const [comment] = await comments();
       expect(comment?.body).toContain(
-        `reviewed this branch at \`${head.slice(0, 7)}\`: 4 findings, 1 fixed, 1 dismissed, 1 deferred, 1 open.\n`,
+        `reviewed this branch at \`${head.slice(0, 7)}\`: 4 findings, 1 fixed, 1 dismissed, 1 deferred, 1 open. Reviewer: \` opencode:test/model \`.\n`,
       );
       expect(comment?.body).not.toMatch(/Title of|Body of|evidence|secret-path|private/);
 
@@ -308,7 +313,7 @@ describe.skipIf(process.platform === "win32")(
         });
         await publish();
         expect((await comments())[0]?.body).toContain(
-          "except 1 commit: no warnings or errors. The review was not against the latest ` parent `.",
+          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. The review was not against the latest \` parent \`.`,
         );
       });
 
@@ -326,7 +331,7 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          "except 1 commit: no warnings or errors. DiffOwl's settings",
+          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. DiffOwl's settings`,
         );
       });
 
@@ -380,16 +385,53 @@ describe.skipIf(process.platform === "win32")(
         expect((await comments())[0]?.body).toContain(
           `**DiffOwl** found no files to review on this branch at \`${head.slice(0, 7)}\`, because its settings exclude them.`,
         );
+        expect((await comments())[0]?.body).not.toContain("Reviewer");
       });
 
-      it("counts the commits that no review covers", async () => {
+      it("names the commits that no review covers, oldest first", async () => {
         await reviewBranch();
-        head = await commit("export const price = 13;\n");
+        const first = await commit("export const price = 13;\n");
+        head = await commit("export const price = 14;\n");
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          `reviewed this branch at \`${head.slice(0, 7)}\`, except 1 commit: no warnings or errors.`,
+          `reviewed this branch at \`${head.slice(0, 7)}\`, except 2 commits: no warnings or errors. Not reviewed: \`${first.slice(0, 7)}\`, \`${head.slice(0, 7)}\`.`,
         );
+      });
+
+      it("shortens a long list of commits that no review covers", async () => {
+        await reviewBranch();
+        const missing: string[] = [];
+        for (let price = 13; price < 20; price++) {
+          missing.push((await commit(`export const price = ${price};\n`)).slice(0, 7));
+        }
+        head = await git("rev-parse", "HEAD");
+        await updateGitHub();
+        await publish();
+        const body = (await comments())[0]?.body;
+        expect(body).toContain("except 7 commits");
+        expect(body).toContain(
+          `Not reviewed: ${missing
+            .slice(0, 5)
+            .map((sha) => `\`${sha}\``)
+            .join(", ")} and 2 more.`,
+        );
+      });
+
+      it("names each reviewer whose review covers the branch, and no other", async () => {
+        await reviewBranch([], { model: "acme/first" });
+        const from = head;
+        head = await commit("export const price = 13;\n");
+        await reviewBranch([], { from, targetKind: "commit", model: "acme/second" });
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          "no warnings or errors. Reviewers: ` opencode:acme/first `, ` opencode:acme/second `.",
+        );
+
+        await reviewBranch([], { model: "acme/third" });
+        await publish();
+        expect((await comments())[0]?.body).toContain("Reviewer: ` opencode:acme/third `.");
       });
 
       it("says when the review settings changed after it", async () => {
@@ -399,7 +441,7 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          "except 1 commit: no warnings or errors. DiffOwl's settings or review rules have changed since the review.",
+          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. DiffOwl's settings or review rules have changed since the review.`,
         );
       });
     });

@@ -14,6 +14,7 @@ const ATTRIBUTION =
   "<sub>Checked locally with [DiffOwl](https://github.com/gutierrezje/diffowl)</sub>";
 // GitHub rejects a comment longer than 65,536 characters. The rest is room for the summary.
 const FINDING_LIST_LIMIT = 60_000;
+const COMMIT_LIST_LIMIT = 5;
 
 // Fixed findings appear only in the counts: what is left to act on or disagree with comes first.
 const LISTED = {
@@ -102,9 +103,13 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
       ...(note === undefined ? [] : [note]),
     ].join(" ");
   }
-  const { unreviewedCommits: missing } = review;
-  const except = missing === 0 ? "" : `, except ${missing} ${missing === 1 ? "commit" : "commits"}`;
+  const { unreviewedCommits: missing, reviewers } = review;
+  const except =
+    missing.length === 0
+      ? ""
+      : `, except ${missing.length} ${missing.length === 1 ? "commit" : "commits"}`;
   const notes = [
+    ...(missing.length === 0 ? [] : [`Not reviewed: ${listCommits(missing)}.`]),
     ...(review.currentBase
       ? []
       : [`The review was not against the latest ${codeSpan(baseBranch)}.`]),
@@ -115,12 +120,14 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
   ];
   // A result that is not ready must never read like one that is.
   const explained =
-    readiness.result === "ready" ||
-    readiness.reason === "finding-blocked" ||
-    missing > 0 ||
-    notes.length > 0;
+    readiness.result === "ready" || readiness.reason === "finding-blocked" || notes.length > 0;
   if (!explained) {
     notes.push(`The review is not current (${readiness.reason.replaceAll("-", " ")}).`);
+  }
+  if (reviewers.length > 0) {
+    notes.push(
+      `${reviewers.length === 1 ? "Reviewer" : "Reviewers"}: ${reviewers.map(codeSpan).join(", ")}.`,
+    );
   }
   const outcome = review.readNothing
     ? `found no files to review on this branch at ${commit}${except}, because its settings exclude them${counts === null ? "" : `: ${counts}`}.`
@@ -150,6 +157,12 @@ function countFindings(findings: BranchFinding[], untracked: number): string | n
     ...parts.filter(([amount]) => amount > 0).map(([amount, label]) => `${amount} ${label}`),
     `${open === 0 ? "none" : open} open`,
   ].join(", ");
+}
+
+function listCommits(commits: string[]): string {
+  const shown = commits.slice(0, COMMIT_LIST_LIMIT).map(shortCommit).join(", ");
+  const omitted = commits.length - COMMIT_LIST_LIMIT;
+  return omitted > 0 ? `${shown} and ${omitted} more` : shown;
 }
 
 function shortCommit(commit: string): string {
