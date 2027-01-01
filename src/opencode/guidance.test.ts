@@ -5,7 +5,7 @@ import { getOpenCodeFailureGuidance } from "./guidance.js";
 describe("getOpenCodeFailureGuidance", () => {
   it("explains how to install a missing OpenCode CLI", () => {
     expect(getOpenCodeFailureGuidance("opencode not found")).toEqual([
-      "Install OpenCode: npm install --global opencode-ai",
+      "Install OpenCode: npm install --global @opencode/cli",
       "Run `opencode`, connect a provider, then retry the DiffOwl command.",
       "Docs: https://opencode.ai/docs/",
     ]);

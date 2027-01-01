@@ -9,7 +9,7 @@ export function getOpenCodeFailureGuidance(message: string): string[] {
     (normalized.includes("enoent") && normalized.includes("opencode"))
   ) {
     return [
-      "Install OpenCode: npm install --global opencode-ai",
+      "Install OpenCode: npm install --global @opencode/cli",
       "Run `opencode`, connect a provider, then retry the DiffOwl command.",
       "Docs: https://opencode.ai/docs/",
     ];

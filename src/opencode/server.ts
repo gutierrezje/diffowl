@@ -391,7 +391,7 @@ async function startServer(
       return running;
     }
     throw new Error(
-      `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm i -g opencode-ai)`,
+      `Failed to start OpenCode server on port ${port}. Is opencode installed? (npm install --global @opencode/cli)`,
     );
   } catch (error) {
     // A cancelled caller can already be sharing the listener with another checkout.
