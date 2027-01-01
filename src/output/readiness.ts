@@ -35,7 +35,7 @@ export function renderReadiness(result: ReadinessResult): string {
       "Resolve any input-coverage diagnostic first. Run a full branch review with diffowl review --base <base-ref>.",
     "review-uncovered-change": "Review the uncovered repair commits or run a full branch review.",
     wait: "Wait for the pending review, then query readiness again.",
-    "inspect-failure": "Inspect the failed review execution, retry its target, then query again.",
+    "inspect-failure": inspectFailureNextStep(result.failure),
     "commit-or-restore": "Commit or restore local changes, then query readiness again.",
     "disposition-findings":
       result.blockers.untracked > 0
@@ -47,4 +47,19 @@ export function renderReadiness(result: ReadinessResult): string {
   } satisfies Record<ReadinessResult["next_action"], string>;
   lines.push(`Next: ${next[result.next_action]}`);
   return lines.join("\n");
+}
+
+function inspectFailureNextStep(failure: ReadinessResult["failure"]): string {
+  switch (failure?.kind) {
+    case "failed-execution":
+      return "Match the execution ID and last phase above to runner output. Repair the cause, retry the target if needed, then query again.";
+    case "abandoned-runner":
+      return "Confirm the runner stopped, retry the target if needed, then query again.";
+    case "missing-publication":
+      return "Inspect publication for the completed execution above. If no review was saved, retry its target and query again.";
+    case "failed-hook":
+      return "Check diffowl hook status --format json for queue state and .diffowl/hook.log for output. Hook status does not show the cause yet (see #247). Retry the commit if needed, then query again.";
+    case undefined:
+      return "Inspect the failure evidence above, repair its cause, retry the target if needed, then query again.";
+  }
 }

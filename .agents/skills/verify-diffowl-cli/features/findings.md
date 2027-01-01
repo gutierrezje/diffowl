@@ -20,6 +20,7 @@ manual transitions or populate their verdict.
 ## How to get to it (user POV)
 
 - Run `diffowl findings list|summary|show --format json`.
+- Pin `findings show <id>` to an observation with `--review <review_id>`; an unscoped ID shows the newest observation across reviews, while `latest:N` uses the current HEAD review.
 - Run `diffowl findings fix|dismiss|defer|reopen <locator>` with the required
   reason, note, or verification evidence.
 
@@ -37,6 +38,9 @@ Preconditions:
   create a finding.
 - **Show.** When a disposable finding exists, capture `findings show <id>
   --format json`; the returned stable ID and occurrence match the review output.
+  Capture `findings show <id> --review <review_id> --format json` to verify it
+  returns the observation from that review. A missing or mismatched pair must
+  fail without showing a different observation.
 - **Disposition.** Run only the changed transition. Capture the mutation command,
   then confirm it from a second read-only `show` or `list` command.
 - **Actor.** When an agent makes the decision, pass `--actor agent` where the

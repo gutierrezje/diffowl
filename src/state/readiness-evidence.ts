@@ -66,8 +66,10 @@ export function readReadinessEvidence(db: SqliteDatabase) {
           id,
           input: operation.input,
           createdAt: execution.createdAt,
+          updatedAt: execution.updatedAt,
           outcome: execution.terminalOutcome,
           ownerLease: execution.ownerLease,
+          telemetry: execution.telemetry,
         };
       }),
     findings: db

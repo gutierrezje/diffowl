@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+/** The runtime cannot be used, but the check itself finished safely. */
+export class RuntimeUnavailableError extends Error {
+  override name = "RuntimeUnavailableError";
+}
+
 export class ReviewCancelledError extends Error {
   override name = "ReviewCancelledError";
 }

@@ -7,6 +7,9 @@ import type {
 
 /** Opens every published comment. Publishing edits only a comment that starts with it. */
 export const COMMENT_MARKER = "<!-- diffowl:branch-review -->";
+// They enclose the findings list, so that an automatic update can carry a posted list over.
+const FINDINGS_START = "<!-- diffowl:findings -->";
+const FINDINGS_END = "<!-- /diffowl:findings -->";
 const ATTRIBUTION =
   "<sub>Checked locally with [DiffOwl](https://github.com/gutierrezje/diffowl)</sub>";
 // GitHub rejects a comment longer than 65,536 characters. The rest is room for the summary.
@@ -32,12 +35,18 @@ const REASON_NOTES = {
     "This branch changes DiffOwl's review settings, and nobody has accepted that yet.",
 } as const satisfies Partial<Record<ReadinessReason, string>>;
 
+/** `counts` adds nothing to the summary, and `posted` repeats the list of an earlier comment. */
+export type FindingsSection =
+  | { kind: "counts" }
+  | { kind: "current" }
+  | { kind: "posted"; list: string };
+
 export interface CommentInput {
   headCommit: string;
   baseBranch: string;
   readiness: Pick<ReadinessResult, "result" | "reason" | "blockers">;
   branch: BranchEvidence;
-  includeFindings: boolean;
+  findings: FindingsSection;
   attribution: boolean;
 }
 
@@ -45,18 +54,35 @@ export interface CommentInput {
  * Says what DiffOwl did, not whether the pull request is good: readers take "not ready" as a
  * verdict on the code, when it often means that the base moved.
  *
- * Without `includeFindings` the comment holds no finding text, paths, or dismissal reasons. The
+ * Unless it lists findings, the comment gets no finding text, paths, or dismissal reasons. The
  * readiness diagnostic stays out of it, because it can name files and commands.
  */
 export function renderComment(input: CommentInput): string {
   const sections = [`${COMMENT_MARKER}\n${renderSummary(input)}`];
-  const listed = input.includeFindings ? listedFindings(input.branch.findings) : [];
-  if (listed.length > 0) sections.push(renderFindings(listed));
+  if (input.findings.kind === "posted") {
+    sections.push(input.findings.list);
+  } else if (input.findings.kind === "current") {
+    const listed = listedFindings(input.branch.findings);
+    if (listed.length > 0) sections.push(renderFindings(listed, input.headCommit));
+  }
   if (input.attribution) sections.push(ATTRIBUTION);
   return sections.join("\n\n");
 }
 
-/** The findings that `includeFindings` describes, in the order they appear. */
+/** The findings list of a posted comment, exactly as posted, or `null` when it has none. */
+export function postedFindings(body: string): string | null {
+  const start = body.indexOf(FINDINGS_START);
+  // A finding's title can quote the end marker, and nothing after the list can.
+  const end = body.lastIndexOf(FINDINGS_END);
+  return start === -1 || end < start ? null : body.slice(start, end + FINDINGS_END.length);
+}
+
+/** Whether a posted comment lists findings from before the list had markers. */
+export function hasUnmarkedFindings(body: string): boolean {
+  return postedFindings(body) === null && /^- \*\*/m.test(body);
+}
+
+/** The findings that a list describes, in the order they appear. */
 export function listedFindings(findings: BranchFinding[]): ListedFinding[] {
   return Object.keys(LISTED).flatMap((disposition) =>
     findings.filter((finding): finding is ListedFinding => finding.disposition === disposition),
@@ -64,7 +90,7 @@ export function listedFindings(findings: BranchFinding[]): ListedFinding[] {
 }
 
 function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInput): string {
-  const commit = `\`${headCommit.slice(0, 7)}\``;
+  const commit = shortCommit(headCommit);
   const { review } = branch;
   const counts = countFindings(branch.findings, readiness.blockers.untracked);
   const { reason } = readiness;
@@ -126,7 +152,11 @@ function countFindings(findings: BranchFinding[], untracked: number): string | n
   ].join(", ");
 }
 
-function renderFindings(findings: ListedFinding[]): string {
+function shortCommit(commit: string): string {
+  return `\`${commit.slice(0, 7)}\``;
+}
+
+function renderFindings(findings: ListedFinding[], headCommit: string): string {
   const items = findings.map((finding) => {
     const { disposition, dispositionReason: reason } = finding;
     const line = `- **${LISTED[disposition]}** ${finding.severity}: ${codeSpan(finding.title)} in ${codeSpan(`${finding.file}:${finding.line}`)}`;
@@ -141,7 +171,8 @@ function renderFindings(findings: ListedFinding[]): string {
   }
   const omitted = items.length - shown.length;
   if (omitted > 0) shown.push(`- ${omitted} more not shown`);
-  return shown.join("\n");
+  // An automatic update can leave this list behind the summary, so it names its own commit.
+  return `${FINDINGS_START}\nFindings as of ${shortCommit(headCommit)}:\n\n${shown.join("\n")}\n\n${FINDINGS_END}`;
 }
 
 /**

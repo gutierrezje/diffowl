@@ -1,3 +1,4 @@
+import packageJson from "../../package.json" with { type: "json" };
 import { getCodexExecutable } from "./runtime.js";
 import type { ReviewExecutor, ReviewTiming } from "../review/types.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
@@ -29,6 +30,13 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
   const command = options.command ?? { executable: getCodexExecutable() };
   return {
     execute: async (input) => {
+      input.onTelemetry?.({
+        type: "evidence",
+        evidence: {
+          adapterVersion: packageJson.version,
+          structuredOutput: { attempts: 0, acceptedAttempt: null },
+        },
+      });
       input.onStatus?.("Checking Codex compatibility...");
       const deadline = performance.now() + input.review.config.timeout * 1_000;
       const protocolStart = performance.now();
@@ -39,6 +47,8 @@ export function createCodexReviewExecutor(options: CodexReviewExecutorOptions): 
             options.protocolTimeoutMs ?? 30_000,
             remainingTimeout(deadline, "protocol-check"),
           ),
+          onVersion: (runtimeVersion) =>
+            input.onTelemetry?.({ type: "evidence", evidence: { runtimeVersion } }),
         };
         if (command.prefixArgs !== undefined) protocolOptions.prefixArgs = command.prefixArgs;
         if (command.env !== undefined) protocolOptions.env = command.env;

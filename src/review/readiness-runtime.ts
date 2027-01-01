@@ -15,7 +15,7 @@ const ResultSchema = z.object({
 const ActiveSchema = z.object({ sha: z.string(), pid: z.number().int().positive() });
 interface ReadinessQueue {
   pending: string[];
-  failed: { commit: string; timestamp: string }[];
+  failed: { commit: string; timestamp: string; exitCode: number }[];
   identity: (string | null)[];
 }
 
@@ -63,7 +63,11 @@ export async function readReadinessQueue(projectRoot: string) {
       throw new Error("Hook result belongs to a different commit.");
     result.identity.push(text, outcomeText);
     if (outcome !== null && outcome.exitCode !== 0 && marker.sha !== activeSha) {
-      result.failed.push({ commit: marker.sha, timestamp: outcome.timestamp });
+      result.failed.push({
+        commit: marker.sha,
+        timestamp: outcome.timestamp,
+        exitCode: outcome.exitCode,
+      });
     } else result.pending.push(marker.sha);
   }
   return result;

@@ -49,7 +49,7 @@ DiffOwl sets no limit on how many reviews you run. Your provider's usage limits 
 
 ### What DiffOwl does not do
 
-- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish`.
+- It does not replace a hosted review platform. It posts to a pull request only when you run `diffowl publish` or turn on `diffowl publish auto`.
 - It does not change your code. The optional `diffowl-resolve` skill lets a coding agent fix findings, and that agent records each outcome.
 - It does not claim to find more bugs than the same model would find with the diff alone. DiffOwl's value is the workflow around the review.
 
@@ -57,7 +57,7 @@ DiffOwl sets no limit on how many reviews you run. Your provider's usage limits 
 
 This walkthrough uses OpenCode, the default backend. To use Codex, Claude Code, Grok Build, or Antigravity, follow [Set up a review backend](docs/how-to.md#set-up-a-review-backend) and then continue from step 2.
 
-You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
+You need Node.js 22.14.0 or newer and a Git repository with at least one commit. If you install DiffOwl with Homebrew, it installs Node for you.
 
 1. Install OpenCode and start it:
 
@@ -73,6 +73,14 @@ You need Node.js 22.14.0 or newer and a Git repository with at least one commit.
    ```bash
    npm install --global diffowl
    ```
+
+   Or use Homebrew on macOS or Linux:
+
+   ```bash
+   brew install gutierrezje/tap/diffowl
+   ```
+
+   If you already installed DiffOwl with npm, [remove that copy first](docs/how-to.md#switch-from-npm-to-homebrew).
 
 3. Set up DiffOwl in your repository:
 

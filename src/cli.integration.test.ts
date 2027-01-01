@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { execa } from "execa";
 import { z } from "zod";
+import packageJson from "../package.json" with { type: "json" };
 import { windowsSystemTool } from "./opencode/windows-tools.js";
 import { removeTempDir } from "./test/helpers.js";
 import { createSingleReviewAssignment } from "./review/provenance.js";
@@ -79,8 +80,9 @@ const CliErrorDocumentSchema = z.object({
   error: z.object({ message: z.string() }),
   execution: z
     .object({
-      schema_version: z.literal(5),
+      schema_version: z.literal(6),
       terminal_outcome: z.string(),
+      evidence: z.json(),
       telemetry: z.object({
         schema_version: z.literal(1),
         terminal: z.object({ outcome: z.string(), phase: z.string().nullable() }),
@@ -293,7 +295,34 @@ describe("readiness CLI", () => {
     expect(await query()).toMatchObject({ next_action: "wait" });
     expect(await readFile(pendingPath, "utf8")).toBe(pending);
     expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(false);
+    const failureTimestamp = "2026-09-19T00:00:01.000Z";
+    const failure = JSON.stringify({ exitCode: 17, timestamp: failureTimestamp, commit: head });
+    const resultPath = join(queue, `${head}.result.json`);
+    await writeFile(resultPath, failure);
+    expect(await query()).toMatchObject({
+      reason: "review-failed",
+      next_action: "inspect-failure",
+      failure: {
+        source: "hook-queue",
+        kind: "failed-hook",
+        execution_id: null,
+        target: { kind: "hook", head_commit: head },
+        timestamp: failureTimestamp,
+        exit_code: 17,
+      },
+    });
+    const textFailure = await run("readiness", "--base", "main");
+    expect(textFailure.exitCode).toBe(1);
+    expect(textFailure.stdout).toContain(head);
+    expect(textFailure.stdout).toContain(failureTimestamp);
+    expect(textFailure.stdout).toContain("diffowl hook status --format json");
+    expect(textFailure.stdout).toContain(".diffowl/hook.log");
+    expect(textFailure.stdout).toContain("#247");
+    expect(await readFile(pendingPath, "utf8")).toBe(pending);
+    expect(await readFile(resultPath, "utf8")).toBe(failure);
+    expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(false);
     await unlink(pendingPath); // The fixture runner settles; readiness did not consume the queue.
+    await unlink(resultPath);
 
     await publish("commit");
     expect(await query()).toMatchObject({
@@ -403,6 +432,7 @@ describe("readiness CLI", () => {
       },
       blockers: { open: 0, regressed: 0, deferred: 0, untracked: 0 },
       blocking_findings: [],
+      failure: null,
       diagnostic: null,
     });
     await execa("git", ["branch", "-f", "main", head], { cwd: repo });
@@ -916,6 +946,44 @@ describe("diffowl CLI", () => {
     expect(status.stdout).toContain("diffowl hook uninstall");
     expect(status.stdout).not.toContain("diffowl hook install");
   });
+
+  it.runIf(process.platform === "win32")(
+    "explains a rejected agy override without failing the active backend",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-override-");
+      const result = await execa(process.execPath, [cliPath, "backend"], {
+        cwd: repo,
+        env: { DIFFOWL_ANTIGRAVITY_EXECUTABLE: ".\\agy.exe" },
+      });
+      expect(result.stdout).toContain("Current backend: OpenCode");
+      expect(result.stdout).toContain("Antigravity runtime: unavailable");
+      expect(result.stdout).toContain("DIFFOWL_ANTIGRAVITY_EXECUTABLE must be the full path");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "explains why an installed agy with a missing interpreter cannot review",
+    async () => {
+      const repo = await createRepo("diffowl-cli-agy-interpreter-");
+      const home = await mkdtemp(join(tmpdir(), "diffowl-agy-home-"));
+      tempDirs.push(home);
+      const executable = join(home, "agy");
+      await writeFile(executable, "#!/missing-diffowl-interpreter\n", { mode: 0o755 });
+      await stageCodeChange(repo);
+      const result = await execa(
+        process.execPath,
+        [cliPath, "review", "--staged", "--backend", "antigravity", "--model", "gemini-neon-high"],
+        {
+          cwd: repo,
+          env: { HOME: home, TMPDIR: home, DIFFOWL_ANTIGRAVITY_EXECUTABLE: executable },
+          reject: false,
+        },
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("interpreter or dynamic loader");
+    },
+  );
 
   // Neither Windows nor root is stopped by a read-only directory.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -1444,6 +1512,186 @@ describe("diffowl CLI", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "persists and shows the cause when a shallow review receives a truncated diff",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-partial-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
+      await mkdir(join(repo, "src"));
+      const source = (value: number) =>
+        Array.from(
+          { length: 450 },
+          (_, index) => `export const declaration${String(index).padStart(3, "0")} = ${value};`,
+        ).join("\n") + "\n";
+      await writeFile(join(repo, "src/large.ts"), source(0), "utf8");
+      await commitAll(repo, "base");
+      await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+      await writeFile(join(repo, "src/large.ts"), source(1), "utf8");
+      await commitAll(repo, "large change");
+      const executable = await createMockCodexExecutable("diffowl-cli-codex-partial-wrapper-");
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: executable,
+        MOCK_APP_SERVER_MODE: "output-schema-default",
+        MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+      };
+      const runReview = (...args: string[]) =>
+        execa(process.execPath, [cliPath, "review", ...args], {
+          cwd: repo,
+          env,
+          reject: false,
+        });
+      const args = [
+        "--base",
+        "main",
+        "--depth",
+        "shallow",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+      ];
+
+      const json = await runReview(...args, "--format", "json");
+      expect(json.exitCode, json.stderr).toBe(0);
+      const document = z
+        .object({
+          review: z.object({ status: z.string(), target: z.object({ kind: z.string() }) }),
+          findings: z.array(z.json()),
+          diagnostics: z.array(z.string()),
+        })
+        .parse(JSON.parse(json.stdout));
+      expect(document.review).toMatchObject({ status: "resolved", target: { kind: "base" } });
+      const incomplete = document.diagnostics.filter((diagnostic) =>
+        diagnostic.startsWith("Review input is incomplete:"),
+      );
+      expect(incomplete).toHaveLength(1);
+      expect(incomplete[0]).toContain("render-diff-truncated=1");
+      expect(document.findings).toEqual([]);
+
+      const text = await runReview(...args);
+      expect(text.exitCode, text.stderr).toBe(0);
+      expect(text.stdout).toContain("Review scope: branch changes relative to main");
+      expect(text.stdout).toContain("Actionable findings: 0.");
+      expect(text.stdout).toContain(incomplete[0]!);
+
+      const hook = await runReview("--hook", ...args);
+      expect(hook.exitCode, hook.stderr).toBe(0);
+      expect(hook.stdout).toContain("Review scope: branch changes relative to main");
+      expect(hook.stdout).toContain("Actionable findings: 0.");
+      expect(hook.stdout).toContain("render-diff-truncated=1");
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reports deferred and dismissed findings separately and keeps their bodies hidden",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-lifecycle-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n", "utf8");
+      await writeFile(join(repo, "src.ts"), "export const value = 1;\n", "utf8");
+      await commitAll(repo, "base");
+      await execa("git", ["switch", "-c", "feature"], { cwd: repo });
+      await writeFile(join(repo, "src.ts"), "export const value = 2;\n", "utf8");
+      await commitAll(repo, "change");
+      const executable = await createMockCodexExecutable("diffowl-cli-codex-lifecycle-wrapper-");
+      const env = {
+        DIFFOWL_CODEX_EXECUTABLE: executable,
+        MOCK_APP_SERVER_MODE: "spike-marker",
+        MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+        MOCK_APP_SERVER_EVIDENCE: "export const value = 2;",
+      };
+      const run = (...args: string[]) =>
+        execa(process.execPath, [cliPath, ...args], { cwd: repo, env, reject: false });
+      const review = (...args: string[]) =>
+        run("review", "--base", "main", "--backend", "codex", "--model", "gpt-5-codex", ...args);
+
+      const first = await review("--format", "json");
+      expect(first.exitCode, first.stderr).toBe(0);
+      const firstFinding = z
+        .object({ findings: z.array(z.object({ id: z.string().nullable() })) })
+        .parse(JSON.parse(first.stdout)).findings[0];
+      const findingId = firstFinding?.id;
+      if (!findingId) {
+        throw new Error(
+          `Expected a durable finding ID: ${JSON.stringify(JSON.parse(first.stdout).findings)}`,
+        );
+      }
+      expect(findingId.startsWith("fnd_")).toBe(true);
+      const deferred = await run(
+        "findings",
+        "defer",
+        findingId,
+        "--reason",
+        "Needs a product decision.",
+        "--actor",
+        "agent",
+      );
+      expect(deferred.exitCode, deferred.stderr).toBe(0);
+
+      const deferredReview = await review();
+      expect(deferredReview.exitCode, deferredReview.stderr).toBe(0);
+      expect(deferredReview.stdout).toContain("Hidden findings: 1 deferred, 0 dismissed.");
+      expect(deferredReview.stdout).not.toContain("A useful finding.");
+      const verboseReview = await review("--verbose");
+      expect(verboseReview.exitCode, verboseReview.stderr).toBe(0);
+      expect(verboseReview.stdout).toContain("A useful finding.");
+      const readiness = await run("readiness", "--base", "main", "--format", "json");
+      expect(readiness.exitCode).toBe(1);
+      expect(JSON.parse(readiness.stdout)).toMatchObject({
+        blockers: { deferred: 1 },
+        blocking_findings: [{ id: findingId, status: "deferred" }],
+      });
+      await writeFile(join(repo, "src.ts"), "export const value = 2;\nexport const extra = 1;\n");
+      await execa("git", ["add", "src.ts"], { cwd: repo });
+      const staged = await run(
+        "review",
+        "--staged",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-5-codex",
+      );
+      expect(staged.exitCode, staged.stderr).toBe(0);
+      expect(staged.stdout).toContain(`diffowl findings show ${findingId}`);
+      expect(staged.stdout).not.toContain("A useful finding.");
+      expect(staged.stdout).not.toContain("diffowl readiness");
+      const detail = await run("findings", "show", findingId, "--format", "json");
+      expect(detail.exitCode, detail.stderr).toBe(0);
+      expect(detail.stdout).toContain("A useful finding.");
+
+      const reopened = await run(
+        "findings",
+        "reopen",
+        findingId,
+        "--reason",
+        "The decision is made.",
+        "--actor",
+        "agent",
+      );
+      expect(reopened.exitCode, reopened.stderr).toBe(0);
+      const dismissed = await run(
+        "findings",
+        "dismiss",
+        findingId,
+        "--reason",
+        "Not actionable.",
+        "--actor",
+        "agent",
+      );
+      expect(dismissed.exitCode, dismissed.stderr).toBe(0);
+      const dismissedReview = await review("--format", "json");
+      expect(dismissedReview.exitCode, dismissedReview.stderr).toBe(0);
+      expect(JSON.parse(dismissedReview.stdout)).toMatchObject({
+        review: { status: "resolved" },
+        suppressed: { lifecycle: { deferred: 0, dismissed: 1 } },
+        diagnostics: expect.arrayContaining([
+          expect.stringContaining("Hidden findings: 0 deferred, 1 dismissed"),
+        ]),
+      });
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "runs the selected Codex adapter and reports its effective model",
     async () => {
       const repo = await createRepo("diffowl-cli-review-codex-");
@@ -1477,7 +1725,7 @@ describe("diffowl CLI", () => {
         effective_model: "gpt-5-codex",
         session_id: "thread-1",
         execution: {
-          schema_version: 5,
+          schema_version: 6,
           cohort_id: null,
           reviewer_id: "single",
           role: "single",
@@ -1488,6 +1736,17 @@ describe("diffowl CLI", () => {
           reasoning_effort: null,
           session_id: "thread-1",
           terminal_outcome: "completed",
+          evidence: {
+            runtime_version: "0.147.0",
+            adapter_version: packageJson.version,
+            prompt_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            structured_output: { attempts: 1, accepted_attempt: 1 },
+            usage: {
+              tokens: { input: 100, output: 200, reasoning: 19, cache: { read: 10, write: 2 } },
+              cost: null,
+            },
+          },
           telemetry: expect.objectContaining({
             schema_version: 1,
             terminal: expect.objectContaining({ outcome: "completed" }),
@@ -1539,6 +1798,9 @@ describe("diffowl CLI", () => {
           },
         },
       );
+      expect(text.stdout).toContain("Review scope: last commit");
+      expect(text.stdout).toContain("Actionable findings: 0.");
+      expect(text.stdout).not.toContain("Review input is incomplete:");
       expect(text.stdout).toContain(
         "- warning outside.ts:1 Outside finding\n   high confidence\n   Should be filtered.",
       );
@@ -1562,6 +1824,60 @@ describe("diffowl CLI", () => {
       const closedResult = await closed;
       expect(closedResult.stderr).not.toContain("EPIPE");
       expect(closedResult.exitCode).toBe(0);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shows whether two Codex reviews of one commit ran under the same conditions",
+    async () => {
+      const repo = await createRepo("diffowl-cli-review-evidence-");
+      await writeFile(join(repo, ".gitignore"), ".diffowl/\n.diffowl.yml\n", "utf8");
+      await mkdir(join(repo, "src"));
+      await writeFile(join(repo, "src/app.ts"), "export const value = 1;\n", "utf8");
+      await commitAll(repo, "initial");
+      await writeFile(join(repo, "src/app.ts"), "export const value = 2;\n", "utf8");
+      await commitAll(repo, "change");
+      const executable = await createMockCodexExecutable();
+      const reviewEvidence = async () => {
+        const { stdout } = await execa(
+          process.execPath,
+          [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex", "--format", "json"],
+          {
+            cwd: repo,
+            env: {
+              DIFFOWL_CODEX_EXECUTABLE: executable,
+              MOCK_APP_SERVER_MODE: "spike-marker",
+              MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+            },
+          },
+        );
+        return z
+          .object({
+            prompt_sha256: z.string(),
+            policy_sha256: z.string(),
+          })
+          .parse(
+            z
+              .object({ review: z.object({ execution: z.object({ evidence: z.json() }) }) })
+              .parse(JSON.parse(stdout)).review.execution.evidence,
+          );
+      };
+
+      const first = await reviewEvidence();
+      expect(await reviewEvidence()).toEqual(first);
+
+      const configPath = join(repo, ".diffowl.yml");
+      const config = await readFile(configPath, "utf8");
+      expect(config).toContain("rules: []");
+      await writeFile(
+        configPath,
+        config.replace("rules: []", "rules: [Flag hardcoded secrets.]"),
+        "utf8",
+      );
+      const changedRules = await reviewEvidence();
+      expect(changedRules.prompt_sha256).not.toBe(first.prompt_sha256);
+      expect(changedRules.policy_sha256).not.toBe(first.policy_sha256);
     },
     30_000,
   );
@@ -1787,8 +2103,27 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       expect(result.exitCode).toBe(suspendWon ? 146 : 130);
       expect(document.error.message).toContain(`Ctrl+${suspendWon ? "Z" : "C"}`);
       expect(document.execution).toMatchObject({
-        schema_version: 5,
+        schema_version: 6,
         terminal_outcome: "cancelled",
+        // Only the Codex adapter reports what it observed. DiffOwl knows its own policy.
+        evidence:
+          backend === "codex"
+            ? {
+                runtime_version: "0.147.0",
+                adapter_version: packageJson.version,
+                prompt_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                structured_output: { attempts: 1, accepted_attempt: null },
+                usage: { tokens: { input: 100, output: 7 } },
+              }
+            : {
+                runtime_version: null,
+                adapter_version: null,
+                prompt_sha256: null,
+                policy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                structured_output: { attempts: null, accepted_attempt: null },
+                usage: null,
+              },
         telemetry: {
           schema_version: 1,
           terminal: { outcome: "cancelled", phase: expect.any(String) },
@@ -1867,6 +2202,11 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       expect(active.document.error.message).toContain("last provider activity");
       expect(silent.document.execution).toMatchObject({
         terminal_outcome: "timed-out",
+        evidence: {
+          runtime_version: "0.147.0",
+          structured_output: { attempts: 1, accepted_attempt: null },
+          usage: null,
+        },
         telemetry: {
           terminal: { outcome: "timed-out", phase: "provider-work" },
           activity: { status: "silent", count: 0, last_at: null },
@@ -1874,6 +2214,11 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       });
       expect(active.document.execution).toMatchObject({
         terminal_outcome: "timed-out",
+        evidence: {
+          runtime_version: "0.147.0",
+          structured_output: { attempts: 1, accepted_attempt: null },
+          usage: null,
+        },
         telemetry: {
           terminal: { outcome: "timed-out", phase: "provider-work" },
           activity: { status: "active", count: expect.any(Number), last_at: expect.any(String) },
@@ -2008,7 +2353,7 @@ PATH="$ORIGINAL_PATH" exec git "$@"
       );
 
       expect(result.stderr).toContain('Codex does not advertise model "gpt-6-luna"');
-      expect(result.stdout).toContain("No issues found. Clean commit!");
+      expect(result.stdout).toContain("Review scope: staged changes\nActionable findings: 0.");
     },
     30_000,
   );
@@ -2648,6 +2993,178 @@ describe("numbered report findings", () => {
       "No review of this checkout's HEAD commit",
     );
   }, 30_000);
+
+  it("keeps show observations scoped to the selected review across linked worktrees", async () => {
+    const repo = await createRepo("diffowl-finding-observation-");
+    await writeFile(join(repo, ".gitignore"), ".diffowl/\n");
+    await mkdir(join(repo, "src"));
+    const evidence = 'client.request("/resource")';
+    await writeFile(
+      join(repo, "src/request.ts"),
+      `export function load() {\n  return ${evidence};\n}\n`,
+    );
+    await commitAll(repo, "first worktree review target");
+    const headA = (await execa("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout;
+
+    const linked = await mkdtemp(join(tmpdir(), "diffowl-finding-observation-linked-"));
+    tempDirs.push(linked);
+    await execa("git", ["worktree", "add", "--detach", linked, headA], { cwd: repo });
+    await writeFile(
+      join(linked, "src/request.ts"),
+      [
+        "export function load() {",
+        ...Array.from({ length: 121 }, () => "  // moved in the second worktree"),
+        `  return ${evidence};`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await commitAll(linked, "second worktree review target");
+    const headB = (await execa("git", ["rev-parse", "HEAD"], { cwd: linked })).stdout;
+
+    const commonFinding = {
+      file: "src/request.ts",
+      severity: "warning" as const,
+      confidence: "high" as const,
+      evidence,
+    };
+    const first = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "last-commit",
+      targetCommit: headA,
+      diffHash: "first-worktree-review",
+      model: "test/model",
+      reasoning: "medium",
+      depth: "default",
+      sessionId: "first-worktree-review",
+      summary: "Review A",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      findings: [
+        {
+          ...commonFinding,
+          line: 2,
+          title: "Request needs validation",
+          body: "Validate the request target.",
+        },
+        {
+          file: "src/only-a.ts",
+          line: 7,
+          severity: "warning",
+          confidence: "high",
+          title: "Only present in A",
+          body: "This finding was not reported by B.",
+          evidence: "onlyInA();",
+        },
+      ],
+    });
+    const second = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "last-commit",
+      targetCommit: headB,
+      diffHash: "second-worktree-review",
+      model: "test/model",
+      reasoning: "medium",
+      depth: "default",
+      sessionId: "second-worktree-review",
+      summary: "Review B",
+      createdAt: "2026-01-02T00:00:00.000Z",
+      findings: [
+        {
+          ...commonFinding,
+          line: 123,
+          title: "Request options are unchecked",
+          body: "The updated review text belongs to the second worktree.",
+        },
+      ],
+    });
+    const findingId = first.reconcile.observations[0]!.finding.id;
+    expect(second.reconcile.observations[0]!.finding.id).toBe(findingId);
+    expect(first.reviewId).not.toBe(second.reviewId);
+
+    const latestA = await execa(process.execPath, [cliPath, "findings", "show", "latest:1"], {
+      cwd: repo,
+    });
+    expect(latestA.stdout).toContain(`Review: ${first.reviewId}`);
+    expect(latestA.stdout).toContain("Location: src/request.ts:2");
+    expect(latestA.stdout).toContain("Request needs validation");
+
+    const latestB = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", "latest:1", "--format", "json"],
+      { cwd: linked },
+    );
+    expect(JSON.parse(latestB.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, file: "src/request.ts", line: 123 },
+    });
+
+    const unscoped = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(unscoped.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, line: 123, title: "Request options are unchecked" },
+    });
+
+    const selectedB = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", second.reviewId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(selectedB.stdout)).toMatchObject({
+      observation: { reviewId: second.reviewId, line: 123, title: "Request options are unchecked" },
+    });
+
+    const mismatch = await execa(
+      process.execPath,
+      [
+        cliPath,
+        "findings",
+        "show",
+        first.reconcile.observations[1]!.finding.id,
+        "--review",
+        second.reviewId,
+        "--format",
+        "json",
+      ],
+      { cwd: repo, reject: false },
+    );
+    expect(mismatch.exitCode).toBe(1);
+    expect(JSON.parse(mismatch.stderr).error.message).toContain("was not observed in review");
+
+    const missingReview = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", "rev_missing", "--format", "json"],
+      { cwd: repo, reject: false },
+    );
+    expect(missingReview.exitCode).toBe(1);
+    expect(JSON.parse(missingReview.stderr).error.message).toContain("was not observed in review");
+
+    const latestWithReview = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", "latest:1", "--review", first.reviewId, "--format", "json"],
+      { cwd: repo, reject: false },
+    );
+    expect(latestWithReview.exitCode).toBe(1);
+    expect(JSON.parse(latestWithReview.stderr).error.message).toContain(
+      "latest:N already selects a review",
+    );
+
+    await execa(
+      process.execPath,
+      [cliPath, "findings", "dismiss", findingId, "--reason", "Reviewed on the second worktree."],
+      { cwd: linked },
+    );
+    const historicalA = await execa(
+      process.execPath,
+      [cliPath, "findings", "show", findingId, "--review", first.reviewId, "--format", "json"],
+      { cwd: repo },
+    );
+    expect(JSON.parse(historicalA.stdout)).toMatchObject({
+      finding: { id: findingId, status: "dismissed" },
+      observation: { reviewId: first.reviewId, file: "src/request.ts", line: 2 },
+      occurrence_count: 2,
+      events: expect.arrayContaining([expect.objectContaining({ eventType: "dismissed" })]),
+    });
+  }, 30_000);
 });
 
 describe("finding answers", { timeout: 30_000 }, () => {
@@ -2972,22 +3489,207 @@ describe.skipIf(process.platform === "win32")("diffowl publish", { timeout: 30_0
         comments: [],
       }),
     );
+    const env = { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath };
+    const runIn = (cwd: string, ...args: string[]) =>
+      execa(process.execPath, [cliPath, ...args], { cwd, reject: false, env });
+    const run = (...args: string[]) => runIn(repo, ...args);
+    const changeGitHub = async (change: (state: FakeGitHub) => void) => {
+      const state = FakeGitHubSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
+      change(state);
+      await writeFile(statePath, JSON.stringify(state));
+    };
     return {
       repo,
       base,
       head,
-      publish: (...args: string[]) =>
-        execa(process.execPath, [cliPath, "publish", ...args], {
-          cwd: repo,
-          reject: false,
-          env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, FAKE_GH_STATE: statePath },
-        }),
+      git,
+      run,
+      runIn,
+      changeGitHub,
+      push: () => execa("git", ["push", "origin", "feature"], { cwd: repo, reject: false, env }),
+      log: () => readFile(join(repo, ".diffowl/hook.log"), "utf8").catch(() => ""),
+      publish: (...args: string[]) => run("publish", ...args),
       comments: async () =>
         z
           .object({ comments: z.array(z.object({ body: z.string() })) })
           .parse(JSON.parse(await readFile(statePath, "utf8"))).comments,
     };
   }
+
+  const FakeGitHubSchema = z.looseObject({
+    pullRequests: z.array(z.looseObject({ headRefOid: z.string() })),
+    failure: z.object({ message: z.string(), code: z.number() }).optional(),
+  });
+  type FakeGitHub = z.output<typeof FakeGitHubSchema>;
+
+  async function reviewWithFinding(repo: string, base: string, head: string): Promise<string> {
+    const review = await persistTestReview(join(repo, ".diffowl"), {
+      targetKind: "base",
+      targetRef: "main",
+      baseCommit: base,
+      mergeBaseCommit: base,
+      targetCommit: head,
+      diffHash: computeDiffHash((await getBranchDiff("main", repo)).diff.raw),
+      model: "test/model",
+      reasoning: null,
+      depth: "default",
+      sessionId: "test",
+      summary: "Reviewed",
+      findings: [
+        {
+          file: "price.ts",
+          line: 1,
+          severity: "error",
+          confidence: "high",
+          title: "Wrong price",
+          body: "The price is wrong.",
+          evidence: "export const price = 12;",
+        },
+      ],
+      coverage: {
+        policySha256: reviewPolicySha256(await loadConfigFromRoot(repo), "default"),
+        inputVerified: true,
+      },
+    });
+    return review.reconcile.observations[0]!.finding.id;
+  }
+
+  it("keeps the comment current after a push and a finding change, without blocking either", async () => {
+    const { repo, base, git, run, push, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const remote = join(dirname(repo), "remote.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    expect((await publish("auto", "on")).stdout).toContain("are on");
+    expect((await publish("auto")).stdout).toContain("on");
+
+    // The review finishes before the push, so only the push can publish it.
+    await git("commit", "--allow-empty", "-m", "second change");
+    const head = await git("rev-parse", "HEAD");
+    const id = await reviewWithFinding(repo, base, head);
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = head;
+    });
+    expect((await push()).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 finding, 1 open"),
+      { timeout: 15_000, interval: 100 },
+    );
+
+    const deferred = await run("findings", "defer", id, "--reason", "later");
+    expect(JSON.parse(deferred.stdout)).toMatchObject({ finding: { status: "deferred" } });
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 deferred, none open"),
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await comments()).toHaveLength(1);
+
+    // GitHub is unreachable: the command and the push still succeed, and the log says why.
+    await changeGitHub((state) => {
+      state.failure = { message: "error connecting to api.github.com", code: 1 };
+    });
+    expect((await run("findings", "reopen", id, "--reason", "now")).exitCode).toBe(0);
+    await vi.waitFor(async () => expect(await log()).toContain("not updated: GitHub CLI request"), {
+      timeout: 15_000,
+      interval: 100,
+    });
+    expect(existsSync(join(repo, ".diffowl/last-hook-status.json"))).toBe(false);
+
+    expect((await publish("auto", "off")).exitCode).toBe(0);
+    expect(existsSync(join(repo, ".git/hooks/pre-push"))).toBe(false);
+  });
+
+  it("holds back a finding change until its fix is pushed, whatever runs in between", async () => {
+    const { repo, base, head, git, run, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const id = await reviewWithFinding(repo, base, head);
+    expect((await publish()).exitCode).toBe(0);
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    await writeFile(join(repo, "price.ts"), "export const price = 10;\n");
+    expect((await run("findings", "dismiss", id, "--reason", "fixed")).exitCode).toBe(0);
+    const skipped = "skipped, a finding changed and the checkout has uncommitted changes";
+    await vi.waitFor(async () => expect(await log()).toContain(skipped), {
+      timeout: 15_000,
+      interval: 100,
+    });
+
+    // The queue is in the Git directory, where a branch cannot replace it with a link.
+    expect(existsSync(join(repo, ".diffowl/comment-updates"))).toBe(false);
+    const queues = join(repo, ".git/diffowl/comment-updates");
+    const [queue] = await readdir(queues);
+    const request = async (trigger: string) => {
+      await writeFile(join(queues, queue!, trigger), "");
+      return (await run("comment-update-worker")).stdout;
+    };
+    expect(await request("review")).toContain(skipped);
+    // A push of another branch, or one with nothing new, says nothing about the fix.
+    await git("update-ref", "refs/remotes/origin/feature", "HEAD");
+    expect(await request("push")).toContain(skipped);
+    expect((await comments())[0]?.body).toContain("1 open");
+
+    await git("commit", "-am", "fix the price");
+    const fixed = await git("rev-parse", "HEAD");
+    await git("update-ref", "refs/remotes/origin/feature", fixed);
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = fixed;
+    });
+    expect(await request("push")).toContain("updated");
+    expect((await comments())[0]?.body).toContain("1 dismissed, none open");
+  });
+
+  it("publishes a subfolder project's review after a push", async () => {
+    const { repo, base, git, runIn, push, publish, changeGitHub, comments, log } =
+      await createPullRequest();
+    const remote = join(dirname(repo), "remote.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    const project = join(repo, "app");
+    await mkdir(project);
+    await writeFile(join(project, ".diffowl.yml"), "timeout: 60\n");
+    await writeFile(join(project, ".gitignore"), ".diffowl/\n");
+    await git("add", "app");
+    await git("commit", "-m", "add app");
+    const head = await git("rev-parse", "HEAD");
+    expect((await publish("auto", "on")).exitCode).toBe(0);
+    const id = await reviewWithFinding(project, base, head);
+    const projectLog = join(project, ".diffowl/hook.log");
+    expect((await runIn(project, "findings", "defer", id, "--reason", "later")).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect(await readFile(projectLog, "utf8")).toContain("no open pull request"),
+      { timeout: 15_000, interval: 100 },
+    );
+
+    await changeGitHub((state) => {
+      state.pullRequests[0]!.headRefOid = head;
+    });
+    expect((await push()).exitCode).toBe(0);
+    await vi.waitFor(
+      async () => expect((await comments())[0]?.body).toContain("1 deferred, none open"),
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await log()).toBe("");
+  });
+
+  it("starts nothing while automatic updates are off", async () => {
+    const { repo, base, head, run, comments, log } = await createPullRequest();
+    const id = await reviewWithFinding(repo, base, head);
+    expect((await run("findings", "dismiss", id, "--reason", "intended")).exitCode).toBe(0);
+    expect(existsSync(join(repo, ".git/diffowl/comment-updates"))).toBe(false);
+    expect(await log()).toBe("");
+    expect(await comments()).toEqual([]);
+  });
+
+  it("uses the saved choice to include findings unless the run says otherwise", async () => {
+    const { repo, base, head, publish } = await createPullRequest();
+    await reviewWithFinding(repo, base, head);
+    expect((await publish("--dry-run")).stdout).not.toContain("Wrong price");
+    expect((await publish("include-findings", "on")).stdout).toContain("anyone can read them");
+    expect((await publish("--dry-run")).stdout).toContain("Wrong price");
+    expect((await publish("--dry-run", "--no-include-findings")).stdout).not.toContain(
+      "Wrong price",
+    );
+    expect((await publish("include-findings", "maybe")).stderr).toContain("Expected on or off");
+  });
 
   it("prints only the comment on a dry run, then posts it for the current branch", async () => {
     const { publish, comments } = await createPullRequest();

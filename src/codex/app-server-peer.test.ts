@@ -122,6 +122,84 @@ describe("startAppServerPeer", () => {
     await expect(peer.close()).resolves.toMatchObject({ kind: "eof", code: 0 });
   });
 
+  it("reports a request as sent only when it was written", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: [fixture],
+      env: { MOCK_APP_SERVER_MODE: "immediate" },
+      closeTimeoutMs: 500,
+    });
+    const onSent = vi.fn();
+    await peer.request("first", undefined, { onSent });
+    expect(onSent).toHaveBeenCalledTimes(1);
+
+    await peer.close();
+    await expect(peer.request("second", undefined, { onSent })).rejects.toMatchObject({
+      kind: "closed",
+    });
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  // On Windows, Node reports success without closing stdin, so the child would still accept input.
+  it.skipIf(process.platform === "win32")(
+    "does not report a request as sent when the child has stopped reading",
+    async () => {
+      const peer = startManagedPeer({
+        executable: process.execPath,
+        args: [
+          "-e",
+          `require("node:fs").closeSync(0);
+           console.log(JSON.stringify({ method: "stdin-closed" }));
+           setInterval(() => {}, 1_000);`,
+        ],
+        closeTimeoutMs: 500,
+      });
+      await expect(peer.nextNotification()).resolves.toMatchObject({ method: "stdin-closed" });
+
+      const onSent = vi.fn();
+      const request = expect(peer.request("unread", undefined, { onSent })).rejects.toBeInstanceOf(
+        AppServerPeerError,
+      );
+      await peer.close();
+      await request;
+      expect(onSent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects the request when recording that it was sent fails", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: [fixture],
+      env: { MOCK_APP_SERVER_MODE: "immediate" },
+      closeTimeoutMs: 500,
+    });
+    const failure = new Error("database is locked");
+    const onSent = (): void => {
+      throw failure;
+    };
+
+    await expect(peer.request("first", undefined, { onSent })).rejects.toBe(failure);
+    await expect(peer.request("second")).resolves.toEqual({ request: "second" });
+  });
+
+  it("ends notifications normally after a request whose sent callback failed", async () => {
+    const peer = startManagedPeer({
+      executable: process.execPath,
+      args: ["-e", "process.stdin.resume();"],
+      closeTimeoutMs: 2_000,
+    });
+    const onSent = (): void => {
+      throw new Error("database is locked");
+    };
+
+    await expect(peer.request("unanswered", undefined, { onSent })).rejects.toThrow(
+      "database is locked",
+    );
+    const notification = expect(peer.nextNotification()).resolves.toBeUndefined();
+    await expect(peer.close()).resolves.toMatchObject({ kind: "eof", code: 0 });
+    await notification;
+  });
+
   it("rejects RPC errors without affecting another pending request", async () => {
     const peer = startManagedPeer({
       executable: process.execPath,
