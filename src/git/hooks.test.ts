@@ -1188,6 +1188,11 @@ describe("generateManagedSection", () => {
       await symlink(target, join(root, ".diffowl"));
       await execa("sh", [scriptPath], { cwd: repo, env: { PATH: "/usr/bin:/bin" } });
       expect(await readdir(target)).toEqual(["hook.log"]);
+
+      // Like the CLI, a repository without a config does not use one above it.
+      await execa("git", ["init"], { cwd: repo });
+      await execa("sh", [scriptPath], { cwd: repo, env: { PATH: "/usr/bin:/bin" } });
+      expect((await readdir(join(repo, ".diffowl"))).sort()).toEqual([".gitignore", "hook.log"]);
     },
   );
 });

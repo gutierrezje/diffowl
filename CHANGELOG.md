@@ -39,6 +39,8 @@ increments that may include backward-compatible features and fixes.
 - DiffOwl now keeps `.diffowl/` out of Git without an ignore rule in your project. It adds a
   `.gitignore` inside the directory and leaves one that is already there unchanged. Run
   `diffowl hook install` again so that an installed hook does the same.
+- The hook of a repository without `.diffowl.yml` no longer writes its log to a parent folder that
+  has one. Run `diffowl hook install` again to update an installed hook.
 - A review that cannot open its local listener, as in some sandboxes, now names the address and
   the cause instead of suggesting that you check the reviewer's setup.
 

@@ -138,6 +138,12 @@ export async function captureRepositoryState(
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
+  // DiffOwl can add this file during a review. Rules that someone edited still count.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    if (!/(?:^|\/)\.diffowl\/\.gitignore$/.test(path)) continue;
+    if (await hasGeneratedIgnoreRules(resolve(directory, path))) statuses.delete(path);
+  }
   const preferences = new Set(options.preferencePaths?.map((path) => relative(directory, path)));
   for (const path of preferences) {
     if (!statuses.has(path)) statuses.set(path, "!!");
@@ -151,12 +157,6 @@ export async function captureRepositoryState(
       (options.ignoredPaths === "metadata" && isReviewOutput(local))
     )
       statuses.delete(path);
-  }
-  // DiffOwl can add this file during a review. Rules that someone edited still count.
-  for (const [path, status] of statuses) {
-    if (status !== "!!" && status !== "??") continue;
-    if (!/(?:^|\/)\.diffowl\/\.gitignore$/.test(path)) continue;
-    if (await hasGeneratedIgnoreRules(resolve(directory, path))) statuses.delete(path);
   }
   const paths = [...statuses.keys()].sort();
   // Large file trees can exceed the process's open-file limit.
@@ -211,19 +211,6 @@ async function runGit(
   return result.stdout;
 }
 
-async function hasGeneratedIgnoreRules(path: string): Promise<boolean> {
-  try {
-    const stats = await lstat(path);
-    // The size check avoids reading a large file, and the type check avoids following a link.
-    if (!stats.isFile() || stats.size !== GENERATED_IGNORE_RULES.length) return false;
-    return (await readFile(path, "utf8")) === GENERATED_IGNORE_RULES;
-  } catch (error) {
-    // hashPath reports a file that is missing or cannot be read.
-    if (error instanceof Error && "code" in error) return false;
-    throw error;
-  }
-}
-
 function isReviewOutput(path: string): boolean {
   if (!path.startsWith(".diffowl/")) return false;
   const name = path.slice(".diffowl/".length);
@@ -240,6 +227,19 @@ function isReviewOutput(path: string): boolean {
     /^server\.pid(?:\.[\da-f-]{36})?$/.test(name) ||
     /^server\.lock(?:-journal|-wal|-shm)?$/.test(name)
   );
+}
+
+async function hasGeneratedIgnoreRules(path: string): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    // The size check avoids reading a large file, and the type check avoids following a link.
+    if (!stats.isFile() || stats.size !== GENERATED_IGNORE_RULES.length) return false;
+    return (await readFile(path, "utf8")) === GENERATED_IGNORE_RULES;
+  } catch (error) {
+    // hashPath reports a file that is missing or cannot be read.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 function parseStatus(output: string, prefix: string) {

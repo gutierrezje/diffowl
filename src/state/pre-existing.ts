@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { ensureDiffOwlDir } from "../config.js";
 import type { FindingActor } from "./types.js";
 
 const NonBlank = z.string().trim().min(1);
@@ -141,6 +142,7 @@ export async function recordPreExistingFinding(
   });
   validateComparison(scope, receipt.comparison);
   const path = receiptPath(stateDir, scope);
+  await ensureDiffOwlDir(stateDir);
   await mkdir(join(stateDir, "pre-existing"), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;
   try {

@@ -525,7 +525,7 @@ ${HOOK_END_MARKER}
 
 function generateHookLogSetup(): string {
   return `DIFFOWL_SEARCH_DIR="$PWD"
-while [ "$DIFFOWL_SEARCH_DIR" != "/" ] && [ ! -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ]; do
+while [ "$DIFFOWL_SEARCH_DIR" != "/" ] && [ ! -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ] && [ ! -e "$DIFFOWL_SEARCH_DIR/.git" ]; do
   DIFFOWL_SEARCH_DIR=$(dirname "$DIFFOWL_SEARCH_DIR")
 done
 if [ -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ]; then
