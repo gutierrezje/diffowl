@@ -64,6 +64,8 @@ OpenCode 1 support is deprecated, and an upcoming DiffOwl release will remove it
    diffowl server status
    ```
 
+If OpenCode 2 is already installed but `diffowl server status` reports server version 1, the old server is still running. Run `diffowl server stop`, then `diffowl server start`.
+
 OpenCode 2 reads the same configuration, but it does not run OpenCode 1 plugins. If a plugin connects your model provider, check that it supports OpenCode 2 before you upgrade. The [OpenCode migration guide](https://opencode.ai/v2/docs/migrate-v1) lists the other changes.
 
 ### Codex

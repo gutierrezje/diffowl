@@ -34,7 +34,7 @@ export async function runOpenCodeReview(
     return runV2Review(options, model, reasoning, server, timeout, onWarning);
   if (!enforcesSessionPermissions(server.version)) {
     throw new Error(
-      `The running OpenCode server is ${server.version ?? "an unknown version"}. ${OPENCODE_TOO_OLD}`,
+      `The running OpenCode server is ${server.version ?? "an unknown version"}. ${OPENCODE_TOO_OLD} If you already upgraded, run \`diffowl server stop && diffowl server start\`.`,
     );
   }
   return runReview(options, model, reasoning, timeout, server.transport);

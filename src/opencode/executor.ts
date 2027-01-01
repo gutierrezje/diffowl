@@ -42,8 +42,6 @@ export function createOpenCodeReviewExecutor(
         signal.throwIfAborted();
         const server = await dependencies.prepareServer(options.review.config, signal);
         signal.throwIfAborted();
-        // Without a callback, warnings join the failure message, where this would mislead.
-        if (server.protocol === "v1") options.onWarning?.(OPENCODE_1_DEPRECATED);
         const serverTiming = createTiming("server-ensure", "OpenCode server ensure", serverStart);
         const reviewStart = performance.now();
         options.onStatus?.("Reviewing changes...");
@@ -57,6 +55,10 @@ export function createOpenCodeReviewExecutor(
           onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
+        // Warnings also join failure messages. A diagnostic reaches only a finished review.
+        if (server.protocol === "v1") {
+          review.report.diagnostics = [...(review.report.diagnostics ?? []), OPENCODE_1_DEPRECATED];
+        }
 
         const result: Awaited<ReturnType<ReviewExecutor["execute"]>> = {
           review,
