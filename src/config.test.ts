@@ -1,8 +1,23 @@
-import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  writeFile,
+  rm,
+  realpath,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { getProjectRoot, loadConfig, loadConfigWithDiagnostics, saveConfig } from "./config.js";
+import {
+  ensureDiffOwlDir,
+  getProjectRoot,
+  loadConfig,
+  loadConfigWithDiagnostics,
+  saveConfig,
+} from "./config.js";
 import { reviewPolicySha256 } from "./review/coverage.js";
 
 const originalCwd = process.cwd();
@@ -52,6 +67,37 @@ describe("config", () => {
         await writeFile(join(root, ".diffowl.yml"), `retention:\n  ${key}: ${value}\n`);
         await expect(loadConfig()).rejects.toThrow(`retention.${key}`);
       }
+    },
+  );
+
+  it("adds ignore rules to its own directory only, and keeps rules already there", async () => {
+    const root = await mkdtemp(join(tmpdir(), "diffowl-ignore-"));
+    tempDirs.push(root);
+    const state = join(root, ".diffowl");
+    const ignore = join(state, ".gitignore");
+
+    // A directory that an older version created gets the rule too.
+    await mkdir(state);
+    await ensureDiffOwlDir(state);
+    expect(await readFile(ignore, "utf8")).toBe("*\n");
+
+    await writeFile(ignore, "!state.db\n");
+    await ensureDiffOwlDir(state);
+    expect(await readFile(ignore, "utf8")).toBe("!state.db\n");
+
+    await ensureDiffOwlDir(root);
+    expect(await readdir(root)).toEqual([".diffowl"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "adds no ignore rules to a directory that .diffowl links to",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "diffowl-ignore-link-"));
+      tempDirs.push(root);
+      await mkdir(join(root, "target"));
+      await symlink("target", join(root, ".diffowl"));
+      await ensureDiffOwlDir(join(root, ".diffowl"));
+      expect(await readdir(join(root, "target"))).toEqual([]);
     },
   );
 

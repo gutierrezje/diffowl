@@ -525,7 +525,7 @@ ${HOOK_END_MARKER}
 
 function generateHookLogSetup(): string {
   return `DIFFOWL_SEARCH_DIR="$PWD"
-while [ "$DIFFOWL_SEARCH_DIR" != "/" ] && [ ! -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ]; do
+while [ "$DIFFOWL_SEARCH_DIR" != "/" ] && [ ! -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ] && [ ! -e "$DIFFOWL_SEARCH_DIR/.git" ]; do
   DIFFOWL_SEARCH_DIR=$(dirname "$DIFFOWL_SEARCH_DIR")
 done
 if [ -f "$DIFFOWL_SEARCH_DIR/.diffowl.yml" ]; then
@@ -534,7 +534,10 @@ else
   DIFFOWL_LOG_DIR=".diffowl"
 fi
 DIFFOWL_LOG_FILE="$DIFFOWL_LOG_DIR/hook.log"
-mkdir -p "$DIFFOWL_LOG_DIR"`;
+mkdir -p "$DIFFOWL_LOG_DIR"
+# Keep local state out of Git, but add no rule where a link leads.
+# noclobber leaves an existing file alone.
+[ -L "$DIFFOWL_LOG_DIR" ] || (set -C; echo '*' >"$DIFFOWL_LOG_DIR/.gitignore") 2>/dev/null || :`;
 }
 
 function generateHookScript(name: HookName, command: HookCommand): string {

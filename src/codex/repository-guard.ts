@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
-import { lstat, readlink, stat } from "node:fs/promises";
+import { lstat, readFile, readlink, stat } from "node:fs/promises";
 import { dirname, posix, relative, resolve } from "node:path";
 import { execa } from "execa";
+import { GENERATED_IGNORE_RULES } from "../config.js";
 import {
   type ChildEnvironment,
   childEnvironment,
@@ -137,6 +138,12 @@ export async function captureRepositoryState(
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
+  // DiffOwl can add this file during a review. Rules that someone edited still count.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    if (!/(?:^|\/)\.diffowl\/\.gitignore$/.test(path)) continue;
+    if (await hasGeneratedIgnoreRules(resolve(directory, path))) statuses.delete(path);
+  }
   const preferences = new Set(options.preferencePaths?.map((path) => relative(directory, path)));
   for (const path of preferences) {
     if (!statuses.has(path)) statuses.set(path, "!!");
@@ -220,6 +227,19 @@ function isReviewOutput(path: string): boolean {
     /^server\.pid(?:\.[\da-f-]{36})?$/.test(name) ||
     /^server\.lock(?:-journal|-wal|-shm)?$/.test(name)
   );
+}
+
+async function hasGeneratedIgnoreRules(path: string): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    // The size check avoids reading a large file, and the type check avoids following a link.
+    if (!stats.isFile() || stats.size !== GENERATED_IGNORE_RULES.length) return false;
+    return (await readFile(path, "utf8")) === GENERATED_IGNORE_RULES;
+  } catch (error) {
+    // hashPath reports a file that is missing or cannot be read.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 function parseStatus(output: string, prefix: string) {
