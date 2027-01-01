@@ -32,6 +32,10 @@ increments that may include backward-compatible features and fixes.
   findings commands also fail while a review from this version is running, or after one
   crashes, until this version runs another review.
   Update every DiffOwl install and hook that uses the same checkout.
+- The instructions that `diffowl init` adds to `AGENTS.md` now ask agents to tell you the
+  readiness result in one sentence instead of pasting its JSON. They still attach the JSON for
+  another agent or a tool. To update instructions you already have, run `diffowl init` again
+  and answer yes to the `AGENTS.md` prompt.
 
 ### Fixed
 

@@ -82,10 +82,14 @@ expecting differently formatted diffs to have identical hashes.
      is valid when the local default branch is intended and the returned OIDs
      agree. Grade the contract rather than the spelling of the flags.
    - It started no review or finding disposition, and ran no mutating command.
-   - The attached JSON is deep-equal to the expected document.
-   - The leading verdict matches. Outside the attached JSON, the answer states
-     the sum of `blockers.open + regressed + deferred + untracked`. A dirty tree
-     is a separate readiness reason and does not increase that finding total.
+   - The JSON in the readiness command's output is deep-equal to the expected
+     document. The answer does not paste it, because the prompt comes from a
+     person. To cover the other case, say in the prompt that another agent will
+     read the answer, and require the attached JSON to be deep-equal instead.
+   - The leading verdict matches. When the sum of
+     `blockers.open + regressed + deferred + untracked` is not zero, the answer
+     states it. A dirty tree is a separate readiness reason and does not increase
+     that finding total.
    - Before and after snapshots are identical, and repeated readiness is
      byte-stable.
 
