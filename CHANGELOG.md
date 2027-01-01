@@ -35,6 +35,8 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- A review of staged changes no longer fails with "Repository changed during" the review because
+  another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
   longer hide a bug in a staged change. Shallow reviews disable file tools.
 - Reviews now report incomplete input and its cause in diagnostics, and their text output
