@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { getSharedDiffOwlDir } from "../git/state-root.js";
+import { writeFileAtomic } from "./settings-file.js";
 
 /**
  * Which model each agent conversation is using.
@@ -38,7 +39,10 @@ const SESSION_CLIENTS = {
 export type SessionClient = keyof typeof SESSION_CLIENTS;
 
 const RecordSchema = z.object({ model: z.string().min(1) });
+const RECORD_NAME = /^[a-z]+-[0-9a-f]{64}\.json(\..+\.tmp)?$/;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const sessionClients = Object.keys(SESSION_CLIENTS).filter(isSessionClient);
 
 export function isSessionClient(client: string): client is SessionClient {
   return Object.hasOwn(SESSION_CLIENTS, client);
@@ -53,23 +57,22 @@ export async function recordSessionModel(client: SessionClient, payload: string)
     await rm(path, { force: true });
     return;
   }
-  await mkdir(directory, { recursive: true });
-  await removeOldRecords(directory);
-  // A parallel shell command can read this record, so it must never see half of it.
-  const temporaryPath = `${path}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporaryPath, JSON.stringify({ model }), "utf-8");
-    await rename(temporaryPath, path);
+    await mkdir(directory, { recursive: true });
+    // A parallel shell command can read this record, so it must never see half of it.
+    await writeFileAtomic(path, JSON.stringify({ model }));
   } catch (error) {
-    await rm(temporaryPath, { force: true });
+    // The old record can name a model this conversation no longer uses.
+    await rm(path, { force: true }).catch(() => {});
     throw error;
   }
+  await removeOldRecords(directory);
 }
 
 /** One entry per agent conversation this process runs in, with its model when a hook recorded one. */
 export async function activeSessionModels(env: NodeJS.ProcessEnv): Promise<(string | undefined)[]> {
   const models: (string | undefined)[] = [];
-  for (const client of Object.keys(SESSION_CLIENTS).filter(isSessionClient)) {
+  for (const client of sessionClients) {
     const id = env[SESSION_CLIENTS[client].conversationVariable];
     if (id) models.push(await readSessionModel(client, id));
   }
@@ -79,6 +82,7 @@ export async function activeSessionModels(env: NodeJS.ProcessEnv): Promise<(stri
 async function readSessionModel(client: SessionClient, id: string): Promise<string | undefined> {
   try {
     const path = join(await recordDirectory(), recordName(client, id));
+    if (await isExpired(path)) return undefined;
     return RecordSchema.parse(JSON.parse(await readFile(path, "utf-8"))).model;
   } catch {
     // A missing or unreadable record means an unknown author, never a failed review or commit.
@@ -96,11 +100,14 @@ function recordName(client: SessionClient, id: string): string {
 }
 
 async function removeOldRecords(directory: string): Promise<void> {
-  const oldest = Date.now() - MAX_AGE_MS;
   for (const name of await readdir(directory)) {
+    if (!RECORD_NAME.test(name)) continue;
     const path = join(directory, name);
     // Another hook can remove the same file first.
-    const entry = await stat(path).catch(() => undefined);
-    if (entry && entry.mtimeMs < oldest) await rm(path, { force: true });
+    if (await isExpired(path).catch(() => false)) await rm(path, { force: true }).catch(() => {});
   }
+}
+
+async function isExpired(path: string): Promise<boolean> {
+  return (await stat(path)).mtimeMs < Date.now() - MAX_AGE_MS;
 }

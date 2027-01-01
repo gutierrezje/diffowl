@@ -1,16 +1,14 @@
-import { mkdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { getHookCommand } from "../git/hooks.js";
 import {
-  AgentSettingsError,
+  childArray,
+  childObject,
   JsonArraySchema,
-  JsonObjectSchema,
   JsonValueSchema,
   readSettings,
-  writeFileAtomic,
+  writeSettings,
   type JsonArray,
-  type JsonObject,
   type JsonValue,
 } from "./settings-file.js";
 
@@ -83,47 +81,14 @@ export async function installClaudeCodeHook(
 ): Promise<ClaudeCodeHookInstallResult> {
   const settingsPath = join(resolve(cwd), ".claude", "settings.json");
   const settings = await readSettings(settingsPath);
-  const hooks = requireHooksContainer(settings, settingsPath);
-  const sessionStart = requireSessionStartContainer(hooks, settingsPath);
+  const hooks = childObject(settings, "hooks", settingsPath);
+  const sessionStart = childArray(hooks, "SessionStart", settingsPath);
 
   const entry = buildClaudeSessionStartEntry(await getHookCommand());
   const action = reconcileManagedEntries(sessionStart, JsonValueSchema.parse(entry));
 
-  await mkdir(dirname(settingsPath), { recursive: true });
-  await writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  await writeSettings(settingsPath, settings);
   return { settingsPath, action };
-}
-
-function requireHooksContainer(settings: JsonObject, settingsPath: string): JsonObject {
-  const hooks = settings["hooks"];
-  if (hooks === undefined) {
-    const created: JsonObject = {};
-    settings["hooks"] = created;
-    return created;
-  }
-  const parsed = JsonObjectSchema.safeParse(hooks);
-  if (!parsed.success) {
-    throw new AgentSettingsError(`Expected "hooks" to be an object in ${settingsPath}.`);
-  }
-  settings["hooks"] = parsed.data;
-  return parsed.data;
-}
-
-function requireSessionStartContainer(hooks: JsonObject, settingsPath: string): JsonArray {
-  const sessionStart = hooks["SessionStart"];
-  if (sessionStart === undefined) {
-    const created: JsonArray = [];
-    hooks["SessionStart"] = created;
-    return created;
-  }
-  const parsed = JsonArraySchema.safeParse(sessionStart);
-  if (!parsed.success) {
-    throw new AgentSettingsError(
-      `Expected "hooks.SessionStart" to be an array in ${settingsPath}.`,
-    );
-  }
-  hooks["SessionStart"] = parsed.data;
-  return parsed.data;
 }
 
 /**

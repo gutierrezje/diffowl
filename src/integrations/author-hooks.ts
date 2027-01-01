@@ -5,13 +5,12 @@ import { getHookCommand, shellQuote } from "../git/hook-installation.js";
 import type { SessionClient } from "./agent-sessions.js";
 import {
   AgentSettingsError,
-  JsonArraySchema,
-  JsonObjectSchema,
+  childArray,
+  childObject,
   readOptionalFile,
   readSettings,
   writeFileAtomic,
-  type JsonArray,
-  type JsonObject,
+  writeSettings,
 } from "./settings-file.js";
 
 /**
@@ -183,23 +182,4 @@ function shellCommand(client: SessionClient, command: HookCommand): string {
 function isRecordCommand(client: SessionClient, command: string): boolean {
   const suffix = recordArguments(client).map(shellQuote).join(" ");
   return command.endsWith(` ${suffix}`);
-}
-
-function childObject(parent: JsonObject, key: string, path: string): JsonObject {
-  const parsed = JsonObjectSchema.safeParse(parent[key] ?? {});
-  if (!parsed.success)
-    throw new AgentSettingsError(`Expected "${key}" to be an object in ${path}.`);
-  parent[key] = parsed.data;
-  return parsed.data;
-}
-
-function childArray(parent: JsonObject, key: string, path: string): JsonArray {
-  const parsed = JsonArraySchema.safeParse(parent[key] ?? []);
-  if (!parsed.success) throw new AgentSettingsError(`Expected "${key}" to be an array in ${path}.`);
-  return parsed.data;
-}
-
-async function writeSettings(path: string, settings: JsonObject): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFileAtomic(path, `${JSON.stringify(settings, null, 2)}\n`);
 }

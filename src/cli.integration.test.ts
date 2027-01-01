@@ -4427,6 +4427,14 @@ describe("author detection hooks", () => {
     expect(await author(repo, shell.env)).toBe("zhipu");
     await send("qwen4-max");
     expect(await author(repo, shell.env)).toBe("qwen");
+    // A failed write must not count as recorded.
+    const records = join(repo, ".diffowl", "agent-sessions");
+    await rm(records, { recursive: true });
+    await writeFile(records, "in the way");
+    await send("minimax-m4");
+    await rm(records);
+    await send("minimax-m4");
+    expect(await author(repo, shell.env)).toBe("minimax");
     // A terminal the user opens in OpenCode has no session.
     const terminal = { env: {} };
     await v1["shell.env"]({ cwd: repo }, terminal);
@@ -4467,9 +4475,14 @@ describe("author detection hooks", () => {
     const [old] = await readdir(records);
     const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
     await utimes(join(records, old!), expired, expired);
-    await record("current", "openrouter/x-ai/grok-4.7");
-    expect(await readdir(records)).toHaveLength(1);
     expect(await author(repo, { OPENCODE_SESSION_ID: "old" })).toBe("unknown");
+    await writeFile(join(records, "notes.json"), "{}");
+    await utimes(join(records, "notes.json"), expired, expired);
+    await record("current", "openrouter/x-ai/grok-4.7");
+    const kept = await readdir(records);
+    expect(kept).toHaveLength(2);
+    expect(kept).not.toContain(old);
+    expect(kept).toContain("notes.json");
 
     // Hold the worker lock so the commit stays queued.
     await writeFile(join(repo, ".diffowl", "hook-review.lock"), String(process.pid));

@@ -377,8 +377,8 @@ diffowl agent-hook install --client opencode      # .opencode/plugins/diffowl-au
 
 Then start a new session in the client. The hook saves the model of each conversation in `.diffowl/agent-sessions`, and DiffOwl looks it up when that conversation runs a review or commits. It saves the model name and a hash of the conversation ID, never prompts or commands, and drops a record after 30 days. If you switch models, later reviews and commits use the new one.
 
-- The hook never approves or blocks a command. If it fails, the author is unknown.
-- The files contain the paths to Node and DiffOwl on your machine. An uncommitted file counts as a local change in `diffowl readiness`, so commit it or ignore it. Linked worktrees need the file too. Run the install command again if those paths change.
+- The hook never approves or blocks a command. If it cannot run, for example because its paths no longer exist, DiffOwl keeps the last model it recorded for that conversation.
+- The files contain the paths to Node and DiffOwl on your machine. Keep them out of commits: add the path to `.git/info/exclude`, or `diffowl readiness` reports a local change. Linked worktrees need their own copy. Run the install command again if those paths change.
 - The OpenCode plugin works with version 2, and with version 1 from 1.3.4. The Antigravity and Cursor hooks do not support Windows yet.
 - An agent started from another agent's shell inherits its variables. If the two use different families, the author is unknown.
 - Without the hook, use `--author` or `DIFFOWL_AUTHOR`.

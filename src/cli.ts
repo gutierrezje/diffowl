@@ -92,7 +92,11 @@ import {
   yesNoPromptSuffix,
   type AgentPathResult,
 } from "./integrations/agent-path.js";
-import { isSessionClient, recordSessionModel } from "./integrations/agent-sessions.js";
+import {
+  isSessionClient,
+  recordSessionModel,
+  sessionClients,
+} from "./integrations/agent-sessions.js";
 import { installAuthorHook } from "./integrations/author-hooks.js";
 import { installClaudeCodeHook } from "./integrations/claude-code.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
@@ -1650,7 +1654,7 @@ program
   });
 
 // Agent client hooks. Distinct from the `hook` group above, which is the git post-commit hook.
-const AGENT_HOOK_CLIENTS = ["claude", "antigravity", "cursor", "opencode"] as const;
+const AGENT_HOOK_CLIENTS = ["claude", ...sessionClients];
 
 const agentHookCmd = program.command("agent-hook").description("Manage agent client hooks");
 
@@ -1698,6 +1702,8 @@ agentHookCmd
     } catch (err) {
       // The client is about to run the agent's command, and this must never stop it.
       console.error(`diffowl: ${err instanceof Error ? err.message : String(err)}`);
+      // DiffOwl's own plugin is the only caller here. It tries again after a failure.
+      if (client === "opencode") process.exitCode = 1;
     }
     // An empty object answers the hook without an opinion on the command's permission.
     console.log("{}");

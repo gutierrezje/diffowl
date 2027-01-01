@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { z } from "zod";
 
 export const JsonValueSchema = z.json();
@@ -37,6 +38,28 @@ export async function readSettings(settingsPath: string): Promise<JsonObject> {
     throw new AgentSettingsError(`Expected a JSON object in ${settingsPath}.`);
   }
   return parsed.data;
+}
+
+/** The object at `key`, created when missing. Changes to it change `parent`. */
+export function childObject(parent: JsonObject, key: string, path: string): JsonObject {
+  const parsed = JsonObjectSchema.safeParse(parent[key] ?? {});
+  if (!parsed.success)
+    throw new AgentSettingsError(`Expected "${key}" to be an object in ${path}.`);
+  parent[key] = parsed.data;
+  return parsed.data;
+}
+
+/** The array at `key`, created when missing. Changes to it change `parent`. */
+export function childArray(parent: JsonObject, key: string, path: string): JsonArray {
+  const parsed = JsonArraySchema.safeParse(parent[key] ?? []);
+  if (!parsed.success) throw new AgentSettingsError(`Expected "${key}" to be an array in ${path}.`);
+  parent[key] = parsed.data;
+  return parsed.data;
+}
+
+export async function writeSettings(path: string, settings: JsonObject): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFileAtomic(path, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
 /**
