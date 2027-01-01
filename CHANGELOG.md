@@ -22,6 +22,8 @@ increments that may include backward-compatible features and fixes.
 - `diffowl readiness` now identifies the failed execution, abandoned runner, missing
   publication, or failed hook queue item behind `inspect-failure`. It includes the
   target, outcome, time, and last known phase when available.
+- The pull request comment from `diffowl publish` now names the backend and model that
+  reviewed the branch, and the commits that no current review covers.
 
 ### Changed
 

@@ -101,8 +101,10 @@ export interface ReadinessResult {
 export interface BranchEvidence {
   /** The finished branch review that reaches the most commits, or null when there is none. */
   review: {
-    /** Commits that neither it nor a later review of a single commit covers. */
-    unreviewedCommits: number;
+    /** Commits that neither it nor a later review of a single commit covers, oldest first. */
+    unreviewedCommits: string[];
+    /** Who did it and those later reviews, as `backend:model`. */
+    reviewers: string[];
     /** True when the settings excluded every changed file, so no review read anything. */
     readNothing: boolean;
     /** False when readiness needs a review against another base commit. */
@@ -502,8 +504,8 @@ async function inspectReadiness(options: ReadinessOptions) {
               forwardBases,
             )
           : {
-              unreviewedCommits: result.coverage.uncovered_commits.length,
-              readNothing: readNothing(reviews, [
+              unreviewedCommits: result.coverage.uncovered_commits,
+              ...describeReviews(reviews, [
                 result.coverage.checkpoint_review_id,
                 ...result.coverage.repair_review_ids,
               ]),
@@ -772,13 +774,17 @@ function findLatestReview(
       ancestry.has(review.mergeBaseCommit)
     )
       continue;
-    const walk = walkToCheckpoint(target.head_commit, review.headCommit, finished, parents, merges);
+    // `currentPolicy` describes only the branch review, so it cannot speak for a repair reviewed
+    // under settings that are neither the branch review's nor the current ones.
+    const repairs = finished.filter(
+      ({ policySha256 }) => policySha256 === policy || policySha256 === review.policySha256,
+    );
+    const walk = walkToCheckpoint(target.head_commit, review.headCommit, repairs, parents, merges);
     if (!walk.reached) continue;
-    const unreviewedCommits = walk.uncovered.length;
-    if (latest !== null && latest.unreviewedCommits <= unreviewedCommits) continue;
+    if (latest !== null && latest.unreviewedCommits.length <= walk.uncovered.length) continue;
     latest = {
-      unreviewedCommits,
-      readNothing: readNothing(reviews, [review.id, ...walk.repairs]),
+      unreviewedCommits: walk.uncovered,
+      ...describeReviews(reviews, [review.id, ...walk.repairs]),
       // A branch that has merged the base needs only that merge reviewed, which the walk counts.
       // Containing the base is not enough: a stacked branch does so without ever being compared
       // with it.
@@ -791,8 +797,12 @@ function findLatestReview(
   return latest;
 }
 
-function readNothing(reviews: CoverageReview[], ids: (string | null)[]): boolean {
-  return !reviews.some((review) => ids.includes(review.id) && review.skippedReason === null);
+function describeReviews(reviews: CoverageReview[], ids: (string | null)[]) {
+  const ran = ids.flatMap((id) =>
+    reviews.filter((review) => review.id === id && review.skippedReason === null),
+  );
+  const reviewers = new Set(ran.flatMap(({ reviewer }) => reviewer ?? []));
+  return { readNothing: ran.length === 0, reviewers: [...reviewers] };
 }
 
 function isFinishedReview(review: CoverageReview): boolean {
