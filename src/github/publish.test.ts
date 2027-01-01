@@ -174,6 +174,7 @@ describe.skipIf(process.platform === "win32")(
         skippedReason?: string;
         model?: string;
         effectiveModel?: string;
+        depth?: "shallow";
       } = {},
     ): Promise<string[]> {
       const { from = base, ...rest } = overrides;
@@ -193,7 +194,7 @@ describe.skipIf(process.platform === "win32")(
         findings,
         ...rest,
         coverage: {
-          policySha256: reviewPolicySha256(await loadConfigFromRoot(root), "default"),
+          policySha256: reviewPolicySha256(await loadConfigFromRoot(root), rest.depth ?? "default"),
           inputVerified: true,
         },
       });
@@ -397,6 +398,32 @@ describe.skipIf(process.platform === "win32")(
         await publish();
         expect((await comments())[0]?.body).toContain(
           `reviewed this branch at \`${head.slice(0, 7)}\`, except 2 commits: no warnings or errors. No current review covers \`${first.slice(0, 7)}\`, \`${head.slice(0, 7)}\`.`,
+        );
+      });
+
+      it("does not count a commit reviewed at another depth, even after the base moves", async () => {
+        await reviewBranch([], { model: "acme/branch" });
+        const from = head;
+        head = await commit("export const price = 13;\n");
+        await reviewBranch([], {
+          from,
+          targetKind: "commit",
+          depth: "shallow",
+          model: "acme/shallow",
+        });
+        const uncovered = `except 1 commit: no warnings or errors. No current review covers \`${head.slice(0, 7)}\`.`;
+        const reviewer = "Reviewer: ` opencode:acme/branch `.";
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(`${uncovered} ${reviewer}`);
+
+        await git("checkout", "main");
+        base = await commit("export const price = 10;\nexport const tax = 1;\n");
+        await git("checkout", "feature");
+        await updateGitHub();
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          `${uncovered} The review was not against the latest \` main \`. ${reviewer}`,
         );
       });
 

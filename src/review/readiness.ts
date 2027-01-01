@@ -774,7 +774,12 @@ function findLatestReview(
       ancestry.has(review.mergeBaseCommit)
     )
       continue;
-    const walk = walkToCheckpoint(target.head_commit, review.headCommit, finished, parents, merges);
+    // `currentPolicy` describes only the branch review, so it cannot speak for a repair reviewed
+    // under settings that are neither the branch review's nor the current ones.
+    const repairs = finished.filter(
+      ({ policySha256 }) => policySha256 === policy || policySha256 === review.policySha256,
+    );
+    const walk = walkToCheckpoint(target.head_commit, review.headCommit, repairs, parents, merges);
     if (!walk.reached) continue;
     if (latest !== null && latest.unreviewedCommits.length <= walk.uncovered.length) continue;
     latest = {
