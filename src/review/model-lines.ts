@@ -34,13 +34,21 @@ export function compareModelVersions(left: readonly bigint[], right: readonly bi
 
 /** A provider's native alias wins. Only rank stable versions of the same family. */
 export function selectModelLine<
-  T extends { id: string; alias?: string | undefined; released?: number },
+  T extends {
+    id: string;
+    alias?: string | undefined;
+    aliases?: readonly string[] | undefined;
+    released?: number;
+  },
 >(
   line: string,
   catalog: readonly T[],
   versionOf: (id: string, line: string) => bigint[] | null = modelLineVersion,
 ): { kind: "selected"; model: string; candidate: T } | { kind: "ambiguous" | "unavailable" } {
-  const exact = catalog.filter(({ id, alias }) => id === line || alias === line);
+  // Some catalogs expose two native identifiers (e.g. Codex id and model).
+  // Both must agree on one model. Alternate names only apply if neither ID matches.
+  const ids = catalog.filter(({ id, alias }) => id === line || alias === line);
+  const exact = ids.length ? ids : catalog.filter(({ aliases }) => aliases?.includes(line));
   const native = exact.at(-1);
   if (native) {
     if (exact.some(({ id }) => id !== native.id)) return { kind: "ambiguous" };

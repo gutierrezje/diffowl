@@ -77,22 +77,35 @@ export interface LoadedReviewSnapshot {
   notes?: string[];
 }
 
+/** Keep the same private index alive from diff capture through the last review tool call. */
+export async function withReviewIndex<T>(
+  root: string,
+  target: ReviewTarget,
+  run: (indexFile: string | undefined) => Promise<T>,
+  openIndex = openStagedIndex,
+): Promise<T> {
+  if (target.kind !== "staged") return run(undefined);
+  const index = await openIndex(root);
+  try {
+    return await run(index.path);
+  } finally {
+    await index.dispose();
+  }
+}
+
 export async function buildReviewContext(
   target: ReviewTarget,
   config: DiffOwlConfig,
   depth: ReviewContextDepth = config.context.depth,
 ): Promise<ReviewContext> {
   const root = getProjectRoot();
-  const index = target.kind === "staged" ? await openStagedIndex(root) : undefined;
-  try {
+  return withReviewIndex(root, target, async (indexFile) => {
     const snapshot = await loadReviewSnapshot(root, target, {
       includePath: reviewFileFilter(config),
-      indexFile: index?.path,
+      indexFile,
     });
-    return await buildReviewContextFromDiff(snapshot, config, depth);
-  } finally {
-    await index?.dispose();
-  }
+    return buildReviewContextFromDiff(snapshot, config, depth);
+  });
 }
 
 const MERGE_SCOPE_NOTE =

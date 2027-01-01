@@ -1,8 +1,15 @@
-import { Agent, Cursor, JsonlLocalAgentStore, type Run, type SDKAgent } from "@cursor/sdk";
+import {
+  Agent,
+  JsonlLocalAgentStore,
+  readOnlyFs,
+  tempFs,
+  type Run,
+  type SDKAgent,
+} from "@cursor/sdk";
 import { getEachMessage, sendMessage } from "execa";
-import { decideReviewAttempt, inspectReviewText } from "../review/document.js";
+import { resolveReviewDocument, SchemaValidationError } from "../review/document.js";
 import { aggregateReviewUsage, type ReviewUsage } from "../review/usage.js";
-import { isModelLine, selectModelLine } from "../review/model-lines.js";
+import { resolveCursorModel } from "./models.js";
 import { CursorReviewError, cursorFailure } from "./errors.js";
 import {
   CURSOR_READ_ONLY_TOOLS,
@@ -10,16 +17,6 @@ import {
   CursorStartSchema,
   type CursorMessage,
 } from "./protocol.js";
-
-async function resolveModel(requested: string): Promise<string> {
-  if (!isModelLine(requested)) return requested;
-  const selected = selectModelLine(requested, await Cursor.models.list());
-  if (selected.kind === "selected") return selected.model;
-  throw new CursorReviewError(
-    "provider",
-    `Cursor model "${requested}" is ${selected.kind}. Choose an explicit ID from diffowl cursor models.`,
-  );
-}
 
 async function main(): Promise<void> {
   const messages = getEachMessage();
@@ -64,106 +61,83 @@ async function main(): Promise<void> {
   const usages: ReviewUsage[] = [];
   let effectiveModel: string | null = null;
   try {
-    const model = await resolveModel(request.model);
+    const { model, warning } = await resolveCursorModel(request.model, request.reasoning);
+    if (warning) await sendMessage({ kind: "warning", message: warning });
+    const tools = request.files ? CURSOR_READ_ONLY_TOOLS : [];
+    const tree: Record<string, string> = {};
+    for (const { paths, content } of request.files ?? []) {
+      for (const path of paths) tree[`/repo/${path}`] = content;
+    }
     throwIfCancelled();
-    agent = await Agent.create({
-      model: { id: model },
-      tools: CURSOR_READ_ONLY_TOOLS,
+    const session = await Agent.create({
+      model,
+      tools,
       disallowedTools: ["shell", "mcp", "task"],
       local: {
-        cwd: request.directory,
+        cwd: request.storeDirectory,
+        fs: readOnlyFs(tempFs(tree)),
+        reportedWorkspacePath: "/repo",
         store: new JsonlLocalAgentStore(request.storeDirectory),
         settingSources: [],
         enableAgentRetries: false,
       },
       mcpServers: {},
     });
-    await sendMessage({ kind: "session", id: agent.agentId });
-    let prompt = request.prompt;
-    for (let attempt = 1; ; attempt++) {
+    agent = session;
+    await sendMessage({ kind: "session", id: session.agentId });
+    const send = async (prompt: string) => {
       throwIfCancelled();
-      const run = await agent.send(prompt);
-      activeRun = run;
+      activeRun = await session.send(prompt);
       throwIfCancelled();
-      for await (const event of run.stream()) {
-        switch (event.type) {
-          case "tool_call":
-            if (!CURSOR_READ_ONLY_TOOLS.includes(event.name)) {
-              throw new CursorReviewError(
-                "policy",
-                `Cursor attempted disallowed tool ${event.name}.`,
-              );
-            }
-            await sendMessage({ kind: "tool", name: event.name, status: event.status });
-            break;
-          case "request":
-          case "task":
-            throw new CursorReviewError(
-              "policy",
-              `Cursor attempted unsupported ${event.type} interaction.`,
-            );
-          case "thinking":
-          case "assistant":
-          case "usage":
-          case "system":
-          case "status":
-          case "user":
-            await sendMessage({ kind: "activity" });
-            break;
-          default: {
-            const exhaustive: never = event;
-            throw new CursorReviewError("protocol", `Unknown SDK event: ${String(exhaustive)}`);
-          }
+    };
+    let text = "";
+    await send(request.prompt);
+    await resolveReviewDocument({
+      sendRetry: send,
+      onValidation: async (outcome, attempt) => {
+        await sendMessage({ kind: "validation", outcome, attempt });
+      },
+      waitForCandidate: async () => {
+        throwIfCancelled();
+        const run = activeRun;
+        if (!run) throw new CursorReviewError("protocol", "Cursor returned no active run.");
+        await forwardEvents(run, tools);
+        const turn = await run.wait();
+        activeRun = undefined;
+        throwIfCancelled();
+        if (turn.status !== "finished") {
+          const failure = cursorFailure(turn.error ?? new Error(`Cursor turn ${turn.status}.`));
+          throw new CursorReviewError(failure.category, failure.message);
         }
-      }
-      const turn = await run.wait();
-      activeRun = undefined;
-      throwIfCancelled();
-      if (turn.status !== "finished") {
-        const failure = cursorFailure(turn.error ?? new Error(`Cursor turn ${turn.status}.`));
-        throw new CursorReviewError(failure.category, failure.message);
-      }
-      if (turn.model?.id) effectiveModel = turn.model.id;
-      if (turn.usage)
-        usages.push({
-          tokens: {
-            input: turn.usage.inputTokens,
-            output: turn.usage.outputTokens,
-            reasoning: turn.usage.reasoningTokens ?? 0,
-            cache: { read: turn.usage.cacheReadTokens, write: turn.usage.cacheWriteTokens },
-          },
-          cost: null,
-        });
-      const text = turn.result ?? "";
-      const inspection = inspectReviewText(text);
-      const decision = decideReviewAttempt({
-        closed: inspection.kind === "open" ? inspection.ifFinished : inspection,
-        attempt,
-      });
-      await sendMessage({
-        kind: "validation",
-        outcome:
-          decision.kind === "accept" ? "accepted" : decision.kind === "retry" ? "retry" : "failed",
-        attempt,
-      });
-      if (decision.kind === "fail")
-        throw new CursorReviewError("validation", decision.error.message);
-      if (decision.kind === "retry") {
-        prompt = decision.userMessage;
-        continue;
-      }
-      result = {
-        kind: "result",
-        text,
-        sessionId: agent.agentId,
-        effectiveModel,
-        usage: aggregateReviewUsage(usages) ?? null,
-      };
-      break;
-    }
+        if (turn.model?.id) effectiveModel = turn.model.id;
+        if (turn.usage)
+          usages.push({
+            tokens: {
+              input: turn.usage.inputTokens,
+              output: turn.usage.outputTokens,
+              reasoning: turn.usage.reasoningTokens ?? 0,
+              cache: { read: turn.usage.cacheReadTokens, write: turn.usage.cacheWriteTokens },
+            },
+            cost: null,
+          });
+        text = turn.result ?? "";
+        return text;
+      },
+    });
+    result = {
+      kind: "result",
+      text,
+      sessionId: session.agentId,
+      effectiveModel,
+      usage: aggregateReviewUsage(usages) ?? null,
+    };
   } catch (error) {
     const detail = cursorFailure(error);
-    failure = new CursorReviewError(detail.category, detail.message, { cause: error });
+    failure = new CursorReviewError(
+      error instanceof SchemaValidationError ? "validation" : detail.category,
+      detail.message,
+      { cause: error },
+    );
   } finally {
     try {
       try {
@@ -183,6 +157,38 @@ async function main(): Promise<void> {
   throwIfCancelled();
   if (!result) throw new CursorReviewError("protocol", "Cursor returned no review.");
   await sendMessage(result);
+}
+
+async function forwardEvents(run: Run, tools: readonly string[]) {
+  for await (const event of run.stream()) {
+    switch (event.type) {
+      case "tool_call":
+        if (!tools.includes(event.name)) {
+          throw new CursorReviewError("policy", `Cursor attempted disallowed tool ${event.name}.`);
+        }
+        await sendMessage({ kind: "tool", name: event.name, status: event.status });
+        break;
+      case "request":
+      case "task":
+        throw new CursorReviewError(
+          "policy",
+          `Cursor attempted unsupported ${event.type} interaction.`,
+        );
+      case "summary":
+      case "thinking":
+      case "assistant":
+      case "usage":
+      case "system":
+      case "status":
+      case "user":
+        await sendMessage({ kind: "activity" });
+        break;
+      default: {
+        const exhaustive: never = event;
+        throw new CursorReviewError("protocol", `Unknown SDK event: ${String(exhaustive)}`);
+      }
+    }
+  }
 }
 
 // The dedicated worker has no work after disposal. Explicit exit avoids SDK idle

@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { ReviewCancelledError } from "../review/errors.js";
 import { isModelLine } from "../review/model-lines.js";
-import { formatReasoningVariantGuidance } from "../review/reasoning.js";
+import { resolveAdvertisedReasoning } from "../review/reasoning.js";
 import {
   findCodexModel,
   formatAmbiguousCodexModelWarning,
@@ -75,14 +75,13 @@ export async function resolveCodexModelCapabilities(
         warning: formatMissingCodexModelWarning(input.model),
       };
     }
-    const supportedVariants = parseSupportedReasoningEfforts(model);
-    if (supportedVariants.includes(input.variant)) {
-      return { model: modelId, variant: input.variant };
-    }
     return {
       model: modelId,
-      variant: undefined,
-      warning: `Codex model "${modelId}" does not advertise reasoning variant "${input.variant}"; continuing with backend default. ${formatReasoningVariantGuidance(supportedVariants)}`,
+      ...resolveAdvertisedReasoning(
+        `Codex model "${modelId}"`,
+        input.variant,
+        parseSupportedReasoningEfforts(model),
+      ),
     };
   } catch (error) {
     if (error instanceof ReviewCancelledError) throw error;

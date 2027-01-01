@@ -9,8 +9,11 @@ import { setImmediate } from "node:timers/promises";
 import type { AgentOptions, Run, RunResult, SDKMessage } from "@cursor/sdk";
 import { z } from "zod";
 
+// Exercise the installed SDK's actual virtual filesystem without creating a live agent.
+export { readOnlyFs, tempFs } from "@cursor/sdk";
+
 const ScriptedEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.enum(["assistant", "request", "task"]) }).strict(),
+  z.object({ type: z.enum(["assistant", "summary", "request", "task"]) }).strict(),
   z
     .object({
       type: z.literal("tool_call"),
@@ -41,7 +44,11 @@ const ScriptedTurnSchema = z
 export const ScriptSchema = z
   .object({
     logPath: z.string().min(1),
-    catalog: z.array(z.string()).optional(),
+    catalog: z
+      .array(z.union([z.string().transform((id) => ({ id })), z.looseObject({ id: z.string() })]))
+      .optional(),
+    inspectFiles: z.boolean().optional(),
+    catalogError: z.string().optional(),
     turns: z.array(ScriptedTurnSchema),
     createError: z.string().optional(),
     sendError: z.string().optional(),
@@ -57,6 +64,7 @@ export const SdkLogEntrySchema = z.discriminatedUnion("op", [
     .object({
       op: z.literal("create"),
       model: z.string().optional(),
+      params: z.array(z.strictObject({ id: z.string(), value: z.string() })).optional(),
       tools: z.array(z.string()).optional(),
       disallowedTools: z.array(z.string()).optional(),
       mcpServers: z.array(z.string()).optional(),
@@ -64,6 +72,15 @@ export const SdkLogEntrySchema = z.discriminatedUnion("op", [
       enableAgentRetries: z.boolean().optional(),
     })
     .strict(),
+  z.strictObject({
+    op: z.literal("files"),
+    paths: z.array(z.string()),
+    seed: z.string(),
+    matches: z.array(z.string()),
+    glob: z.array(z.string()),
+    hostVisible: z.boolean(),
+    writable: z.boolean(),
+  }),
   z.object({ op: z.literal("list") }).strict(),
   z.object({ op: z.literal("send"), prompt: z.string() }).strict(),
   z.object({ op: z.literal("cancel") }).strict(),
@@ -106,7 +123,11 @@ export const Cursor = {
   models: {
     async list() {
       record({ op: "list" });
-      return (script().catalog ?? []).map((id) => ({ id }));
+      if (script().catalogError) throw new Error(script().catalogError);
+      return (script().catalog ?? [{ id: "composer-2.5" }]).map((entry) => ({
+        displayName: entry.id,
+        ...entry,
+      }));
     },
   },
 };
@@ -127,12 +148,31 @@ export const Agent = {
     record({
       op: "create",
       model: options.model?.id,
+      params: options.model?.params,
       tools: options.tools,
       disallowedTools: options.disallowedTools,
       mcpServers: Object.keys(options.mcpServers ?? {}),
       settingSources: options.local?.settingSources,
       enableAgentRetries: options.local?.enableAgentRetries,
     });
+    if (script().inspectFiles) {
+      const fs = options.local?.fs;
+      if (!fs || !("list" in fs)) throw new Error("Missing snapshot filesystem");
+      const root = options.local?.reportedWorkspacePath;
+      const paths = [];
+      for await (const entry of fs.list("/")) paths.push(entry.path);
+      const matches = [];
+      for await (const hit of fs.grep({ pattern: "^staged$" })) matches.push(hit.path);
+      const glob = [];
+      for await (const hit of fs.glob("*.ts", root)) glob.push(hit.path);
+      const hostVisible = (await fs.stat(script().logPath)).kind !== "missing";
+      const seed = await fs.read(`${root}/seed.ts`);
+      const writable = await fs.write(`${root}/write.ts`, "mutated").then(
+        () => true,
+        () => false,
+      );
+      record({ op: "files", paths, seed: String(seed), matches, glob, hostVisible, writable });
+    }
     if (script().createError) throw new Error(script().createError);
     return createAgent();
   },
@@ -217,6 +257,8 @@ function toMessage(event: z.output<typeof ScriptedEventSchema>): SDKMessage {
         name: event.name,
         status: event.status,
       };
+    case "summary":
+      return { ...base, type: "summary", status: "completed" };
     case "assistant":
       return {
         ...base,
