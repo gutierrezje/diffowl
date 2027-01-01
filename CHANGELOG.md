@@ -25,6 +25,12 @@ increments that may include backward-compatible features and fixes.
   crashes, until this version runs another review.
   Update every DiffOwl install and hook that uses the same checkout.
 
+### Fixed
+
+- Reviews now report incomplete input and its cause in diagnostics, and their text output
+  names the reviewed scope and actionable finding count. Deferred and dismissed findings are
+  counted separately.
+
 ## [0.7.0] - 2026-12-25
 
 DiffOwl can now show its review on your GitHub pull request and keep it current. It also supports

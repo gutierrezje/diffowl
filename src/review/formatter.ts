@@ -1,13 +1,18 @@
 import chalk from "chalk";
+import type { ReviewTarget } from "./target.js";
 import type { ReviewFinding, ReviewReport } from "./types.js";
 
 const OUTSIDE_CHANGED_FILES_HEADING = "Outside Changed Files";
+
+export interface ReviewFormattingContext {
+  target: ReviewTarget;
+}
 
 /**
  * Render a finished review for the terminal and the hook log. Findings keep their review order,
  * which is what `latest:N` counts.
  */
-export function formatReview(report: ReviewReport): string {
+export function formatReview(report: ReviewReport, context?: ReviewFormattingContext): string {
   const sections = [printable(report.summary).trim() || "No summary provided."];
   if (report.findings.length > 0) {
     sections.push(
@@ -39,8 +44,23 @@ export function formatReview(report: ReviewReport): string {
       ].join("\n"),
     );
   }
-  sections.push(formatFindingCounts(report.findings));
+  sections.push(formatFindingCounts(report.findings, context?.target));
   return sections.join("\n\n");
+}
+
+function formatReviewScope(target: ReviewTarget): string {
+  switch (target.kind) {
+    case "staged":
+      return "staged changes";
+    case "commit":
+      return `commit ${target.ref}`;
+    case "last-commit":
+      return "last commit";
+    case "base":
+      return target.ref
+        ? `branch changes relative to ${target.ref}`
+        : "branch changes relative to the default base";
+  }
 }
 
 /**
@@ -93,7 +113,7 @@ function colorSeverity(severity: ReviewFinding["severity"]): string {
   }
 }
 
-function formatFindingCounts(findings: ReviewFinding[]): string {
+function formatFindingCounts(findings: ReviewFinding[], target?: ReviewTarget): string {
   const count = (severity: ReviewFinding["severity"]) =>
     findings.filter((finding) => finding.severity === severity).length;
   const errors = count("error");
@@ -103,8 +123,14 @@ function formatFindingCounts(findings: ReviewFinding[]): string {
   if (errors > 0) parts.push(chalk.red(`${errors} error${errors > 1 ? "s" : ""}`));
   if (warnings > 0) parts.push(chalk.yellow(`${warnings} warning${warnings > 1 ? "s" : ""}`));
   if (infos > 0) parts.push(chalk.blue(`${infos} suggestion${infos > 1 ? "s" : ""}`));
-  if (parts.length === 0) return chalk.green("✓ No issues found. Clean commit!");
-  return `Found ${parts.join(", ")}`;
+  const actionableCount = errors + warnings;
+  const summary = target
+    ? `Review scope: ${formatReviewScope(target)}\nActionable findings: ${actionableCount}.`
+    : undefined;
+  if (parts.length === 0) {
+    return summary ?? "No actionable findings were reported for this review.";
+  }
+  return [summary, `Found ${parts.join(", ")}`].filter(Boolean).join("\n");
 }
 
 /**
