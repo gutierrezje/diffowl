@@ -126,6 +126,10 @@ build.
   run `hook uninstall`. Test hook changes in a disposable repository.
 - After merges, refresh it: `git checkout --detach origin/main`,
   `pnpm install --frozen-lockfile`, `pnpm run build`.
+- Turn on automatic pull request comments with that build too:
+  `node <dogfood-worktree>/dist/cli.js publish auto on`. The pre-push hook keeps the
+  path of the build that ran this, and a released install can fail to read reviews
+  saved by a newer build.
 - Verify unreleased migrations in a disposable repository, never against the
   shared `state.db`.
 
