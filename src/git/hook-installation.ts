@@ -535,8 +535,9 @@ else
 fi
 DIFFOWL_LOG_FILE="$DIFFOWL_LOG_DIR/hook.log"
 mkdir -p "$DIFFOWL_LOG_DIR"
-# Keep local state out of Git. noclobber leaves an existing file alone.
-(set -C; echo '*' >"$DIFFOWL_LOG_DIR/.gitignore") 2>/dev/null || :`;
+# Keep local state out of Git, but add no rule where a link leads.
+# noclobber leaves an existing file alone.
+[ -L "$DIFFOWL_LOG_DIR" ] || (set -C; echo '*' >"$DIFFOWL_LOG_DIR/.gitignore") 2>/dev/null || :`;
 }
 
 function generateHookScript(name: HookName, command: HookCommand): string {

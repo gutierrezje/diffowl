@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { execa, ExecaError } from "execa";
 import { parse, stringify } from "yaml";
 import { z, ZodError } from "zod";
-import { OpenCodeModelSchema } from "./config.js";
+import { ensureDiffOwlDir, OpenCodeModelSchema } from "./config.js";
 import { childEnvironment, disposableCheckoutGit } from "./git/environment.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
 import {
@@ -303,7 +303,7 @@ async function writePreferences(path: string, preferences: ReviewPreferences): P
     file.publish = { auto, include_findings: includeFindings };
   }
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
-  await mkdir(dirname(path), { recursive: true });
+  await ensureDiffOwlDir(dirname(path));
   try {
     await writeFile(temporaryPath, stringify(PreferenceFileSchema.parse(file)), { mode: 0o600 });
     await rename(temporaryPath, path);

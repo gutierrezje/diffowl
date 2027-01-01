@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { lstat, readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -278,16 +278,21 @@ export function getProjectRoot(): string {
   return dirname(findConfigPath());
 }
 
+export const GENERATED_IGNORE_RULES = "*\n";
+
 /**
  * Creates a `.diffowl` directory and keeps its contents out of Git without project ignore rules.
  * The hook script does the same in `hook-installation.ts`.
  */
 export async function ensureDiffOwlDir(dir = getDiffOwlDir()): Promise<string> {
   await mkdir(dir, { recursive: true });
-  // Callers can keep state elsewhere. Ignoring everything there could hide the user's own files.
-  if (basename(dir) === ".diffowl") {
+  // Callers can keep state elsewhere, and a link can lead anywhere. Ignoring everything there
+  // could hide the user's own files.
+  if (basename(dir) === ".diffowl" && !(await lstat(dir)).isSymbolicLink()) {
     // An existing file is the user's choice. A failed write only leaves the directory visible to Git.
-    await writeFile(join(dir, ".gitignore"), "*\n", { flag: "wx" }).catch(() => {});
+    await writeFile(join(dir, ".gitignore"), GENERATED_IGNORE_RULES, { flag: "wx" }).catch(
+      () => {},
+    );
   }
   return dir;
 }

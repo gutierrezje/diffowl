@@ -1,4 +1,15 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -1169,6 +1180,14 @@ describe("generateManagedSection", () => {
       await writeFile(ignore, "!hook.log\n");
       await execa("sh", [scriptPath], { cwd: repo, env: { PATH: "/usr/bin:/bin" } });
       expect(await readFile(ignore, "utf-8")).toBe("!hook.log\n");
+
+      // Rules written through a link would hide files that are not DiffOwl's.
+      const target = join(root, "target");
+      await mkdir(target);
+      await rm(join(root, ".diffowl"), { recursive: true });
+      await symlink(target, join(root, ".diffowl"));
+      await execa("sh", [scriptPath], { cwd: repo, env: { PATH: "/usr/bin:/bin" } });
+      expect(await readdir(target)).toEqual(["hook.log"]);
     },
   );
 });

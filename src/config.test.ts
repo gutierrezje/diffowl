@@ -1,4 +1,13 @@
-import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, realpath } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  writeFile,
+  rm,
+  realpath,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -79,6 +88,18 @@ describe("config", () => {
     await ensureDiffOwlDir(root);
     expect(await readdir(root)).toEqual([".diffowl"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "adds no ignore rules to a directory that .diffowl links to",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "diffowl-ignore-link-"));
+      tempDirs.push(root);
+      await mkdir(join(root, "target"));
+      await symlink("target", join(root, ".diffowl"));
+      await ensureDiffOwlDir(join(root, ".diffowl"));
+      expect(await readdir(join(root, "target"))).toEqual([]);
+    },
+  );
 
   it("returns the directory containing the discovered config as the project root", async () => {
     const root = await mkdtemp(join(tmpdir(), "diffowl-config-"));

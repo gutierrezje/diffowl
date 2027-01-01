@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
-import { lstat, readlink, stat } from "node:fs/promises";
+import { lstat, readFile, readlink, stat } from "node:fs/promises";
 import { dirname, posix, relative, resolve } from "node:path";
 import { execa } from "execa";
+import { GENERATED_IGNORE_RULES } from "../config.js";
 import {
   type ChildEnvironment,
   childEnvironment,
@@ -10,7 +11,6 @@ import {
 } from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
-  ".diffowl/.gitignore",
   ".diffowl/state.db",
   ".diffowl/state.db-wal",
   ".diffowl/state.db-shm",
@@ -152,6 +152,12 @@ export async function captureRepositoryState(
     )
       statuses.delete(path);
   }
+  // DiffOwl can add this file during a review. Rules that someone edited still count.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    if (!/(?:^|\/)\.diffowl\/\.gitignore$/.test(path)) continue;
+    if (await hasGeneratedIgnoreRules(resolve(directory, path))) statuses.delete(path);
+  }
   const paths = [...statuses.keys()].sort();
   // Large file trees can exceed the process's open-file limit.
   const entries: RepositoryStateEntry[] = [];
@@ -203,6 +209,19 @@ async function runGit(
   if (signal) Object.assign(gitOptions, { cancelSignal: signal, forceKillAfterDelay: 100 });
   const result = await execa("git", ["-c", "core.fsmonitor=false", ...args], gitOptions);
   return result.stdout;
+}
+
+async function hasGeneratedIgnoreRules(path: string): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    // The size check avoids reading a large file, and the type check avoids following a link.
+    if (!stats.isFile() || stats.size !== GENERATED_IGNORE_RULES.length) return false;
+    return (await readFile(path, "utf8")) === GENERATED_IGNORE_RULES;
+  } catch (error) {
+    // hashPath reports a file that is missing or cannot be read.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 function isReviewOutput(path: string): boolean {
