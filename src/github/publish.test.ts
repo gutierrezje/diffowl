@@ -173,6 +173,7 @@ describe.skipIf(process.platform === "win32")(
         targetKind?: "commit";
         skippedReason?: string;
         model?: string;
+        effectiveModel?: string;
       } = {},
     ): Promise<string[]> {
       const { from = base, ...rest } = overrides;
@@ -313,7 +314,7 @@ describe.skipIf(process.platform === "win32")(
         });
         await publish();
         expect((await comments())[0]?.body).toContain(
-          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. The review was not against the latest \` parent \`.`,
+          `except 1 commit: no warnings or errors. No current review covers \`${head.slice(0, 7)}\`. The review was not against the latest \` parent \`.`,
         );
       });
 
@@ -331,7 +332,7 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. DiffOwl's settings`,
+          `except 1 commit: no warnings or errors. No current review covers \`${head.slice(0, 7)}\`. DiffOwl's settings`,
         );
       });
 
@@ -395,7 +396,7 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          `reviewed this branch at \`${head.slice(0, 7)}\`, except 2 commits: no warnings or errors. Not reviewed: \`${first.slice(0, 7)}\`, \`${head.slice(0, 7)}\`.`,
+          `reviewed this branch at \`${head.slice(0, 7)}\`, except 2 commits: no warnings or errors. No current review covers \`${first.slice(0, 7)}\`, \`${head.slice(0, 7)}\`.`,
         );
       });
 
@@ -411,7 +412,7 @@ describe.skipIf(process.platform === "win32")(
         const body = (await comments())[0]?.body;
         expect(body).toContain("except 7 commits");
         expect(body).toContain(
-          `Not reviewed: ${missing
+          `No current review covers ${missing
             .slice(0, 5)
             .map((sha) => `\`${sha}\``)
             .join(", ")} and 2 more.`,
@@ -429,7 +430,7 @@ describe.skipIf(process.platform === "win32")(
           "no warnings or errors. Reviewers: ` opencode:acme/first `, ` opencode:acme/second `.",
         );
 
-        await reviewBranch([], { model: "acme/third" });
+        await reviewBranch([], { model: "latest", effectiveModel: "acme/third" });
         await publish();
         expect((await comments())[0]?.body).toContain("Reviewer: ` opencode:acme/third `.");
       });
@@ -441,7 +442,7 @@ describe.skipIf(process.platform === "win32")(
         await updateGitHub();
         await publish();
         expect((await comments())[0]?.body).toContain(
-          `except 1 commit: no warnings or errors. Not reviewed: \`${head.slice(0, 7)}\`. DiffOwl's settings or review rules have changed since the review.`,
+          `except 1 commit: no warnings or errors. No current review covers \`${head.slice(0, 7)}\`. DiffOwl's settings or review rules have changed since the review.`,
         );
       });
     });

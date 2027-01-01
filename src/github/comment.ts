@@ -109,7 +109,7 @@ function renderSummary({ headCommit, baseBranch, readiness, branch }: CommentInp
       ? ""
       : `, except ${missing.length} ${missing.length === 1 ? "commit" : "commits"}`;
   const notes = [
-    ...(missing.length === 0 ? [] : [`Not reviewed: ${listCommits(missing)}.`]),
+    ...(missing.length === 0 ? [] : [`No current review covers ${listCommits(missing)}.`]),
     ...(review.currentBase
       ? []
       : [`The review was not against the latest ${codeSpan(baseBranch)}.`]),

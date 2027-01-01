@@ -264,9 +264,9 @@ The [agent handoff workflow](agent-handoff.md) has the full loop and adapters fo
 
 DiffOwl finds the open pull request for your current branch. To name one, use `--pr 123`. Run the command again after you push or handle findings, and it updates the same comment. To skip that step, [turn on automatic updates](#keep-the-comment-current-automatically).
 
-The comment says how much of the branch was reviewed, at which commit, and by which model. It names the commits that no review covers and counts the findings:
+The comment says how much of the branch was reviewed, at which commit, and by which model. It names the commits that no current review covers and counts the findings:
 
-> **DiffOwl** reviewed this branch at `abc1234`, except 1 commit: 6 findings, 4 fixed, 2 dismissed, none open. Not reviewed: `abc1234`. Reviewer: `codex:gpt-6.3-astra`.
+> **DiffOwl** reviewed this branch at `abc1234`, except 1 commit: 6 findings, 4 fixed, 2 dismissed, none open. No current review covers `abc1234`. Reviewer: `codex:gpt-6.3-astra`.
 
 To describe the findings that are not fixed, use `--include-findings`. It adds each title and location, and the reason you recorded when you dismissed or deferred a finding. Check those reasons in the preview, because on a public repository anyone can read them. If you verified a finding as pre-existing, its bug is already in the base branch, so a person must confirm in a terminal before DiffOwl posts it. GitHub keeps the edit history of a comment, so publishing again without the option does not erase details that you already posted.
 
