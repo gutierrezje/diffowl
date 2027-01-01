@@ -7,10 +7,10 @@ import { z } from "zod";
 import { removeTempDir } from "../test/helpers.js";
 import {
   buildClaudeSessionStartEntry,
-  ClaudeCodeSettingsError,
   CLAUDE_HOOK_ARGS_SIGNATURE,
   installClaudeCodeHook,
 } from "./claude-code.js";
+import { AgentSettingsError } from "./settings-file.js";
 
 const ClaudeHookEntrySchema = z.object({
   type: z.string(),
@@ -158,7 +158,7 @@ describe("installClaudeCodeHook", () => {
 
     const installation = installClaudeCodeHook(project);
 
-    await expect(installation).rejects.toBeInstanceOf(ClaudeCodeSettingsError);
+    await expect(installation).rejects.toBeInstanceOf(AgentSettingsError);
     await expect(installation).rejects.toThrow(settingsPath);
     await expect(readFile(settingsPath, "utf-8")).resolves.toBe(content);
   });

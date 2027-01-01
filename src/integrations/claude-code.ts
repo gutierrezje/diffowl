@@ -1,8 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { getHookCommand } from "../git/hooks.js";
+import {
+  AgentSettingsError,
+  JsonArraySchema,
+  JsonObjectSchema,
+  JsonValueSchema,
+  readSettings,
+  writeFileAtomic,
+  type JsonArray,
+  type JsonObject,
+  type JsonValue,
+} from "./settings-file.js";
 
 /**
  * Claude Code integration adapter.
@@ -27,23 +37,13 @@ const SESSION_START_MATCHER = "startup|resume";
  */
 const HOOK_TIMEOUT_SECONDS = 5;
 
-const JsonValueSchema = z.json();
-const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
-const JsonArraySchema = z.array(JsonValueSchema);
 const ClaudeSessionStartGroupSchema = z
   .object({ hooks: JsonArraySchema })
   .catchall(JsonValueSchema);
 const ClaudeHookCandidateSchema = z.object({ args: JsonArraySchema }).catchall(JsonValueSchema);
 
 type HookCommand = Awaited<ReturnType<typeof getHookCommand>>;
-type JsonValue = z.output<typeof JsonValueSchema>;
-type JsonObject = z.output<typeof JsonObjectSchema>;
-type JsonArray = z.output<typeof JsonArraySchema>;
 type ClaudeSessionStartGroup = z.output<typeof ClaudeSessionStartGroupSchema>;
-
-export class ClaudeCodeSettingsError extends Error {
-  override name = "ClaudeCodeSettingsError";
-}
 
 export interface ClaudeSessionStartEntry {
   type: "command";
@@ -90,51 +90,8 @@ export async function installClaudeCodeHook(
   const action = reconcileManagedEntries(sessionStart, JsonValueSchema.parse(entry));
 
   await mkdir(dirname(settingsPath), { recursive: true });
-  await writeSettingsAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  await writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   return { settingsPath, action };
-}
-
-/**
- * `settings.json` is user-owned and hand-edited, and this function rewrites it wholesale. Writing
- * in place truncates first, so an interrupted write — a crash, a full disk, a killed terminal —
- * leaves the user with a truncated or empty settings file rather than the one they wrote. Renaming
- * over the target is atomic on POSIX, so a reader sees either the old file or the new one.
- *
- * The temp file is deliberately a sibling: rename is only atomic within a filesystem, and a temp
- * directory can be on a different one.
- */
-async function writeSettingsAtomic(settingsPath: string, content: string): Promise<void> {
-  const tempPath = `${settingsPath}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf-8");
-  try {
-    await rename(tempPath, settingsPath);
-  } catch (error) {
-    await unlink(tempPath).catch(() => {});
-    throw error;
-  }
-}
-
-async function readSettings(settingsPath: string): Promise<JsonObject> {
-  let content: string;
-  try {
-    content = await readFile(settingsPath, "utf-8");
-  } catch (error) {
-    if (error instanceof Error && isMissingFileError(error)) return {};
-    const failure = error instanceof Error ? error : new Error(String(error));
-    throw new ClaudeCodeSettingsError(`Could not read ${settingsPath}: ${failure.message}`);
-  }
-
-  try {
-    const parsed = JsonObjectSchema.safeParse(JSON.parse(content));
-    if (!parsed.success) {
-      throw new ClaudeCodeSettingsError(`Expected a JSON object in ${settingsPath}.`);
-    }
-    return parsed.data;
-  } catch (error) {
-    if (error instanceof ClaudeCodeSettingsError) throw error;
-    const failure = error instanceof Error ? error : new Error(String(error));
-    throw new ClaudeCodeSettingsError(`Could not parse ${settingsPath}: ${failure.message}`);
-  }
 }
 
 function requireHooksContainer(settings: JsonObject, settingsPath: string): JsonObject {
@@ -146,7 +103,7 @@ function requireHooksContainer(settings: JsonObject, settingsPath: string): Json
   }
   const parsed = JsonObjectSchema.safeParse(hooks);
   if (!parsed.success) {
-    throw new ClaudeCodeSettingsError(`Expected "hooks" to be an object in ${settingsPath}.`);
+    throw new AgentSettingsError(`Expected "hooks" to be an object in ${settingsPath}.`);
   }
   settings["hooks"] = parsed.data;
   return parsed.data;
@@ -161,7 +118,7 @@ function requireSessionStartContainer(hooks: JsonObject, settingsPath: string): 
   }
   const parsed = JsonArraySchema.safeParse(sessionStart);
   if (!parsed.success) {
-    throw new ClaudeCodeSettingsError(
+    throw new AgentSettingsError(
       `Expected "hooks.SessionStart" to be an array in ${settingsPath}.`,
     );
   }
@@ -233,8 +190,4 @@ function isManagedEntry(hook: JsonValue): boolean {
   const args = parsed.data.args;
   const suffix = args.slice(-CLAUDE_HOOK_ARGS_SIGNATURE.length);
   return CLAUDE_HOOK_ARGS_SIGNATURE.every((value, index) => suffix[index] === value);
-}
-
-function isMissingFileError(error: Error): boolean {
-  return "code" in error && error.code === "ENOENT";
 }

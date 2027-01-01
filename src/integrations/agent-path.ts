@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { installClaudeCodeHook } from "./claude-code.js";
+import { readOptionalFile, writeFileAtomic } from "./settings-file.js";
 
 export const AGENT_PATH_INSTRUCTION_START = "<!-- DIFFOWL:AGENT-PATH:START -->";
 export const AGENT_PATH_INSTRUCTION_END = "<!-- DIFFOWL:AGENT-PATH:END -->";
@@ -162,28 +161,4 @@ function renderInstructionBlock(): string {
 
 function ensureTrailingNewline(content: string): string {
   return content.endsWith("\n") ? content : `${content}\n`;
-}
-
-async function readOptionalFile(path: string): Promise<string | null> {
-  try {
-    return await readFile(path, "utf-8");
-  } catch (error) {
-    if (error instanceof Error && isMissingFileError(error)) return null;
-    throw error;
-  }
-}
-
-async function writeFileAtomic(path: string, content: string): Promise<void> {
-  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf-8");
-  try {
-    await rename(tempPath, path);
-  } catch (error) {
-    await unlink(tempPath).catch(() => {});
-    throw error;
-  }
-}
-
-function isMissingFileError(error: Error): boolean {
-  return "code" in error && error.code === "ENOENT";
 }
