@@ -1,7 +1,7 @@
 {
   "name": "diffowl",
   "version": "0.7.0",
-  "description": "Local AI code review CLI for agent-written code. Reviews commits with Codex, Claude Code, OpenCode, Cursor, or Antigravity, and remembers what you decided.",
+  "description": "Local AI code review CLI for agent-written code. Reviews commits with Codex, Claude Code, OpenCode, Grok Build (Cursor SDK), or Antigravity, and remembers what you decided.",
   "keywords": [
     "ai",
     "ai-agents",
@@ -18,6 +18,7 @@
     "developer-tools",
     "git",
     "git-hooks",
+    "grok-build",
     "opencode",
     "pre-commit"
   ],
@@ -64,7 +65,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@cursor/sdk": "1.0.31",
+    "@cursor/sdk": "1.5.7",
     "@lezer/common": "^1.5.7",
     "@lezer/go": "^1.0.3",
     "@lezer/java": "^1.2.4",

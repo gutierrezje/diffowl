@@ -20,6 +20,20 @@ export function selectReasoningVariant(value: string): ReasoningSelection {
   return { kind: "variant", value: parseReasoningVariant(value) };
 }
 
+/** Apply an override only when it is advertised by the selected model. */
+export function resolveAdvertisedReasoning(
+  model: string,
+  requested: string,
+  variants: Iterable<string>,
+): { variant: string } | { variant: undefined; warning: string } {
+  const supported = [...variants];
+  if (supported.includes(requested)) return { variant: requested };
+  return {
+    variant: undefined,
+    warning: `${model} does not advertise reasoning variant "${requested}"; continuing with backend default. ${formatReasoningVariantGuidance(supported)}`,
+  };
+}
+
 export function formatReasoningVariantGuidance(variants: Iterable<string>): string {
   const advertised = [...variants];
   if (advertised.length === 0) {

@@ -25,6 +25,8 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
+  aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
 - DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
   review there. `diffowl readiness` fails with `invalid telemetry JSON`. Their reviews and
   findings commands also fail while a review from this version is running, or after one
@@ -33,6 +35,8 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
+  longer hide a bug in a staged change. Shallow reviews disable file tools.
 - Reviews now report incomplete input and its cause in diagnostics, and their text output
   names the reviewed scope and actionable finding count. Deferred and dismissed findings are
   counted separately.

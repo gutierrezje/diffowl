@@ -94,16 +94,14 @@ describe("effective config", () => {
     expect(warnings).toEqual([expect.stringContaining("now reviews test files")]);
   });
 
-  it("explains how to remove legacy Cursor reasoning without saving an unsupported override", async () => {
+  it("gives Cursor the same migration path for legacy reasoning as other backends", async () => {
     const root = await createRoot("diffowl-effective-cursor-legacy-");
     await writeFile(join(root, ".diffowl.yml"), "reasoning:\n  effort: high\n");
     process.chdir(root);
     const selection = { backend: "cursor", model: "composer-2.5" };
     const legacy = await loadEffectiveReviewConfig(selection, {});
     expect(legacy.reasoning).toEqual({ kind: "variant", value: "high" });
-    expect(legacy.warnings.join(" ")).toContain("Cursor does not support reasoning overrides");
-    expect(legacy.warnings.join(" ")).toContain("diffowl backend cursor");
-    expect(legacy.warnings.join(" ")).not.toContain("diffowl reasoning high");
+    expect(legacy.warnings.join(" ")).toContain("diffowl reasoning high");
     await writeFile(join(root, ".diffowl.yml"), "{}\n");
     expect((await loadEffectiveReviewConfig(selection, {})).reasoning).toEqual({
       kind: "backend-default",

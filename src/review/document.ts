@@ -199,9 +199,13 @@ export function looksLikeCompleteStructuredReview(text: string): boolean {
   return inspectReviewText(text).kind !== "open";
 }
 
-export function parseStructuredReview(raw: string): ReviewReport {
+export function inspectFinishedReviewText(raw: string): ClosedReview {
   const inspection = inspectReviewText(raw);
-  const closed = inspection.kind === "open" ? inspection.ifFinished : inspection;
+  return inspection.kind === "open" ? inspection.ifFinished : inspection;
+}
+
+export function parseStructuredReview(raw: string): ReviewReport {
+  const closed = inspectFinishedReviewText(raw);
   switch (closed.kind) {
     case "valid":
       return closed.report;
@@ -249,13 +253,16 @@ export function decideReviewAttempt(input: {
 export async function resolveReviewDocument(input: {
   waitForCandidate: () => Promise<string>;
   sendRetry: (userMessage: string) => Promise<void>;
+  onValidation?: (outcome: "accepted" | "retry" | "failed", attempt: number) => Promise<void>;
 }): Promise<{ report: ReviewReport; attempt: number }> {
   let attempt = 1;
   while (true) {
     const raw = await input.waitForCandidate();
-    const inspection = inspectReviewText(raw);
-    const closed = inspection.kind === "open" ? inspection.ifFinished : inspection;
-    const decision = decideReviewAttempt({ closed, attempt });
+    const decision = decideReviewAttempt({ closed: inspectFinishedReviewText(raw), attempt });
+    await input.onValidation?.(
+      decision.kind === "accept" ? "accepted" : decision.kind === "retry" ? "retry" : "failed",
+      attempt,
+    );
     switch (decision.kind) {
       case "accept":
         return { report: decision.report, attempt };

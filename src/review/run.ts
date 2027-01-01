@@ -31,6 +31,7 @@ import {
   loadReviewSnapshot,
   renderReviewContextDocument,
   reviewFileFilter,
+  withReviewIndex,
   type LoadedReviewSnapshot,
 } from "./context.js";
 import type { ReviewTarget } from "./target.js";
@@ -162,32 +163,33 @@ export async function runReviewPipeline(
   input: ReviewPipelineInput,
   deps: ReviewPipelineDeps = defaultReviewPipelineDeps,
 ): Promise<ReviewPipelineOutcome> {
-  const index =
-    input.target.kind === "staged" ? await deps.openStagedIndex(input.projectRoot) : undefined;
-  try {
-    const outcome = await runReviewSkipChecks(input, deps, index?.path);
-    if (outcome.kind !== "continue") {
-      return outcome;
-    }
+  return withReviewIndex(
+    input.projectRoot,
+    input.target,
+    async (indexFile) => {
+      const outcome = await runReviewSkipChecks(input, deps, indexFile);
+      if (outcome.kind !== "continue") {
+        return outcome;
+      }
 
-    const checkoutStart = performance.now();
-    const checkout = await deps.openReviewCheckout(
-      input.projectRoot,
-      outcome.snapshot.targetCommit,
-      {
-        signal: input.signal,
-        onWarning: input.onWarning,
-      },
-    );
-    recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
-    try {
-      return await runReviewInCheckout(input, deps, outcome, checkout);
-    } finally {
-      await checkout.dispose();
-    }
-  } finally {
-    await index?.dispose();
-  }
+      const checkoutStart = performance.now();
+      const checkout = await deps.openReviewCheckout(
+        input.projectRoot,
+        outcome.snapshot.targetCommit,
+        {
+          signal: input.signal,
+          onWarning: input.onWarning,
+        },
+      );
+      recordReviewTiming(outcome.timings, "review-checkout", "Review checkout", checkoutStart);
+      try {
+        return await runReviewInCheckout(input, deps, outcome, checkout);
+      } finally {
+        await checkout.dispose();
+      }
+    },
+    deps.openStagedIndex,
+  );
 }
 
 async function runReviewInCheckout(
