@@ -144,6 +144,37 @@ describe("repository guard", () => {
     );
   });
 
+  it.each([undefined, "metadata", "content"] as const)(
+    "ignores files DiffOwl writes while a review runs with ignored paths %s",
+    async (ignoredPaths) => {
+      const directory = await repository();
+      const state = join(directory, ".diffowl");
+      for (const name of ["pending-reviews", "pre-existing"])
+        await mkdir(join(state, name), { recursive: true });
+      await writeFile(join(state, "hook.log"), "before");
+      const before = await captureRepositoryState(directory, { ignoredPaths });
+      const capture = async () =>
+        compareRepositoryStates(before, await captureRepositoryState(directory, { ignoredPaths }));
+
+      for (const name of [
+        "hook.log",
+        "hook-review.lock",
+        "active-hook-review.json",
+        "last-hook-status.json",
+        "pending-reviews/0123abcd",
+        "server.pid",
+        "server.lock",
+        "policy-acknowledgements.json",
+        "pre-existing/0123abcd.json",
+      ])
+        await writeFile(join(state, name), "after");
+      expect(await capture()).toEqual({ kind: "unchanged" });
+
+      await writeFile(join(state, "notes.md"), "not written by DiffOwl");
+      expect(await capture()).toEqual({ kind: "changed", changedPaths: [".diffowl/notes.md"] });
+    },
+  );
+
   it("guards existing files when the project is below the Git root", async () => {
     vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
     const directory = await repository();
@@ -440,6 +471,23 @@ describe("repository guard", () => {
       });
     },
   );
+
+  it("ignores the ignore file DiffOwl adds to its directory until someone edits it", async () => {
+    const directory = await repository();
+    const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    await mkdir(join(directory, ".diffowl"));
+    await writeFile(join(directory, ".diffowl", ".gitignore"), "*\n");
+    const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({ kind: "unchanged" });
+
+    await writeFile(join(directory, ".diffowl", ".gitignore"), "*\n!notes.md\n");
+    const edited = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    await rm(join(directory, ".diffowl", ".gitignore"));
+    const removed = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    const changed = { kind: "changed", changedPaths: [".diffowl/.gitignore"] };
+    expect(compareRepositoryStates(after, edited)).toEqual(changed);
+    expect(compareRepositoryStates(edited, removed)).toEqual(changed);
+  });
 
   it("detects content changes inside an explicitly included ignored directory", async () => {
     const directory = await repository();

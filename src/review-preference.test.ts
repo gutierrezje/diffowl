@@ -221,6 +221,8 @@ describe("review preferences", () => {
     await saveReviewBackendPreference("codex");
     await saveReviewers([{ backend: "claude", model: "opus" }]);
     await execa("git", ["init"], { cwd: root });
+    const { stdout: status } = await execa("git", ["status", "--porcelain"], { cwd: root });
+    expect(status).toBe("?? .diffowl.yml");
     resetSharedDiffOwlDirForTests();
 
     await expect(loadReviewPreferences()).resolves.toEqual({

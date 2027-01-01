@@ -63,6 +63,7 @@ export interface TestReviewInput {
   targetCommit?: string | null;
   diffHash: string;
   model: string;
+  effectiveModel?: string;
   reasoning: string | null;
   depth: string;
   sessionId: string;
@@ -198,7 +199,7 @@ function completedTestExecution(input: TestReviewInput): ReviewExecutionRuntimeP
     role: "single",
     backend: "opencode",
     requestedModel: input.model,
-    effectiveModel: null,
+    effectiveModel: input.effectiveModel ?? null,
     preferenceSource: { backend: "legacy", model: "legacy" },
     reasoningEffort:
       input.reasoning === null ? null : ReasoningVariantSchema.parse(input.reasoning),

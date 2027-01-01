@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
-import { lstat, readlink, stat } from "node:fs/promises";
+import { lstat, readFile, readlink, stat } from "node:fs/promises";
 import { dirname, posix, relative, resolve } from "node:path";
 import { execa } from "execa";
+import { GENERATED_IGNORE_RULES } from "../config.js";
 import {
   type ChildEnvironment,
   childEnvironment,
@@ -13,6 +14,11 @@ const DIFFOWL_RUNTIME_PATHS = new Set([
   ".diffowl/state.db",
   ".diffowl/state.db-wal",
   ".diffowl/state.db-shm",
+  ".diffowl/hook.log",
+  ".diffowl/hook-review.lock",
+  ".diffowl/active-hook-review.json",
+  ".diffowl/last-hook-status.json",
+  ".diffowl/policy-acknowledgements.json",
 ]);
 
 export type RepositoryStateEntry = {
@@ -137,19 +143,21 @@ export async function captureRepositoryState(
     metadataPaths.add(path);
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
+  // DiffOwl can add this file during a review. Rules that someone edited still count.
+  for (const [path, status] of statuses) {
+    if (status !== "!!" && status !== "??") continue;
+    if (!/(?:^|\/)\.diffowl\/\.gitignore$/.test(path)) continue;
+    if (await hasGeneratedIgnoreRules(resolve(directory, path))) statuses.delete(path);
+  }
   const preferences = new Set(options.preferencePaths?.map((path) => relative(directory, path)));
   for (const path of preferences) {
     if (!statuses.has(path)) statuses.set(path, "!!");
   }
-  // Hooks can write runtime files in any project in the checkout.
+  // Other DiffOwl processes can write runtime files in any project in the checkout.
   for (const [path, status] of statuses) {
     if (status !== "!!" && status !== "??") continue;
     const local = path.slice(path.lastIndexOf("/.diffowl/") + 1);
-    if (
-      DIFFOWL_RUNTIME_PATHS.has(local) ||
-      (options.ignoredPaths === "metadata" && isReviewOutput(local))
-    )
-      statuses.delete(path);
+    if (isRuntimePath(local)) statuses.delete(path);
   }
   const paths = [...statuses.keys()].sort();
   // Large file trees can exceed the process's open-file limit.
@@ -204,22 +212,32 @@ async function runGit(
   return result.stdout;
 }
 
-function isReviewOutput(path: string): boolean {
+/** Files that hooks, the OpenCode server, or another DiffOwl command can write during a review. */
+function isRuntimePath(path: string): boolean {
+  if (DIFFOWL_RUNTIME_PATHS.has(path)) return true;
   if (!path.startsWith(".diffowl/")) return false;
   const name = path.slice(".diffowl/".length);
   return (
-    name.startsWith("reviews/") ||
-    name.startsWith("impact/") ||
-    name.startsWith("pending-reviews/") ||
-    name === "hook.log" ||
-    name === "hook-review.lock" ||
-    name === "active-hook-review.json" ||
-    name === "last-hook-status.json" ||
+    /^(?:reviews|impact|pending-reviews|pre-existing)\//.test(name) ||
+    /^policy-acknowledgements\.json\.\d+\.[\da-f-]{36}\.tmp$/.test(name) ||
     /^active-hook-review\.json\.\d+\.tmp$/.test(name) ||
     /^\.hook\.log\.[\da-f-]{36}\.tmp$/.test(name) ||
     /^server\.pid(?:\.[\da-f-]{36})?$/.test(name) ||
     /^server\.lock(?:-journal|-wal|-shm)?$/.test(name)
   );
+}
+
+async function hasGeneratedIgnoreRules(path: string): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    // The size check avoids reading a large file, and the type check avoids following a link.
+    if (!stats.isFile() || stats.size !== GENERATED_IGNORE_RULES.length) return false;
+    return (await readFile(path, "utf8")) === GENERATED_IGNORE_RULES;
+  } catch (error) {
+    // hashPath reports a file that is missing or cannot be read.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 function parseStatus(output: string, prefix: string) {

@@ -163,6 +163,64 @@ describe("first-run setup CLI", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps its state out of Git when the project has no ignore rules",
+    async () => {
+      const repo = await createFirstRunRepo();
+      await stageCodeChange(repo);
+      await commitAll(repo, "base");
+      const linked = `${repo}-linked`;
+      tempDirs.push(linked);
+      await execa("git", ["worktree", "add", "--detach", linked], { cwd: repo });
+      const env = {
+        DIFFOWL_MODEL: "",
+        DIFFOWL_CODEX_EXECUTABLE: await createMockCodexExecutable(),
+        MOCK_APP_SERVER_MODE: "output-schema-default",
+        MOCK_APP_SERVER_MODEL: "gpt-5-codex",
+      };
+      // The linked review creates the state shared with the primary checkout.
+      for (const cwd of [linked, repo]) {
+        await execa(
+          process.execPath,
+          [cliPath, "review", "--backend", "codex", "--model", "gpt-5-codex"],
+          { cwd, env },
+        );
+        for (const checkout of [repo, linked]) {
+          const status = await execa("git", ["status", "--porcelain"], { cwd: checkout });
+          expect(status.stdout).toBe("");
+        }
+      }
+      expect(existsSync(join(repo, ".diffowl", "state.db"))).toBe(true);
+    },
+  );
+
+  it("explains a blocked local listener without blaming the reviewer", async () => {
+    const repo = await createFirstRunRepo();
+    await stageCodeChange(repo);
+    const denyListeners = `import net from "node:net";
+      net.Server.prototype.listen = function () {
+        process.nextTick(() => this.emit("error", new Error("listen EPERM: operation not permitted")));
+        return this;
+      };`;
+    const preload = `data:text/javascript;base64,${Buffer.from(denyListeners).toString("base64")}`;
+    const args = [cliPath, "review", "--staged", "--backend", "claude", "--model", "sonnet"];
+    const options = {
+      cwd: repo,
+      reject: false,
+      env: { DIFFOWL_MODEL: "", NODE_OPTIONS: `--import=${preload}` },
+    } as const;
+    const message =
+      "Review failed: DiffOwl could not start its local review listener on 127.0.0.1: listen EPERM: operation not permitted";
+
+    const text = await execa(process.execPath, args, options);
+    expect(text.exitCode).toBe(1);
+    expect(stripVTControlCharacters(text.stderr)).toContain(message);
+    expect(text.stdout + text.stderr).not.toContain("claude auth login");
+
+    const json = await execa(process.execPath, [...args, "--format", "json"], options);
+    expect(JSON.parse(json.stderr).error.message).toBe(message);
+  });
+
+  it.skipIf(process.platform === "win32")(
     "leaves a clean branch ready after a non-interactive review without project config",
     async () => {
       const repo = await createFirstRunRepo();

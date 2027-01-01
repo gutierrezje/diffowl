@@ -27,6 +27,8 @@ increments that may include backward-compatible features and fixes.
   `opencode` in a repository to turn it on. See [Author hooks](docs/reference.md#author-hooks).
 - Automatic reviewer selection recognizes the GLM, Qwen and MiniMax model families, so those
   reviewers count as independent of other families.
+- The pull request comment from `diffowl publish` now names the backend and model that
+  reviewed the branch, and the commits that no current review covers.
 
 ### Changed
 
@@ -40,11 +42,20 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- A review of staged changes no longer fails with "Repository changed during" the review because
+  another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
   longer hide a bug in a staged change. Shallow reviews disable file tools.
 - Reviews now report incomplete input and its cause in diagnostics, and their text output
   names the reviewed scope and actionable finding count. Deferred and dismissed findings are
   counted separately.
+- DiffOwl now keeps `.diffowl/` out of Git without an ignore rule in your project. It adds a
+  `.gitignore` inside the directory and leaves one that is already there unchanged. Run
+  `diffowl hook install` again so that an installed hook does the same.
+- The hook of a repository without `.diffowl.yml` no longer writes its log to a parent folder that
+  has one. Run `diffowl hook install` again to update an installed hook.
+- A review that cannot open its local listener, as in some sandboxes, now names the address and
+  the cause instead of suggesting that you check the reviewer's setup.
 
 ## [0.7.0] - 2026-12-25
 

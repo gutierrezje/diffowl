@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { ensureDiffOwlDir } from "../config.js";
 
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 const PolicyChangeSchema = z
@@ -45,7 +46,7 @@ export async function recordPolicyAcknowledgement(
     branch_policy_sha256: change.branch_policy_sha256,
     acknowledged_at: new Date().toISOString(),
   });
-  await mkdir(stateDir, { recursive: true });
+  await ensureDiffOwlDir(stateDir);
   const path = join(stateDir, FILENAME);
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temp, `${JSON.stringify(content, null, 2)}\n`, "utf-8");

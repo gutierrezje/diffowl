@@ -145,6 +145,7 @@ import {
   type FindingSummary,
 } from "./state/findings-summary.js";
 import { InvalidFindingTransitionError } from "./state/db.js";
+import { ProcessLeaseStartupError } from "./state/process-lease.js";
 import { recordFix } from "./state/record-fix.js";
 import type { FindingActor, ReviewExecutionRecord } from "./state/types.js";
 import { resolveCompletedReviewExit } from "./review/gate.js";
@@ -785,9 +786,14 @@ program
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      const backendName = formatReviewBackend(selection.backend);
-      const guidance = getReviewBackendFailureGuidance(selection.backend, err);
-      const failureMessage = `${backendName} review failed: ${message}`;
+      // No reviewer ran, so its name and setup advice would mislead.
+      const listenerFailed = err instanceof ProcessLeaseStartupError;
+      const guidance = listenerFailed
+        ? []
+        : getReviewBackendFailureGuidance(selection.backend, err);
+      const failureMessage = listenerFailed
+        ? `Review failed: ${message}`
+        : `${formatReviewBackend(selection.backend)} review failed: ${message}`;
       if (jsonMode) {
         writeJsonError(
           appendReviewWarnings(
