@@ -10,6 +10,7 @@ import {
 } from "../git/environment.js";
 
 const DIFFOWL_RUNTIME_PATHS = new Set([
+  ".diffowl/.gitignore",
   ".diffowl/state.db",
   ".diffowl/state.db-wal",
   ".diffowl/state.db-shm",

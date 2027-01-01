@@ -428,7 +428,10 @@ The optional Node diagnostics channel `diffowl.state.retention` publishes `{ kin
 .git/diffowl/preferences.yml                  # Local backend, model, reasoning, reviewer, and publishing choices
 .diffowl/state.db                             # Authoritative findings backlog
 .diffowl/hook.log                             # Output of hook reviews and comment updates
+.diffowl/.gitignore                           # Keeps everything in .diffowl/ out of Git
 ```
+
+DiffOwl writes `.diffowl/.gitignore` only when it is missing, so you can edit it.
 
 DiffOwl 0.6 and earlier also wrote each review to a Markdown file in `.diffowl/reviews/`. DiffOwl no longer writes or reads those files and does not delete them.
 

@@ -345,5 +345,6 @@ To read the finding backlog, use `--format json` with `diffowl findings list`, `
 - **Codex runtime missing.** Install the Codex CLI and make sure `codex` is on your `PATH`.
 - **Codex authentication missing.** Run `codex` and sign in with ChatGPT.
 - **Review timed out.** Retry with `--depth shallow`, or raise `timeout` in `.diffowl.yml`.
+- **Local review listener could not start.** DiffOwl listens on `127.0.0.1` to show that a review is running. Allow local listeners in your sandbox, or run the review outside it.
 - **Hook review failed.** Run the retry command that the next foreground DiffOwl command prints, or read `.diffowl/hook.log`.
 - **Agent did not load `diffowl-resolve`.** Run `npx skills list` to confirm that the skill is installed, then restart or reload the agent.

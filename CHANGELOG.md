@@ -36,6 +36,11 @@ increments that may include backward-compatible features and fixes.
 - Reviews now report incomplete input and its cause in diagnostics, and their text output
   names the reviewed scope and actionable finding count. Deferred and dismissed findings are
   counted separately.
+- DiffOwl now keeps `.diffowl/` out of Git without an ignore rule in your project. It adds a
+  `.gitignore` inside the directory and leaves one that is already there unchanged. Run
+  `diffowl hook install` again so that an installed hook does the same.
+- A review that cannot open its local listener, as in some sandboxes, now names the address and
+  the cause instead of suggesting that you check the reviewer's setup.
 
 ## [0.7.0] - 2026-12-25
 

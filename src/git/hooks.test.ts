@@ -1162,6 +1162,13 @@ describe("generateManagedSection", () => {
       expect(log).toContain("diffowl: review not started");
       expect(log).not.toContain("diffowl: review started at");
       expect(existsSync(join(repo, ".diffowl", "hook.log"))).toBe(false);
+
+      // The script may be the only part of DiffOwl that runs, so it keeps its log out of Git.
+      const ignore = join(root, ".diffowl", ".gitignore");
+      expect(await readFile(ignore, "utf-8")).toBe("*\n");
+      await writeFile(ignore, "!hook.log\n");
+      await execa("sh", [scriptPath], { cwd: repo, env: { PATH: "/usr/bin:/bin" } });
+      expect(await readFile(ignore, "utf-8")).toBe("!hook.log\n");
     },
   );
 });

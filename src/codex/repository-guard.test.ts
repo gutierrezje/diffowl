@@ -441,6 +441,15 @@ describe("repository guard", () => {
     },
   );
 
+  it("ignores the ignore file DiffOwl adds to its directory", async () => {
+    const directory = await repository();
+    const before = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    await mkdir(join(directory, ".diffowl"));
+    await writeFile(join(directory, ".diffowl", ".gitignore"), "*\n");
+    const after = await captureRepositoryState(directory, { ignoredPaths: "metadata" });
+    expect(compareRepositoryStates(before, after)).toEqual({ kind: "unchanged" });
+  });
+
   it("detects content changes inside an explicitly included ignored directory", async () => {
     const directory = await repository();
     await writeFile(join(directory, ".gitignore"), "ignored/\n");
