@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { execa } from "execa";
 
 const args = process.argv.slice(2);
@@ -54,6 +54,7 @@ if (args.includes("--version")) {
       evidence,
       JSON.stringify({
         home: process.env[process.platform === "win32" ? "USERPROFILE" : "HOME"],
+        keychains: await readdir(`${process.env.HOME}/Library/Keychains`).catch(() => null),
         repository: repository.stdout,
         args,
         prompt,
