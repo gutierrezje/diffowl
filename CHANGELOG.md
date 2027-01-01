@@ -19,6 +19,9 @@ increments that may include backward-compatible features and fixes.
   cancelled, and timed-out reviews keep what was observed before they ended. Other backends
   record only the policy hash so far. Unknown facts are `null`. The execution's
   `schema_version` is now 6. See [Comparing two reviews](docs/reference.md#comparing-two-reviews).
+- `diffowl readiness` now identifies the failed execution, abandoned runner, missing
+  publication, or failed hook queue item behind `inspect-failure`. It includes the
+  target, outcome, time, and last known phase when available.
 
 ### Changed
 

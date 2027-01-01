@@ -384,6 +384,16 @@ head, coverage checkpoint and ordered repair review IDs, policy identity, any br
 blocking finding counts, worktree cleanliness, and uncovered commit IDs. An operational error includes a bounded diagnostic and
 any identity already resolved; it contains no reassuring `ready` state.
 
+For `review-failed`, `failure` identifies the affected target and, when an
+execution exists, its ID, terminal outcome, last update time, and last known
+phase. `kind` distinguishes a failed execution, an abandoned runner, a missing
+publication, and a failed hook queue item. A hook-only failure has no execution
+ID or phase and includes its commit, time, and exit code. Unavailable fields are
+`null`; other readiness results include `failure: null`. Abandoned runners retain
+`terminal_outcome: running` to show that no terminal result was recorded.
+Readiness reports only these bounded structured details, not raw failure text,
+provider output, prompts, or credentials.
+
 ## Persistence and runtime ownership
 
 Current `review_operations` already owns resolved `base_commit`,

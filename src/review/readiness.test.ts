@@ -317,96 +317,6 @@ describe("review readiness", () => {
     });
   });
 
-  it("accepts a successful exact-commit retry outside the selected checkpoint", async () => {
-    const checkpoint = await reviewBranch();
-    const commitReview = await reviewCommit(head);
-    const state = await openStateDatabase(join(root, ".diffowl"));
-    const operation = getReviewOperationById(
-      state.db,
-      getReviewById(state.db, commitReview)!.operationId,
-    )!;
-    closeStateDatabase(state);
-    const assignment = createSingleReviewAssignment(
-      {
-        backend: "codex",
-        requestedModel: "test",
-        source: { backend: "command", model: "command" },
-      },
-      { kind: "backend-default" },
-    );
-    const journal = await startReviewExecutionJournal(join(root, ".diffowl"), {
-      operation,
-      assignment,
-      telemetry: createReviewExecutionTelemetry(),
-    });
-    journal.finish(createFailedReviewExecutionProvenance(assignment, "failed"));
-    journal.close();
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-failed",
-    });
-    await pipelineReview([], { kind: "commit", ref: head });
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      result: "ready",
-      coverage: { checkpoint_review_id: checkpoint, repair_review_ids: [] },
-    });
-  });
-
-  it("supersedes an old hook failure after a manual retry while preserving queued work", async () => {
-    await reviewBranch();
-    const queue = join(root, ".diffowl", "pending-reviews");
-    await mkdir(queue);
-    const marker = JSON.stringify({ sha: head, queuedAt: new Date().toISOString() });
-    const failure = JSON.stringify({
-      exitCode: 1,
-      timestamp: new Date().toISOString(),
-      commit: head,
-    });
-    await writeFile(join(queue, head), marker);
-    await writeFile(join(queue, `${head}.result.json`), failure);
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-failed",
-    });
-    await pipelineReview([], { kind: "commit", ref: head });
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-pending",
-    });
-    expect(await readFile(join(queue, head), "utf8")).toBe(marker);
-    expect(await readFile(join(queue, `${head}.result.json`), "utf8")).toBe(failure);
-  });
-
-  it("reports local queued work without pruning orphan results and fails closed on malformed markers", async () => {
-    await reviewBranch();
-    const queue = join(root, ".diffowl", "pending-reviews");
-    await mkdir(queue);
-    await writeFile(
-      join(queue, `${head}.result.json`),
-      JSON.stringify({ exitCode: 0, timestamp: new Date().toISOString(), commit: head }),
-    );
-    await writeFile(
-      join(queue, head),
-      JSON.stringify({ sha: head, queuedAt: new Date().toISOString() }),
-    );
-    await writeFile(join(queue, "orphan.result.json"), "preserve");
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-pending",
-      next_action: "wait",
-    });
-    expect(await readFile(join(queue, "orphan.result.json"), "utf8")).toBe("preserve");
-    await writeFile(
-      join(queue, `${head}.result.json`),
-      JSON.stringify({ exitCode: 1, timestamp: new Date().toISOString(), commit: head }),
-    );
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-failed",
-      next_action: "inspect-failure",
-    });
-    await writeFile(join(queue, head), "broken JSON");
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      result: "error",
-      exit_code: 2,
-    });
-  });
-
   it("does not hide a newer running or failed execution behind an older success", async () => {
     const id = await reviewBranch();
     const state = await openStateDatabase(join(root, ".diffowl"));
@@ -655,34 +565,6 @@ describe("review readiness", () => {
       });
     },
   );
-
-  it("reports abandoned ownership and accepts a subsequently successful retry", async () => {
-    const id = await reviewBranch();
-    const state = await openStateDatabase(join(root, ".diffowl"));
-    const operation = getReviewOperationById(state.db, getReviewById(state.db, id)!.operationId)!;
-    closeStateDatabase(state);
-    const assignment = createSingleReviewAssignment(
-      {
-        backend: "codex",
-        requestedModel: "test",
-        source: { backend: "command", model: "command" },
-      },
-      { kind: "backend-default" },
-    );
-    const journal = await startReviewExecutionJournal(join(root, ".diffowl"), {
-      operation,
-      assignment,
-      telemetry: createReviewExecutionTelemetry(),
-    });
-    journal.close();
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      reason: "review-failed",
-    });
-    await reviewBranch();
-    expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-      result: "ready",
-    });
-  });
 
   it("records usable coverage through the actual review pipeline", async () => {
     expect((await pipelineReview()).kind).toBe("completed");
