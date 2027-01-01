@@ -75,3 +75,15 @@ export function containsCommit(
   }
   return false;
 }
+
+/** The merge base, or null when the commits share no history. Git must have both commits. */
+export async function findMergeBase(
+  cwd: string,
+  base: string,
+  commit: string,
+): Promise<string | null> {
+  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
+  if (result.exitCode === 0) return result.stdout.trim();
+  if (result.exitCode === 1) return null;
+  throw new Error(`git merge-base failed: ${result.stderr}`.trim());
+}

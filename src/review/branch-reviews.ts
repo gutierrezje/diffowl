@@ -1,5 +1,5 @@
 import { execa } from "execa";
-import { containsCommit, isAncestor } from "../git/reachability.js";
+import { containsCommit, findMergeBase, isAncestor } from "../git/reachability.js";
 import type { CoverageReview, ReadinessEvidence } from "../state/readiness-evidence.js";
 import { ALL_FILES_EXCLUDED } from "./coverage.js";
 import {
@@ -449,12 +449,6 @@ async function readWholeChanges(
     if (from !== null) changes.set(to, { from, to });
   }
   return changes;
-}
-
-async function findMergeBase(cwd: string, base: string, commit: string): Promise<string | null> {
-  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
-  // Git also fails when it has deleted the commit.
-  return result.exitCode === 0 ? result.stdout : null;
 }
 
 function firstParents(commits: CommitGraph, head: string): string[] {

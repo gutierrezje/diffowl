@@ -105,9 +105,9 @@ that makes the same whole change. A later review of that commit counts as the re
 When a newer review reaches as far as an older one, only the newer one counts.
 
 A review that read the branch exactly as it is, from the current merge base to a
-commit in its history, always counts and comes before any other. When it reaches as
-far as they do, attempts at other versions of the branch, or at another branch with
-the same change, do not matter.
+commit in its history, always counts, whatever happened on other versions. When it
+reaches as far as they do, attempts at those versions, or at another branch with the
+same change, do not matter.
 
 Limits:
 

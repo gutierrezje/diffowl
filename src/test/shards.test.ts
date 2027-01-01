@@ -27,7 +27,7 @@ describe("test shards", () => {
     const slowest = [
       "src/cli.integration.test.ts",
       "src/review/context.test.ts",
-      "src/review/readiness.test.ts",
+      "src/review/readiness.replay-problems.test.ts",
     ];
     expect(new Set(slowest.map(shardOf)).size).toBe(3);
   });

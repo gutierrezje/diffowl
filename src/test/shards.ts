@@ -10,8 +10,11 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 const FILE_SECONDS = new Map([
   ["src/antigravity/executor.test.ts", 90],
   ["src/cli.integration.test.ts", 140],
+  ["src/review/readiness.replay-problems.test.ts", 160],
   ["src/review/context.test.ts", 130],
   ["src/review/readiness.test.ts", 116],
+  ["src/review/readiness.replay-fixes.test.ts", 100],
+  ["src/review/readiness.replay.test.ts", 100],
   ["src/review/readiness.input-coverage.test.ts", 96],
   ["src/codex/review-runner.test.ts", 49],
   ["src/review/readiness.pre-existing.test.ts", 48],

@@ -1,4 +1,5 @@
 import { execa } from "execa";
+import { findMergeBase } from "../git/reachability.js";
 import { normalizeFingerprintText } from "../state/fingerprint.js";
 
 interface BranchTarget {
@@ -223,13 +224,6 @@ async function readObject(cwd: string, name: string): Promise<string | null> {
   const { stdout } = await execa("git", ["cat-file", "--batch"], { cwd, input: `${name}\n` });
   const header = stdout.split("\n", 1)[0]!;
   return header.endsWith(" missing") ? null : stdout.slice(header.length + 1);
-}
-
-async function findMergeBase(cwd: string, base: string, commit: string): Promise<string | null> {
-  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
-  if (result.exitCode === 0) return result.stdout.trim();
-  if (result.exitCode === 1) return null;
-  throw new Error(`git merge-base failed: ${result.stderr}`.trim());
 }
 
 async function listChangedPaths(cwd: string, from: string, to: string): Promise<Set<string>> {
