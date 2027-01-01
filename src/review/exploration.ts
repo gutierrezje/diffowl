@@ -37,6 +37,9 @@ const EXPLORATION_EXTENSIONS = new Set([
 const MAX_SEARCH_FILES = 10_000;
 const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
 
+export const REVIEW_FILE_GUIDANCE =
+  "File tools cover only a filtered, size-limited Git snapshot. Failed reads and empty searches do not prove absence.";
+
 // Only Git supplies object IDs. Model text is never a Git argument or a filesystem path.
 // Shallow reviews use the prompt alone. Both depths check a supplied staged snapshot.
 export async function openReviewFiles(

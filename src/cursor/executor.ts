@@ -12,7 +12,7 @@ import {
 import { processGroupExists, stopProcessTree } from "../process-tree.js";
 import { inspectFinishedReviewText } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
-import { openReviewFiles } from "../review/exploration.js";
+import { openReviewFiles, REVIEW_FILE_GUIDANCE } from "../review/exploration.js";
 import { resolveReviewPrompts } from "../review/prompt.js";
 import type {
   ReviewExecutionResult,
@@ -92,7 +92,7 @@ async function execute(
       throw stopReason ?? error;
     });
     throwIfStopped();
-    const files = await readSnapshotFiles(input, snapshotController.signal).catch(
+    const { files, fileGuidance } = await readSnapshotFiles(input, snapshotController.signal).catch(
       (error: Error) => {
         throw stopReason ?? error;
       },
@@ -221,7 +221,7 @@ async function execute(
             reasoning: options.reasoningVariant,
             files,
             storeDirectory: storePath,
-            prompt: `${prompts.system}\n\n${prompts.user}`,
+            prompt: [prompts.system, fileGuidance, prompts.user].filter(Boolean).join("\n\n"),
           } satisfies CursorStart);
           await messages;
         })(),
@@ -330,22 +330,24 @@ async function execute(
 // The worker receives the whole tree in one IPC message, unlike a streamed search.
 const MAX_WORKER_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 
-async function readSnapshotFiles(
-  input: ReviewExecutorOptions,
-  signal: AbortSignal,
-): Promise<CursorStart["files"]> {
+async function readSnapshotFiles(input: ReviewExecutorOptions, signal: AbortSignal) {
   const snapshot = await openReviewFiles(input, signal);
-  if (!snapshot) return null;
+  if (!snapshot) return { files: null, fileGuidance: "" };
   const { blobs } = await snapshot.select({
     paths: input.review.changedFiles ?? [],
     search: true,
     maxTotalBytes: MAX_WORKER_SNAPSHOT_BYTES,
   });
   const files: NonNullable<CursorStart["files"]> = [];
+  let omitted = false;
   for await (const file of blobs) {
     if (file.status === "loaded") files.push({ paths: file.paths, content: file.content });
+    else omitted = true;
   }
-  return files;
+  const fileGuidance = omitted
+    ? `${REVIEW_FILE_GUIDANCE} Some files were omitted because of size limits, format, or local availability.`
+    : REVIEW_FILE_GUIDANCE;
+  return { files, fileGuidance };
 }
 
 function workerEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {

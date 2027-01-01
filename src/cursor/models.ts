@@ -2,7 +2,8 @@ import type { ModelListItem, ModelSelection, ModelVariant } from "@cursor/sdk";
 import { resolveAdvertisedReasoning } from "../review/reasoning.js";
 import { isModelLine, selectModelLine } from "../review/model-lines.js";
 
-const REASONING_PARAMETER_IDS = new Set(["effort", "reasoning", "reasoning_effort", "thinking"]);
+// A model can offer a thinking toggle alongside its effort levels. Expose one control.
+const REASONING_PARAMETER_IDS = ["reasoning_effort", "effort", "reasoning", "thinking"];
 
 export type ListedCursorModel = { id: string; name: string; reasoning: string[] };
 export type CursorModelResolution = { model: ModelSelection; warning?: string };
@@ -65,12 +66,12 @@ export function selectCursorModel(
 function reasoningChoices(model: ModelListItem | undefined): Map<string, ModelSelection> {
   const choices = new Map<string, ModelSelection>();
   if (!model) return choices;
+  const parameter = reasoningParameter(model);
+  if (!parameter) return choices;
   if (!model.variants?.length) {
-    for (const { id, values } of model.parameters ?? []) {
-      if (!isReasoningParameter(id)) continue;
-      for (const { value } of values) {
-        choices.set(value, { id: model.id, params: [{ id, value }] });
-      }
+    const values = model.parameters?.find(({ id }) => id === parameter)?.values ?? [];
+    for (const { value } of values) {
+      choices.set(value, { id: model.id, params: [{ id: parameter, value }] });
     }
     return choices;
   }
@@ -78,7 +79,7 @@ function reasoningChoices(model: ModelListItem | undefined): Map<string, ModelSe
   const defaults =
     model.variants
       .find((variant) => variant.isDefault)
-      ?.params.filter(({ id }) => !isReasoningParameter(id) && id !== "fast") ?? [];
+      ?.params.filter(({ id }) => id !== parameter && id !== "fast") ?? [];
   const mismatches = (variant: ModelVariant) =>
     defaults.filter(
       ({ id, value }) => !variant.params.some((param) => param.id === id && param.value === value),
@@ -93,16 +94,22 @@ function reasoningChoices(model: ModelListItem | undefined): Map<string, ModelSe
       mismatches(a) - mismatches(b),
   );
   for (const variant of ranked) {
-    for (const { id, value } of variant.params) {
-      if (isReasoningParameter(id) && !choices.has(value))
-        choices.set(value, selectionFromVariant(model.id, variant));
-    }
+    const value = variant.params.find(({ id }) => id === parameter)?.value;
+    if (value !== undefined && !choices.has(value))
+      choices.set(value, selectionFromVariant(model.id, variant));
   }
   return choices;
 }
 
-function isReasoningParameter(id: string): boolean {
-  return REASONING_PARAMETER_IDS.has(id.toLowerCase().replaceAll("-", "_"));
+function reasoningParameter(model: ModelListItem): string | undefined {
+  const params = model.variants?.length
+    ? model.variants.flatMap((variant) => variant.params)
+    : (model.parameters ?? []);
+  for (const name of REASONING_PARAMETER_IDS) {
+    const match = params.find(({ id }) => id.toLowerCase().replaceAll("-", "_") === name);
+    if (match) return match.id;
+  }
+  return undefined;
 }
 
 function selectionFromVariant(id: string, variant: ModelVariant): ModelSelection {

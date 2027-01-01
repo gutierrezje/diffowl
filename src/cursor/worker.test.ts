@@ -169,6 +169,7 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(run.error).toBeUndefined();
     expect(run.execution?.review.report.summary).toBe("first");
     expect(run.execution?.effectiveModel).toBe("composer-2.5");
+    expect(sends(run.log)[0]).not.toContain("Some files were omitted");
     expect(ops(run.log)).toEqual(["list", "create", "send", "dispose"]);
     expect(run.log[1]).toEqual({
       op: "create",
@@ -184,6 +185,8 @@ describe("Cursor SDK worker lifecycle", () => {
   it("only mounts eligible, staged source files, read-only, even with an unstaged fix", async () => {
     const run = await runScenario({ inspectFiles: true, turns: [finish(validReview("ok"))] });
     expect(run.error).toBeUndefined();
+    expect(sends(run.log)[0]).toContain("filtered, size-limited Git snapshot");
+    expect(sends(run.log)[0]).toContain("do not prove absence");
     expect(run.log).toContainEqual({
       op: "files",
       paths: ["/repo/alias.ts", "/repo/seed.ts"],
@@ -203,6 +206,7 @@ describe("Cursor SDK worker lifecycle", () => {
     expect(run.error).toBeUndefined();
     const files = run.log.find((entry) => entry.op === "files");
     expect(files?.seed).toBe("staged\n");
+    expect(sends(run.log)[0]).toContain("Some files were omitted");
     // The changed blob and its alias leave room for 15 distinct 512 KiB blobs.
     expect(files?.paths.filter((path) => path.startsWith("/repo/0"))).toHaveLength(15);
   });
@@ -213,6 +217,7 @@ describe("Cursor SDK worker lifecycle", () => {
       { depth: "shallow" },
     );
     expect(run.log[1]).toMatchObject({ tools: [] });
+    expect(sends(run.log)[0]).not.toContain("filtered, size-limited Git snapshot");
     expect(run.error).toMatchObject({ category: "policy" });
   });
 

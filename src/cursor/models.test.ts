@@ -78,6 +78,31 @@ describe("Cursor model catalog", () => {
     },
   );
 
+  it.each(["effort", "reasoning_effort"])(
+    "changes %s without overriding the default thinking setting",
+    (id) => {
+      const params = (effort: string, thinking: string) => [
+        { id: "thinking", value: thinking },
+        { id, value: effort },
+      ];
+      const catalog: ModelListItem[] = [
+        {
+          id: "model",
+          displayName: "Model",
+          variants: [
+            { displayName: "Default", isDefault: true, params: params("medium", "true") },
+            { displayName: "High", params: params("high", "false") },
+            { displayName: "High with thinking", params: params("high", "true") },
+          ],
+        },
+      ];
+      expect(selectCursorModel("model", catalog, "high").model.params).toEqual(
+        params("high", "true"),
+      );
+      expect(summarizeCursorModels(catalog)[0]?.reasoning).toEqual(["medium", "high"]);
+    },
+  );
+
   it("preserves default-compatible params and avoids fast or max variants when setting effort", () => {
     const catalog: ModelListItem[] = [
       {
