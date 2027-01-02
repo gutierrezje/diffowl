@@ -100,11 +100,11 @@ On Windows, the directory that contains `agy.exe` must be on `PATH`, or `DIFFOWL
 
 DiffOwl keeps your own `agy` customizations, such as hooks, MCP servers, plugins, rules and skills, out of reviews.
 
-On Windows, this needs no setup. DiffOwl gives `agy` an empty profile for each review and stops it from searching the folders above its workspace. You stay signed in, and your own profile is not used.
+On macOS and Windows, this needs no setup. DiffOwl gives `agy` an empty profile for each review and stops it from searching the folders above its workspace. You stay signed in, and your own profile is not used. On macOS, the empty profile links to your `~/Library/Keychains` folder, because `agy` keeps its sign-in there.
 
-On macOS and Linux, use a clean profile. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched. It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. Set `TMPDIR` to use another one.
+On Linux, use a clean profile. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched. It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. Set `TMPDIR` to use another one.
 
-Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, and with 1.6.3 on Windows.
+Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, with 1.6.3 on Windows, and with 1.6.7 on macOS.
 
 ```bash
 diffowl backend antigravity
