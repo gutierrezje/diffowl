@@ -44,6 +44,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- OpenCode 2 reviews that run longer than five minutes no longer fail with `fetch failed`. They
+  now run until the configured `timeout`, as on OpenCode 1. Only a `timeout` above 300 seconds
+  was affected.
 - Antigravity reviews on macOS no longer fail with "cannot safely load global customization" when
   you have `agy` hooks, MCP servers, plugins, rules, or skills. As on Windows, each review gets an
   empty profile, so your customizations stay out and you stay signed in. Linux still needs a
