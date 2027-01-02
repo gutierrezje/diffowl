@@ -1,5 +1,5 @@
 import type { DiffOwlConfig } from "../config.js";
-import type { ReviewOptions } from "../review/types.js";
+import type { ReviewExecutorOptions, ReviewOptions } from "../review/types.js";
 import type { ReasoningSelection } from "../review/reasoning.js";
 import { releaseDirectory, runReview, type OpenCodeReviewResult } from "./client.js";
 import { enforcesSessionPermissions, OPENCODE_TOO_OLD } from "./inspection.js";
@@ -29,9 +29,10 @@ export async function runOpenCodeReview(
   server: RunningServer,
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
+  onTelemetry?: ReviewExecutorOptions["onTelemetry"],
 ): Promise<OpenCodeReviewResult> {
   if (server.protocol === "v2")
-    return runV2Review(options, model, reasoning, server, timeout, onWarning);
+    return runV2Review(options, model, reasoning, server, timeout, onWarning, onTelemetry);
   if (!enforcesSessionPermissions(server.version)) {
     throw new Error(
       `The running OpenCode server is ${server.version ?? "an unknown version"}. ${OPENCODE_TOO_OLD} If you already upgraded, run \`diffowl server stop && diffowl server start\`.`,

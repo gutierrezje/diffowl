@@ -7,9 +7,16 @@ import { afterEach, expect, it } from "vitest";
 import { Agent } from "undici";
 import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
+import { ReviewTimeoutError } from "../review/errors.js";
+import { createSelectedReviewExecutor } from "../review/executor.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
-import { json } from "./client.test-support.js";
+import { runReviewPipeline } from "../review/run.js";
+import { codeFile, makeDeps, makeSnapshot, skipInput } from "../review/run.test-support.js";
+import { assignment, json } from "./client.test-support.js";
 import { createVerifiedTransport } from "./connection.js";
+import { createOpenCodeReviewExecutor } from "./executor.js";
+import { runOpenCodeReview } from "./review.js";
+import type { V2Server } from "./server.js";
 import { runV2Review } from "./v2-review.js";
 import { REVIEW_AGENT_ID, reviewPermissions } from "./v2-server.js";
 
@@ -61,10 +68,64 @@ it("finishes when the session succeeds while its messages are being read", async
   await expect(session.review()).resolves.toMatchObject({ report: { summary: "during read" } });
 });
 
+it.each([
+  ["session.reasoning.delta", { delta: "thinking" }, "provider work"],
+  ["session.text.delta", { delta: "writing" }, "provider work"],
+  ["session.tool.called", { id: "call" }, "tool activity"],
+])("reports recent activity when a review times out after %s", async (type, data, phase) => {
+  const message = await timeOutReview(({ send }) => send(type, "session", data));
+
+  expect(message).toMatch(
+    new RegExp(`Active phase: ${phase}; last provider activity was \\S+ ago\\.$`),
+  );
+});
+
+it("reports no activity when only another session was active before the timeout", async () => {
+  const message = await timeOutReview(({ send }) =>
+    send("session.reasoning.delta", "other", { delta: "thinking" }),
+  );
+
+  expect(message).toContain("no provider activity was observed");
+});
+
+/** Runs a review that never finishes through the pipeline, and returns the message users see. */
+async function timeOutReview(whileRunning: (turn: Turn) => void): Promise<string> {
+  let timer: NodeJS.Timeout | undefined;
+  const { server } = await startV2Session({
+    onPrompt: (_attempt, turn) => {
+      timer = setInterval(() => whileRunning(turn), 50);
+    },
+  });
+  const executor = createOpenCodeReviewExecutor(assignment, {
+    prepareServer: async () => server,
+    runReview: runOpenCodeReview,
+    releaseDirectory: async () => {},
+  });
+  const config = DiffOwlConfigSchema.parse({
+    server: { port: server.port, auto_start: false },
+    timeout: 1,
+  });
+  try {
+    const review = runReviewPipeline(
+      skipInput(createSelectedReviewExecutor(assignment, executor), { config }),
+      makeDeps(makeSnapshot([codeFile()])),
+    );
+    const error = await review.then(
+      () => undefined,
+      (cause) => cause,
+    );
+    if (!(error instanceof ReviewTimeoutError)) throw new Error("Expected a timeout");
+    return error.message;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 type Turn = {
   /** Store the answer and the idle record, then report success, as OpenCode does. */
   finish: (answer: string) => void;
   sendSucceeded: () => void;
+  send: (type: string, sessionID: string, data?: Record<string, string>) => void;
 };
 
 async function startV2Session(options: {
@@ -78,9 +139,10 @@ async function startV2Session(options: {
   let { beforeMessages } = options;
   let events: ServerResponse | undefined;
   let attempt = 0;
-  const send = (type: string, sessionID?: string) =>
-    events?.write(`data: ${JSON.stringify({ type, data: { sessionID } })}\n\n`);
+  const send = (type: string, sessionID?: string, data?: Record<string, string>) =>
+    events?.write(`data: ${JSON.stringify({ type, data: { ...data, sessionID } })}\n\n`);
   const turn: Turn = {
+    send,
     sendSucceeded: () => send("session.execution.succeeded", "session"),
     finish: (answer) => {
       messages.push(
@@ -144,7 +206,21 @@ async function startV2Session(options: {
   });
   // SAFETY: The concrete Agent above implements the full Undici dispatcher.
   const dispatcher = agent as NonNullable<RequestInit["dispatcher"]>;
+  const v2Server: V2Server = {
+    healthy: true,
+    protocol: "v2",
+    version: "2.7.0",
+    port,
+    listenerPid: process.pid,
+    authenticated: false,
+    transport: {
+      ...createVerifiedTransport(port, async () => true),
+      dispatcher,
+      fetch: (input, init) => fetch(input, { ...init, dispatcher }),
+    },
+  };
   return {
+    server: v2Server,
     review: () =>
       runV2Review(
         {
@@ -155,19 +231,7 @@ async function startV2Session(options: {
         },
         "provider/model-1",
         { kind: "backend-default" },
-        {
-          healthy: true,
-          protocol: "v2",
-          version: "2.7.0",
-          port,
-          listenerPid: process.pid,
-          authenticated: false,
-          transport: {
-            ...createVerifiedTransport(port, async () => true),
-            dispatcher,
-            fetch: (input, init) => fetch(input, { ...init, dispatcher }),
-          },
-        },
+        v2Server,
         AbortSignal.timeout(8000),
       ),
   };
