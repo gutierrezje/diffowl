@@ -4450,6 +4450,8 @@ describe("author detection hooks", () => {
       expect(await author(repo, { [variable]: "one" })).toBe("unknown");
       await hook(rest.payload("one", "gemini-4-neon-high"));
       await hook(rest.payload("two", "grok-4.7"));
+      const status = ["status", "--porcelain", "--", ".diffowl"];
+      expect((await execa("git", status, { cwd: repo })).stdout).toBe("");
       expect(await author(repo, { [variable]: "one" })).toBe("google");
       expect(await author(repo, { [variable]: "two" })).toBe("xai");
 
@@ -4496,6 +4498,13 @@ describe("author detection hooks", () => {
     await send("minimax-m4");
     await rm(records);
     await send("minimax-m4");
+    expect(await author(repo, shell.env)).toBe("minimax");
+    // A long session keeps its record from expiring.
+    await rm(records, { recursive: true });
+    const tomorrow = Date.now() + 25 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(tomorrow);
+    await send("minimax-m4");
+    clock.mockRestore();
     expect(await author(repo, shell.env)).toBe("minimax");
     // A terminal the user opens in OpenCode has no session.
     const terminal = { env: {} };

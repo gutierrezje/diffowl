@@ -343,6 +343,19 @@ describe("installClaudeCodeHook matcher normalization", () => {
     expect(groups.flatMap((group) => group.hooks.filter(isManagedEntry))).toHaveLength(1);
   });
 
+  it.each(['{"hooks":null}', '{"hooks":{"SessionStart":null}}'])(
+    "refuses %s and leaves the file alone",
+    async (settings) => {
+      const project = await createProject("diffowl-claude-null-");
+      const path = join(project, ".claude", "settings.json");
+      await mkdir(join(project, ".claude"), { recursive: true });
+      await writeFile(path, settings);
+
+      await expect(installClaudeCodeHook(project)).rejects.toThrow(AgentSettingsError);
+      expect(await readFile(path, "utf-8")).toBe(settings);
+    },
+  );
+
   it("leaves no temp file beside the settings it rewrote", async () => {
     const project = await createProject("diffowl-claude-atomic-");
     await writeSettings(project, { hooks: {} });

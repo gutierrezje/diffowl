@@ -122,10 +122,13 @@ import { fileURLToPath } from "node:url";
 // The server can run from another directory, but this file is always in the project.
 const cwd = fileURLToPath(new URL(".", import.meta.url));
 const recorded = new Map();
+// DiffOwl drops old records, so write again each day while a session is in use.
+const REFRESH_MS = 24 * 60 * 60 * 1000;
 
 function record(sessionID, providerID, modelID) {
   const model = providerID + "/" + modelID;
-  if (recorded.get(sessionID) === model) return;
+  const last = recorded.get(sessionID);
+  if (last?.model === model && Date.now() - last.at < REFRESH_MS) return;
   return new Promise((resolve) => {
     const child = spawn(${JSON.stringify(command.node)}, ${JSON.stringify(args)}, {
       cwd,
@@ -135,7 +138,7 @@ function record(sessionID, providerID, modelID) {
     });
     child.on("error", () => resolve());
     child.on("close", (code) => {
-      if (code === 0) recorded.set(sessionID, model);
+      if (code === 0) recorded.set(sessionID, { model, at: Date.now() });
       resolve();
     });
     child.stdin.on("error", () => {});

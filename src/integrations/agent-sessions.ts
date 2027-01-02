@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
+import { ensureDiffOwlDir } from "../config.js";
 import { getSharedDiffOwlDir } from "../git/state-root.js";
 import { writeFileAtomic } from "./settings-file.js";
 
@@ -58,6 +59,8 @@ export async function recordSessionModel(client: SessionClient, payload: string)
     return;
   }
   try {
+    // This can be the first thing DiffOwl writes here, so keep the records out of Git.
+    await ensureDiffOwlDir(dirname(directory));
     await mkdir(directory, { recursive: true });
     // A parallel shell command can read this record, so it must never see half of it.
     await writeFileAtomic(path, JSON.stringify({ model }));

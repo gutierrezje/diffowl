@@ -42,7 +42,7 @@ export async function readSettings(settingsPath: string): Promise<JsonObject> {
 
 /** The object at `key`, created when missing. Changes to it change `parent`. */
 export function childObject(parent: JsonObject, key: string, path: string): JsonObject {
-  const parsed = JsonObjectSchema.safeParse(parent[key] ?? {});
+  const parsed = JsonObjectSchema.safeParse(parent[key] === undefined ? {} : parent[key]);
   if (!parsed.success)
     throw new AgentSettingsError(`Expected "${key}" to be an object in ${path}.`);
   parent[key] = parsed.data;
@@ -51,7 +51,7 @@ export function childObject(parent: JsonObject, key: string, path: string): Json
 
 /** The array at `key`, created when missing. Changes to it change `parent`. */
 export function childArray(parent: JsonObject, key: string, path: string): JsonArray {
-  const parsed = JsonArraySchema.safeParse(parent[key] ?? []);
+  const parsed = JsonArraySchema.safeParse(parent[key] === undefined ? [] : parent[key]);
   if (!parsed.success) throw new AgentSettingsError(`Expected "${key}" to be an array in ${path}.`);
   parent[key] = parsed.data;
   return parsed.data;
