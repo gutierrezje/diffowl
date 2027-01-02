@@ -250,6 +250,17 @@ describe("review readiness", () => {
         await expectWithheld("recorded fix for fnd_");
       });
 
+      it("does not count the review again when the branch takes back a skipped file of a base fix", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch([defect("line 30")]);
+        await moveMain({ "list.ts": lines(40, { 30: "thirty" }), "deps.lock": "fixed\n" });
+        await markFixed(base);
+        await rebase();
+        await expectReplayed(reviewId);
+        await commit({ "deps.lock": null }, "feature", "--amend");
+        await expectWithheld("recorded fix for fnd_");
+      });
+
       it.skipIf(process.platform === "win32")(
         "counts a fix of a file mode only while the base has it",
         async () => {

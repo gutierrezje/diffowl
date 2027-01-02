@@ -190,9 +190,6 @@ export async function matchBranchReviews(
     // A fix commit that Git has deleted counts as missing.
     isAncestor(cwd, commit, mergeBase).catch(() => false),
   );
-  const isKeptByBase = memoize((commit: string) =>
-    hasChange(cwd, mergeBase, { from: `${commit}^`, to: commit }).catch(() => false),
-  );
   const listOpen = async () => {
     const open = reported.filter(({ status }) => status !== "fixed");
     // Readiness blocks on these, so the review can stand.
@@ -268,7 +265,10 @@ export async function matchBranchReviews(
       // The base can bring a fix and take it back, which changes nothing in the branch's commits.
       const isTakenBack = async (place: string) => {
         if (place === statusCommit) return false;
-        if (isInBase && !(await isKeptByBase(statusCommit!))) return true;
+        if (isInBase) {
+          const change = { from: `${statusCommit}^`, to: statusCommit! };
+          if (!(await hasChange(cwd, place, change).catch(() => false))) return true;
+        }
         return (
           (await version.hasQuote(range.to, finding)) &&
           !(await version.hasQuote(statusCommit!, finding)) &&
