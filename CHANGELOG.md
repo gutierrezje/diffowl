@@ -44,6 +44,9 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- OpenCode 2 reviews that run longer than five minutes no longer fail with `fetch failed`. They
+  now run until the configured `timeout`, as on OpenCode 1. Only a `timeout` above 300 seconds
+  was affected.
 - A review of staged changes no longer fails with "Repository changed during" the review because
   another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Grok Build file tools now read the Git snapshot under review. Unstaged edits can no
