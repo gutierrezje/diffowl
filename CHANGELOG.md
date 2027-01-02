@@ -44,6 +44,10 @@ increments that may include backward-compatible features and fixes.
 
 ### Fixed
 
+- Antigravity reviews on macOS no longer fail with "cannot safely load global customization" when
+  you have `agy` hooks, MCP servers, plugins, rules, or skills. As on Windows, each review gets an
+  empty profile, so your customizations stay out and you stay signed in. Linux still needs a
+  [clean profile](docs/how-to.md#antigravity).
 - A review of staged changes no longer fails with "Repository changed during" the review because
   another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Grok Build file tools now read the Git snapshot under review. Unstaged edits can no

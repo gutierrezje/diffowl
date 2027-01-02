@@ -70,7 +70,7 @@ suite drains mixed authors twice to check retry behavior.
 
 - In a disposable repository, preview `diffowl reviewers antigravity:gemini-neon-high codex:luna`
   with `--author luna` and `--author gemini`. Confirm each selects the other family.
-- Stage a synthetic change. With a clean profile already signed in to `agy`,
+- Stage a synthetic change. With `agy` already signed in (on Linux, with a clean profile),
   select a model from `agy models` and run `diffowl review --staged --depth shallow --backend antigravity --model <slug> --format json`.
   Check the requested slug, a null `effective_model`, SQLite and unchanged Git state.
 - For default depth, commit a separate source file with a unique search term on
@@ -79,7 +79,8 @@ suite drains mixed authors twice to check retry behavior.
   for the term, read the matching file and include the code in its summary.
   Run the review without `--depth shallow`. Verify the JSON and SQLite contain
   the committed code and the fixture stayed unchanged, including ignored files.
-- Test global hooks, MCP and plugins in disposable profiles. On macOS and Linux,
-  check that each blocks startup without publishing a review. On Windows, check
-  that the review succeeds and none of them starts. Leave the user's profile and
+- Test global hooks, MCP and plugins in disposable profiles. On Linux, check
+  that each blocks startup without publishing a review. On macOS and Windows, check
+  that the review succeeds and none of them starts. On macOS, link the disposable
+  profile's `Library/Keychains` to the real one to stay signed in. Leave the user's profile and
   authentication untouched.
