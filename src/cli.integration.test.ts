@@ -138,12 +138,13 @@ describe("first-run setup CLI", () => {
   it.each([
     { backend: "codex", model: "gpt-5-codex" },
     { backend: "cursor", model: "composer-2.5" },
+    { backend: "grok-build", model: "composer-2.5", recorded: "cursor" },
     { backend: "claude", model: "sonnet" },
     { backend: "antigravity", model: "gemini-4-neon-high" },
     { backend: "codex", model: "luna" },
   ])(
     "honors explicit $backend selection without prompting or starting OpenCode",
-    async ({ backend, model }) => {
+    async ({ backend, model, recorded = backend }) => {
       const repo = await createFirstRunRepo();
       const result = await execa(
         process.execPath,
@@ -153,7 +154,7 @@ describe("first-run setup CLI", () => {
 
       expect(result.exitCode, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({
-        review: { backend, requested_model: model, status: "skipped" },
+        review: { backend: recorded, requested_model: model, status: "skipped" },
       });
       expect(result.stderr).not.toContain("Querying available models");
       expect(existsSync(join(repo, ".diffowl.yml"))).toBe(false);
@@ -925,23 +926,37 @@ describe("diffowl CLI", () => {
     );
   }, 90_000);
 
-  it("reports an environment-provided Cursor SDK key without displaying it", async () => {
-    const repo = await createRepo("diffowl-cli-cursor-status-");
-    const result = await execa("node", [cliPath, "cursor", "status"], {
-      cwd: repo,
-      env: { CURSOR_API_KEY: "fixture-key-do-not-display" },
-    });
-    expect(result.stdout).toContain("API key provided by CURSOR_API_KEY");
-    expect(result.stdout + result.stderr).not.toContain("fixture-key-do-not-display");
+  it.each(["grok-build", "cursor"])(
+    "reports an environment-provided SDK key through %s without displaying it",
+    async (command) => {
+      const repo = await createRepo("diffowl-cli-grok-build-status-");
+      const result = await execa("node", [cliPath, command, "status"], {
+        cwd: repo,
+        env: { CURSOR_API_KEY: "fixture-key-do-not-display" },
+      });
+      expect(result.stdout).toContain("API key provided by CURSOR_API_KEY");
+      expect(result.stdout + result.stderr).not.toContain("fixture-key-do-not-display");
+    },
+  );
+
+  it("shows Grok Build reviewers by name whichever name was typed", async () => {
+    const repo = await createRepo("diffowl-cli-grok-build-reviewers-");
+    const run = (...args: string[]) =>
+      execa("node", [cliPath, "reviewers", ...args], { cwd: repo, env: { DIFFOWL_MODEL: "" } });
+    const named = await run("grok-build:grok", "codex:sol", "--author", "openai");
+    expect(named.stdout).toContain("Author openai → grok-build:grok (cross-family)");
+    expect((await run("cursor:grok", "codex:sol", "--author", "openai")).stdout).toBe(named.stdout);
+    expect(
+      JSON.parse((await run("--author", "openai", "--format", "json")).stdout).reviewers[0],
+    ).toEqual({ backend: "cursor", model: "grok" });
   });
-  it("keeps Cursor SDK preferences independent of the other backends", async () => {
-    const repo = await createRepo("diffowl-cli-cursor-preferences-");
+
+  it.each(["grok-build", "cursor"])("keeps %s preferences independent", async (name) => {
+    const repo = await createRepo("diffowl-cli-grok-build-preferences-");
     const run = (...args: string[]) => execa("node", [cliPath, ...args], { cwd: repo });
     await run("backend", "codex");
     await run("model", "gpt-5.4");
-    expect((await run("backend", "cursor")).stdout).toContain(
-      "Backend set to Grok Build (Cursor SDK)",
-    );
+    expect((await run("backend", name)).stdout).toContain("Backend set to Grok Build (Cursor SDK)");
     expect((await run("model", "composer-2.5")).stdout).toContain(
       "Grok Build (Cursor SDK) model set to",
     );

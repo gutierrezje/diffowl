@@ -42,7 +42,7 @@ export function selectCursorModel(
   const selected = selectModelLine(requested, catalog);
   if (selected.kind !== "selected" && (selected.kind === "ambiguous" || isModelLine(requested))) {
     throw new Error(
-      `Grok Build model "${requested}" is ${selected.kind}. Choose an explicit ID from diffowl cursor models.`,
+      `Grok Build model "${requested}" is ${selected.kind}. Choose an explicit ID from diffowl grok-build models.`,
     );
   }
   const entry = selected.kind === "selected" ? selected.candidate : undefined;

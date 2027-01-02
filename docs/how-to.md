@@ -126,18 +126,18 @@ The CLI confirms the model it initialized. It does not identify the serving mode
 
 ### Grok Build (Cursor SDK)
 
-Use `cursor` for Grok Build in commands and saved preferences. The SDK needs a separate sign-in from the Cursor CLI. If you already have a key, set `CURSOR_API_KEY` and skip the login command.
+Use `grok-build` for Grok Build in commands and reviewer lists. Its earlier name, `cursor`, still works everywhere. The SDK needs a separate sign-in from the Cursor CLI. If you already have a key, set `CURSOR_API_KEY` and skip the login command.
 
 ```bash
-diffowl cursor login
-diffowl cursor models
-diffowl backend cursor
+diffowl grok-build login
+diffowl grok-build models
+diffowl backend grok-build
 diffowl model grok-4.7
 ```
 
 Choose a model ID from your account’s list. The last column shows the reasoning options for models that offer them. To try one on a single review, run `diffowl review --staged --reasoning high`. To save it for this model, run `diffowl reasoning high`.
 
-`diffowl cursor login` creates an expiring API key in Cursor’s credential store. Usage is billed to that account. Run `diffowl cursor status` to check which sign-in method the SDK uses without printing the key.
+`diffowl grok-build login` creates an expiring API key in Cursor’s credential store. Usage is billed to that account. Run `diffowl grok-build status` to check which sign-in method the SDK uses without printing the key.
 
 ## Review the right change
 

@@ -4,7 +4,7 @@ import { getReviewBackendFailureGuidance } from "./guidance.js";
 describe("getReviewBackendFailureGuidance", () => {
   it("directs Cursor SDK authentication failures to its own login", () => {
     const guidance = getReviewBackendFailureGuidance("cursor", "Missing API key").join("\n");
-    expect(guidance).toContain("diffowl cursor login");
+    expect(guidance).toContain("diffowl grok-build login");
     expect(guidance).toContain("Cursor CLI login is separate");
     expect(guidance).not.toContain("Codex");
   });

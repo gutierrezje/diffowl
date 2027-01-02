@@ -282,6 +282,38 @@ describe("review preferences", () => {
     );
   });
 
+  it("accepts Grok Build by name in an edited file and saves the ID older versions know", async () => {
+    const repo = await createRepo("diffowl-review-preference-grok-build-");
+    const path = join(repo, ".git/diffowl/preferences.yml");
+    const edited = (backend: string) =>
+      `backend: ${backend}\nmodels:\n  - backend: ${backend}\n    model: grok-4.7\nreviewers:\n  - backend: ${backend}\n    model: auto\n`;
+    await mkdir(dirname(path), { recursive: true });
+    process.chdir(repo);
+
+    await writeFile(path, edited("cursor"));
+    const earlier = await loadReviewPreferences();
+    await writeFile(path, edited("grok-build"));
+    await expect(loadReviewPreferences()).resolves.toEqual(earlier);
+
+    await saveReviewBackendModel("codex", "gpt-5.4");
+    const saved = await readFile(path, "utf8");
+    expect(saved.match(/backend: cursor/g)).toHaveLength(3);
+    expect(saved).not.toContain("grok-build");
+  });
+
+  it("rejects one backend listed under both of its names", async () => {
+    const repo = await createRepo("diffowl-review-preference-both-names-");
+    const path = join(repo, ".git/diffowl/preferences.yml");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      "models:\n  - backend: cursor\n    model: auto\n  - backend: grok-build\n    model: grok-4.7\n",
+    );
+    process.chdir(repo);
+
+    await expect(loadReviewPreferences()).rejects.toThrow("duplicate grok-build model preference");
+  });
+
   it("keeps a Claude model preference independent and in canonical backend order", async () => {
     const repo = await createRepo("diffowl-review-preference-claude-");
     process.chdir(repo);

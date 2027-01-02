@@ -81,7 +81,11 @@ const defaultDependencies: EvalCommandDependencies = {
   getBackendVersion: (backend) =>
     // The reviews are already finished, so a failed check must not discard them.
     reviewBackends[backend].version().catch((error: Error) => {
-      console.error(chalk.yellow(`Could not check the ${backend} version: ${error.message}`));
+      console.error(
+        chalk.yellow(
+          `Could not check the ${reviewBackends[backend].name} version: ${error.message}`,
+        ),
+      );
       return null;
     }),
   writeResults: writeEvalResults,

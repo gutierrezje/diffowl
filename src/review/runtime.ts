@@ -1,4 +1,4 @@
-import { backendNames, reviewBackends, type ReviewBackend } from "./backend-selection.js";
+import { backendIds, reviewBackends, type ReviewBackend } from "./backend-selection.js";
 
 export interface ReviewRuntime {
   backend: ReviewBackend;
@@ -12,7 +12,7 @@ export function inspectReviewRuntimes(
     reviewBackends[backend].version(),
 ): Promise<ReviewRuntime[]> {
   return Promise.all(
-    backendNames.map((backend) =>
+    backendIds.map((backend) =>
       version(backend).then(
         (installed) => ({ backend, version: installed }),
         (error: Error) => ({ backend, version: null, error }),

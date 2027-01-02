@@ -73,7 +73,7 @@ it("chooses the first known independent family in every ordered pair", () => {
     ["opencode:openrouter/anthropic/claude-opus-5", "anthropic"],
     ["opencode:google/custom", "google"],
     ["cursor:other", "unknown"],
-    ["cursor:auto", "unknown"],
+    ["grok-build:auto", "unknown"],
     ["cursor:cursor-grok-4.6-high", "xai"],
     ["opencode:opencode-go/glm-5.4", "zhipu"],
     ["opencode:zai/custom", "zhipu"],

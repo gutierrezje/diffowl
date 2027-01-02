@@ -1,3 +1,4 @@
+import { reviewBackends } from "../review/backend-selection.js";
 import type { StatSummary } from "./metrics-types.js";
 import type { EvalCaseMetrics } from "./metrics-types.js";
 import type { EvalRunManifest } from "./manifest-types.js";
@@ -119,7 +120,7 @@ export function compareEvalResults(
   const warnings: string[] = [];
   if (reference.manifest.backend !== current.manifest.backend) {
     warnings.push(
-      `Backend differs: reference ${reference.manifest.backend}, current ${current.manifest.backend}.`,
+      `Backend differs: reference ${reviewBackends[reference.manifest.backend].name}, current ${reviewBackends[current.manifest.backend].name}.`,
     );
   }
   if (reference.manifest.model !== current.manifest.model) {

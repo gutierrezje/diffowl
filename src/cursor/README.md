@@ -1,22 +1,23 @@
 # Grok Build (Cursor SDK)
 
-The opt-in `cursor` backend uses `@cursor/sdk` 1.5.7. It does not invoke
-`cursor-agent acp` or use the Cursor CLI credential store.
+The opt-in `grok-build` backend uses `@cursor/sdk` 1.5.7. It does not invoke
+`cursor-agent acp` or use the Cursor CLI credential store. Stored records and JSON
+call it `cursor`, its first name, which also still works as input.
 
 ```sh
-diffowl cursor login
-diffowl cursor models
-diffowl backend cursor
+diffowl grok-build login
+diffowl grok-build models
+diffowl backend grok-build
 diffowl model grok-4.7
 diffowl review --staged
 ```
 
 Login uses Cursor's browser flow to create a named 90-day SDK key. Alternatively,
-set `CURSOR_API_KEY`. `cursor status` reports the source without printing the key.
+set `CURSOR_API_KEY`. `grok-build status` reports the source without printing the key.
 Reviews are billed to that account. The shared model selector checks exact IDs,
 unique aliases, then stable model lines. The worker translates the selection and
 reasoning preference into SDK parameters once per review. A validation retry
-reuses the same agent and selection. `diffowl cursor models` lists the reasoning
+reuses the same agent and selection. `diffowl grok-build models` lists the reasoning
 options available for each model.
 
 ## Execution

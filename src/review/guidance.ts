@@ -69,16 +69,16 @@ export function getReviewBackendFailureGuidance<Failure>(
     if (/auth|api.?key|\b401\b|\b403\b/.test(normalized)) {
       return [
         "Cursor SDK authentication is missing or expired.",
-        "Run `diffowl cursor login`, or set CURSOR_API_KEY. Cursor CLI login is separate.",
+        "Run `diffowl grok-build login`, or set CURSOR_API_KEY. Cursor CLI login is separate.",
       ];
     }
     if (normalized.includes("model")) {
       return [
-        "Check the Cursor model with `diffowl cursor models`, then save it with `diffowl model <model-id>`.",
+        "Check the model with `diffowl grok-build models`, then save it with `diffowl model <model-id>`.",
       ];
     }
     return [
-      "Cursor SDK review failed. Check `diffowl cursor status` and the error above, then retry.",
+      "Cursor SDK review failed. Check `diffowl grok-build status` and the error above, then retry.",
     ];
   }
   const errorKind = CodexErrorKindSchema.safeParse(error).data?.codexErrorInfo;

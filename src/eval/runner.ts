@@ -19,6 +19,7 @@ import type {
   ReviewOptions,
   ReviewTiming,
 } from "../review/types.js";
+import { reviewBackends } from "../review/backend-selection.js";
 import { createSelectedReviewExecutor } from "../review/executor.js";
 import { createSingleReviewAssignment } from "../review/provenance.js";
 import { BACKEND_DEFAULT_REASONING, selectReasoningVariant } from "../review/reasoning.js";
@@ -453,7 +454,7 @@ export function resolveEvalRunnerConfig(
     resolveEvalModel(options.model) ?? (backend === "opencode" ? DEFAULT_EVAL_MODEL : undefined);
   if (requestedModel === undefined) {
     throw new Error(
-      `Eval backend ${backend} needs a model. Pass --model or set DIFFOWL_EVAL_MODEL.`,
+      `Eval backend ${reviewBackends[backend].name} needs a model. Pass --model or set DIFFOWL_EVAL_MODEL.`,
     );
   }
   const assignment = createSingleReviewAssignment(

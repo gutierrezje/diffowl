@@ -14,5 +14,5 @@ export async function cursorAuthStatus(): Promise<string> {
   const result = await Cursor.auth.status();
   return result.status === "logged-in"
     ? "Signed in to the Cursor SDK"
-    : "Not signed in; run `diffowl cursor login`";
+    : "Not signed in; run `diffowl grok-build login`";
 }

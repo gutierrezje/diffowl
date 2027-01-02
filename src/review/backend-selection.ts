@@ -13,6 +13,8 @@ function bareModel(label: string) {
 }
 
 interface Backend {
+  /** What people type. Stored records use the registry key instead. */
+  name: string;
   label: string;
   example: string;
   lineFamily: string | null;
@@ -28,6 +30,7 @@ function modelOptions({ selection, reasoning }: ReviewAssignment) {
 // Declaration order is only for display and saving preferences. Reviewer order belongs to the user.
 export const reviewBackends = {
   opencode: {
+    name: "opencode",
     lineFamily: null,
     label: "OpenCode",
     example: "provider/model",
@@ -39,6 +42,7 @@ export const reviewBackends = {
     },
   },
   codex: {
+    name: "codex",
     lineFamily: "openai",
     label: "Codex",
     example: "gpt-5.4",
@@ -49,11 +53,14 @@ export const reviewBackends = {
       return createCodexReviewExecutor(modelOptions(assignment));
     },
   },
+  // Every DiffOwl up to 0.7.0 rejects a key it does not know, in the shared database and in
+  // preferences. So the key keeps the backend's first name, which also still works as input.
   cursor: {
+    name: "grok-build",
     lineFamily: null,
     label: "Grok Build (Cursor SDK)",
     example: "composer-2.5",
-    model: bareModel("Cursor"),
+    model: bareModel("Grok Build"),
     version: async () => (await import("../cursor/runtime.js")).getInstalledCursorVersion(),
     async create(assignment) {
       const { createCursorReviewExecutor } = await import("../cursor/executor.js");
@@ -61,6 +68,7 @@ export const reviewBackends = {
     },
   },
   claude: {
+    name: "claude",
     lineFamily: "anthropic",
     label: "Claude",
     example: "sonnet",
@@ -72,6 +80,7 @@ export const reviewBackends = {
     },
   },
   antigravity: {
+    name: "antigravity",
     lineFamily: null,
     label: "Antigravity",
     example: "gemini-4-neon-high",
@@ -86,10 +95,18 @@ export const reviewBackends = {
 } satisfies Record<string, Backend>;
 
 export type ReviewBackend = keyof typeof reviewBackends;
-export const backendNames =
+export const backendIds =
   // SAFETY: The registry is a closed object literal whose enumerable keys are exactly ReviewBackend.
   Object.keys(reviewBackends) as ReviewBackend[];
-export const ReviewBackendSchema = z.enum(backendNames);
+export const backendNames = backendIds.map((id) => reviewBackends[id].name);
+/** The ID in stored records. Use `ReviewBackendInputSchema` for anything a person can write. */
+export const ReviewBackendSchema = z.enum(backendIds);
+export const ReviewBackendInputSchema = z
+  .string()
+  .transform((value) => backendIds.find((id) => reviewBackends[id].name === value) ?? value)
+  .pipe(
+    z.enum(backendIds, { error: `Invalid option: expected one of ${backendNames.join(", ")}` }),
+  );
 // Stored reviews can say "legacy", which DiffOwl 0.6 and earlier recorded for a model-only file.
 export const BackendPreferenceSourceSchema = z.enum(["command", "local", "legacy", "default"]);
 export const ModelPreferenceSourceSchema = z.enum(["command", "environment", "local", "legacy"]);
@@ -102,7 +119,7 @@ export const ReviewPreferenceSourceSchema = z
 
 export const BackendModelSelectionSchema = z
   .strictObject({
-    backend: ReviewBackendSchema,
+    backend: ReviewBackendInputSchema,
     model: z.string().trim(),
     reasoning: z.strictObject({ variant: ReasoningVariantSchema }).optional(),
   })
@@ -126,7 +143,7 @@ export type ReviewSelection = {
 };
 
 export function parseReviewBackend(value: string): ReviewBackend {
-  return ReviewBackendSchema.parse(value);
+  return ReviewBackendInputSchema.parse(value);
 }
 
 export function parseBackendModel(backend: ReviewBackend, value: string): string {
@@ -135,4 +152,9 @@ export function parseBackendModel(backend: ReviewBackend, value: string): string
 
 export function formatReviewBackend(backend: ReviewBackend): string {
   return reviewBackends[backend].label;
+}
+
+/** A reviewer as people write it in `diffowl reviewers`. */
+export function formatReviewer(backend: ReviewBackend, model: string): string {
+  return `${reviewBackends[backend].name}:${model}`;
 }

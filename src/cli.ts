@@ -40,6 +40,7 @@ import {
   backendNames,
   reviewBackends,
   formatReviewBackend,
+  formatReviewer,
   parseBackendModel,
   parseReviewBackend,
   type ReviewBackend,
@@ -571,7 +572,7 @@ program
       if (effective.route)
         console.log(
           chalk.dim(
-            `Reviewer ${selection.backend}:${selection.requestedModel} (author ${effective.route.author}, ${effective.route.reason})`,
+            `Reviewer ${formatReviewer(selection.backend, selection.requestedModel)} (author ${effective.route.author}, ${effective.route.reason})`,
           ),
         );
       for (const warning of reviewWarnings) {
@@ -1138,10 +1139,11 @@ program
           return;
         }
         console.log("Reviewers in preference order");
-        for (const { backend, model } of reviewers) console.log(`  ${backend}:${model}`);
+        for (const { backend, model } of reviewers)
+          console.log(`  ${formatReviewer(backend, model)}`);
         if (route)
           console.log(
-            `Author ${author} → ${route.candidate.backend}:${route.candidate.model} (${route.reason})`,
+            `Author ${author} → ${formatReviewer(route.candidate.backend, route.candidate.model)} (${route.reason})`,
           );
         else console.log("DIFFOWL_MODEL overrides automatic selection.");
       } catch (error) {
@@ -1222,11 +1224,12 @@ program
     exitOnceWritten();
   });
 
-const cursorCmd = program
-  .command("cursor")
+const grokBuildCmd = program
+  .command("grok-build")
+  .alias("cursor")
   .description("Manage Grok Build (Cursor SDK) authentication and models");
 
-cursorCmd
+grokBuildCmd
   .command("login")
   .description("Sign in through Cursor and save a named SDK API key")
   .action(async () => {
@@ -1243,7 +1246,7 @@ cursorCmd
     }
   });
 
-cursorCmd
+grokBuildCmd
   .command("status")
   .description("Show Cursor SDK authentication status without credentials")
   .action(async () => {
@@ -1256,7 +1259,7 @@ cursorCmd
     }
   });
 
-cursorCmd
+grokBuildCmd
   .command("models")
   .description("List Grok Build model IDs and reasoning options for this account")
   .action(async () => {
