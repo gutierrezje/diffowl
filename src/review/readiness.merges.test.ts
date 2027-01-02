@@ -134,16 +134,16 @@ describe("review readiness", () => {
       });
     });
 
-    it("does not carry a checkpoint to a base the branch has not merged", async () => {
-      await reviewBranch();
+    it("carries a checkpoint to a newer base the branch has not merged", async () => {
+      const checkpoint = await reviewBranch();
       await moveMain("other.ts", "export const other = 1;\n");
       await git("merge", "--no-ff", "main", "-m", "merge main");
       await recordHead();
       await moveMain("later.ts", "export const later = 1;\n");
 
       expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
-        result: "not-ready",
-        next_action: "review-branch",
+        result: "ready",
+        coverage: { checkpoint_review_id: checkpoint, uncovered_commits: [] },
       });
     });
   });

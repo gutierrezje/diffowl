@@ -34,6 +34,14 @@ increments that may include backward-compatible features and fixes.
 
 ### Changed
 
+- `diffowl readiness` no longer asks for a new branch review after a reword, squash,
+  clean rebase, or base move when the branch still makes exactly the change that was
+  reviewed. Unanswered findings and failed or unfinished reviews of the replaced commits
+  still block, or call for a new review when DiffOwl cannot tell whether they apply. The
+  output names the commits that the review read, in
+  `coverage.replayed_from` in JSON, and says when it did not read newer base code.
+  Checking a review against a moved base needs Git 2.40 or later. See the
+  [readiness contract](docs/readiness-contract.md#reviews-that-survive-a-rewrite-or-a-base-move).
 - The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
   aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
 - DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a

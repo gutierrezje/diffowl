@@ -1,4 +1,5 @@
 import { execa } from "execa";
+import { findMergeBase } from "../git/reachability.js";
 import { normalizeFingerprintText } from "../state/fingerprint.js";
 
 interface BranchTarget {
@@ -55,11 +56,15 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     return new Set(scopes.filter((scope) => scope !== null));
   }
 
+  async function quotes(commit: string, path: string, evidence: string | null): Promise<boolean> {
+    const quote = compactCode(evidence ?? "");
+    return quote !== "" && ((await readCode(`${commit}:${path}`))?.includes(quote) ?? false);
+  }
+
   async function stillFlags(finding: ReportedFinding): Promise<boolean> {
     const { file, evidence, headCommit: reviewed } = finding;
     const quote = compactCode(evidence ?? "");
-    const hasQuote = async (commit: string, path: string) =>
-      quote !== "" && ((await readCode(`${commit}:${path}`))?.includes(quote) ?? false);
+    const hasQuote = (commit: string, path: string) => quotes(commit, path, evidence);
 
     const reviewedExists = await hasCommit(reviewed);
     const renamed =
@@ -114,11 +119,35 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
     return compared;
   }
 
+  const readFiles = memoize(async (commit: string) => new Set(await listFiles(cwd, commit)));
+  const readChangedPaths = memoize((from: string) => listChangedPaths(cwd, from, head));
+
   return {
+    hasQuote: (commit: string, { file, evidence }: Pick<ReportedFinding, "file" | "evidence">) =>
+      quotes(commit, file, evidence),
+
+    /**
+     * Whether the branch itself adds the code that a finding quotes, in its file or, when that file
+     * no longer has it, in any changed one. The state can hold many fixed findings, so this reads
+     * only changed files until one of them has the quote.
+     */
+    async addsQuote({ file, evidence }: Pick<ReportedFinding, "file" | "evidence">) {
+      const [changed, files] = [await readChangedPaths(mergeBase), await readFiles(head)];
+      const adds = async (name: string) =>
+        changed.has(name) &&
+        files.has(name) &&
+        (await quotes(head, name, evidence)) &&
+        !(await quotes(mergeBase, name, evidence));
+      if (await adds(file)) return true;
+      for (const name of changed)
+        if (await adds(name)) return !files.has(file) || !(await quotes(head, file, evidence));
+      return false;
+    },
+
     /** Each finding once, in order, if its flagged code or change is still part of the branch. */
     async selectFindings<T extends ReportedFinding>(findings: T[]): Promise<T[]> {
       if (findings.length === 0) return [];
-      const changed = await listChangedPaths(cwd, mergeBase, head);
+      const changed = await readChangedPaths(mergeBase);
       if (changed.size === 0) return [];
       // Most unresolved findings belong to other work. Skip files the branch leaves alone, but
       // keep the missing ones, which a rewrite can have renamed.
@@ -152,7 +181,18 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
   };
 }
 
-function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
+export type RewrittenHistory = ReturnType<typeof matchRewrittenHistory>;
+
+/** The same for an earlier version of the branch, as a review read it. */
+export function matchVersion(cwd: string, { from, to }: { from: string; to: string }) {
+  return matchRewrittenHistory(cwd, {
+    base_commit: from,
+    merge_base_commit: from,
+    head_commit: to,
+  });
+}
+
+export function memoize<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
   const results = new Map<string, Promise<T>>();
   return (key) => {
     const result = results.get(key) ?? read(key);
@@ -188,13 +228,6 @@ async function readObject(cwd: string, name: string): Promise<string | null> {
   return header.endsWith(" missing") ? null : stdout.slice(header.length + 1);
 }
 
-async function findMergeBase(cwd: string, base: string, commit: string): Promise<string | null> {
-  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
-  if (result.exitCode === 0) return result.stdout.trim();
-  if (result.exitCode === 1) return null;
-  throw new Error(`git merge-base failed: ${result.stderr}`.trim());
-}
-
 async function listChangedPaths(cwd: string, from: string, to: string): Promise<Set<string>> {
   const { stdout } = await execa(
     "git",
@@ -202,6 +235,15 @@ async function listChangedPaths(cwd: string, from: string, to: string): Promise<
     { cwd },
   );
   return new Set(stdout.split("\0").filter(Boolean));
+}
+
+async function listFiles(cwd: string, commit: string): Promise<string[]> {
+  const { stdout } = await execa(
+    "git",
+    ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+    { cwd },
+  );
+  return stdout.split("\0");
 }
 
 async function listMissingPaths(
@@ -223,7 +265,7 @@ async function listMissingPaths(
 }
 
 /** New paths by old path. The fixed limit bounds the search, whatever the user's Git config says. */
-async function listRenames(cwd: string, range: string): Promise<Map<string, string>> {
+export async function listRenames(cwd: string, range: string): Promise<Map<string, string>> {
   const { stdout } = await execa(
     "git",
     [
