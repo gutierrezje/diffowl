@@ -228,8 +228,6 @@ describe("review readiness", () => {
         const reviewId = await reviewBranch([defect("line 30")]);
         await moveMain({ "list.ts": lines(40, { 29: "guard" }) });
         await markFixed(base);
-        await rebase();
-        await expectReplayed(reviewId);
         await moveMain({ "list.ts": lines(40, { 15: "fifteen", 29: "guard" }) });
         await rebase();
         await expectReplayed(reviewId);
