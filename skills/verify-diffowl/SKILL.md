@@ -33,8 +33,8 @@ Before declaring the implementation complete, follow the installed DiffOwl
 section of AGENTS.md (the shared
 [agent handoff workflow](https://github.com/gutierrezje/diffowl/blob/main/docs/agent-handoff.md)) against the implementation
 checkout. A disposable verification fixture proves a behavior, not readiness of
-the implementation branch. Return its current readiness JSON proof or an explicit
-blocker alongside the verification evidence.
+the implementation branch. Report its current readiness result or an explicit
+blocker alongside the verification evidence, as that section describes.
 
 If the target repository lacks the DiffOwl AGENTS.md section, read the linked
 shared workflow and apply it directly. If neither source is available, report
