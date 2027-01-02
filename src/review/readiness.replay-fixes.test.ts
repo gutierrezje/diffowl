@@ -221,6 +221,21 @@ describe("review readiness", () => {
         await expectReplayed(reviewId);
       });
 
+      it("does not count the review again when the base takes back a fix that kept the quoted line", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch([defect("line 30")]);
+        await moveMain({ "list.ts": lines(40, { 29: "guard" }) });
+        await markFixed(base);
+        await rebase();
+        await expectReplayed(reviewId);
+        await moveMain({ "list.ts": lines(40, { 15: "fifteen", 29: "guard" }) });
+        await rebase();
+        await expectReplayed(reviewId);
+        await moveMain({ "list.ts": lines(40, { 15: "fifteen" }) });
+        await rebase();
+        await expectWithheld("recorded fix for fnd_");
+      });
+
       it.each<[string, () => Promise<string>]>([
         ["Git has deleted", () => git("rev-parse", "HEAD")],
         ["is not a commit ID", async () => "main"],

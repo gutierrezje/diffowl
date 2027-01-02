@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { fixFinding } from "../state/lifecycle.js";
+import { dismissFinding, fixFinding } from "../state/lifecycle.js";
 import { closeStateDatabase, openStateDatabase } from "../state/db.js";
 import {
   base,
@@ -16,6 +16,7 @@ import {
   root,
   useReadinessRepository,
 } from "./readiness.test-support.js";
+import { getBranchReadiness } from "./readiness.js";
 import {
   lines,
   readiness,
@@ -333,6 +334,70 @@ describe("review readiness", () => {
       await expectWithheld("did not finish");
     });
 
+    it("asks for a review when a branch review of part of a split and squashed commit failed", async () => {
+      await startFeature();
+      await reviewBranch();
+      await git("reset", "--soft", base);
+      await git("restore", "--staged", "feature.ts");
+      await git("commit", "-m", "part 1");
+      await recordHead();
+      await (
+        await retry(await reviewBranch([], "0".repeat(64)))
+      )();
+      await git("add", "--all");
+      await git("commit", "-m", "part 2");
+      expect(await readiness()).toMatchObject({ reason: "review-failed" });
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      await expectWithheld("did not finish");
+    });
+
+    it("keeps a warning on the current commit when a replaced one is later rated informational", async () => {
+      await startFeature();
+      const replaced = head;
+      await reviewBranch([defect("five")]);
+      await git("commit", "--amend", "-m", "reworded");
+      await recordHead();
+      await reviewCommit(head, { findings: [defect("five")] });
+      await reviewCommit(replaced, { findings: [{ ...defect("five"), severity: "info" }] });
+      expect(await readiness()).toMatchObject({ reason: "finding-blocked", blockers: { open: 1 } });
+    });
+
+    it("ignores a warning that a later review of the same commit rated informational", async () => {
+      await startFeature();
+      await commit({ "list.ts": lines(40, { 5: "five", 30: "thirty" }) }, "second");
+      await reviewCommit(head, { findings: [defect("thirty")] });
+      await reviewCommit(head, { findings: [{ ...defect("thirty"), severity: "info" }] });
+      await commit({ "list.ts": lines(40, { 5: "five" }) }, "third");
+      const reviewId = await reviewBranch();
+      await git("reset", "--soft", base);
+      await git("commit", "-m", "squashed");
+      await expectReplayed(reviewId);
+    });
+
+    it("publishes only the unresolved findings of a replaced commit", async () => {
+      await startFeature();
+      await reviewBranch([
+        { ...defect("five"), title: "Dismissed defect" },
+        { ...defect("feature"), file: "feature.ts" },
+      ]);
+      const state = await openStateDatabase(join(root, ".diffowl"));
+      const { id } = z
+        .object({ id: z.string() })
+        .parse(
+          state.db
+            .prepare(
+              "SELECT finding_id AS id FROM finding_observations WHERE title = 'Dismissed defect'",
+            )
+            .get(),
+        );
+      dismissFinding(state.db, id, { actor: "agent", reason: "Not a bug." });
+      closeStateDatabase(state);
+      await git("commit", "--amend", "-m", "reworded");
+      const { branch } = await getBranchReadiness({ projectRoot: root, base: "main" });
+      expect(branch?.findings.map(({ title }) => title)).toEqual(["Known defect"]);
+    });
+
     it.each(["a finding", "a concern that quoted no code", "a failed review"])(
       "does not blame a stacked branch for %s about its landed parent",
       async (problem) => {
@@ -562,6 +627,34 @@ describe("review readiness", () => {
           const reviewId = await reviewBranch();
           await copyToOther("feature~1");
           await reviewBranch([problem === "a finding" ? defect("five") : defect()]);
+          await returnToFeature();
+          await expectReplayed(reviewId);
+        },
+      );
+
+      it.each(["branch", "commit", "hook"])(
+        "ignores an unfinished %s review of a copy of its first commit when a later one was reworded",
+        async (kind) => {
+          await startFeature();
+          await reviewBranch();
+          await commit({ "second.ts": "second\n" }, "second");
+          const reviewId = await reviewBranch();
+          await git("commit", "--amend", "-m", "reworded");
+          await copyToOther("feature~1");
+          if (kind === "hook") {
+            const queue = join(root, ".diffowl", "pending-reviews");
+            await mkdir(queue, { recursive: true });
+            await writeFile(
+              join(queue, head),
+              JSON.stringify({ sha: head, queuedAt: new Date().toISOString() }),
+            );
+          } else {
+            const attempted =
+              kind === "branch" ? await reviewBranch([], "0".repeat(64)) : await reviewCommit(head);
+            await (
+              await retry(attempted)
+            )();
+          }
           await returnToFeature();
           await expectReplayed(reviewId);
         },

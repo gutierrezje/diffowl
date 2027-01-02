@@ -35,6 +35,8 @@ export interface BranchReviews {
   attempts: Map<string, string>;
   /** The commit of this branch that makes a commit's whole change, or null when there is none. */
   locate(commit: string): string | null;
+  /** The same for a review of the commit that did not finish, or null when it does not matter. */
+  locateAttempt(commit: string): string | null;
   /** Why a review of exactly this branch's change does not count, if that kept one from standing. */
   withheld: string | null;
   replayFailure: string | null;
@@ -146,12 +148,12 @@ export async function matchBranchReviews(
   const reported =
     since === undefined
       ? []
-      : findings.flatMap(({ headCommit, ...finding }) => {
-          const { targetKind, severity, status, reportedAt } = finding;
-          if (headCommit === null || targetKind === "staged") return [];
-          if (severity === "info" || status === "dismissed") return [];
-          return [{ ...finding, headCommit, isRelated: isRelated(headCommit, reportedAt) }];
-        });
+      : latestReports(findings)
+          .filter(({ severity, status }) => severity !== "info" && status !== "dismissed")
+          .map((finding) => ({
+            ...finding,
+            isRelated: isRelated(finding.headCommit, finding.reportedAt),
+          }));
   const fixed = reported.filter(
     ({ status, decidedAt }) => status === "fixed" && (decidedAt === null || decidedAt >= since!),
   );
@@ -186,6 +188,12 @@ export async function matchBranchReviews(
   const isInMergeBase = memoize((commit: string) =>
     // A fix commit that Git has deleted counts as missing.
     isAncestor(cwd, commit, mergeBase).catch(() => false),
+  );
+  /** Whether the base still has what one of its commits changed, in every file. */
+  const isKeptByBase = memoize((commit: string) =>
+    matchVersion(cwd, { from: `${commit}^`, to: mergeBase })
+      .keepsWholeChange(`${commit}^`, commit, () => true)
+      .catch(() => false),
   );
   const listOpen = async () => {
     const open = reported.filter(({ status }) => status !== "fixed");
@@ -243,6 +251,7 @@ export async function matchBranchReviews(
         continue;
       /** The commit of this branch at which to look for the fix. */
       let fix: string | null = null;
+      let isInBase = false;
       if (isCommitId(statusCommit)) {
         const place =
           placeIn(fixPlaces, statusCommit) ?? (onBranch(statusCommit) ? statusCommit : null);
@@ -250,19 +259,24 @@ export async function matchBranchReviews(
         else if (
           // The review can have read the fix before anyone recorded it.
           known.has(statusCommit) ||
-          placeIn(await (versionFixes ??= placeFixes(readParts)), statusCommit) !== null ||
-          (await isInMergeBase(statusCommit))
+          placeIn(await (versionFixes ??= placeFixes(readParts)), statusCommit) !== null
         )
           fix = commit;
+        else if (await isInMergeBase(statusCommit)) {
+          fix = commit;
+          isInBase = true;
+        }
       }
       // The base can bring a fix and take it back, which changes nothing in the branch's commits.
-      const returned =
-        fix !== null &&
-        fix !== statusCommit &&
-        (await version.hasQuote(range.to, finding)) &&
-        !(await version.hasQuote(statusCommit!, finding)) &&
-        (await version.hasQuote(fix, finding));
-      if (fix === null || returned)
+      const isTakenBack = async (place: string) => {
+        if (place === statusCommit) return false;
+        const removesQuote =
+          (await version.hasQuote(range.to, finding)) &&
+          !(await version.hasQuote(statusCommit!, finding));
+        if (removesQuote) return version.hasQuote(place, finding);
+        return isInBase && !(await isKeptByBase(statusCommit!));
+      };
+      if (fix === null || (await isTakenBack(fix)))
         return `DiffOwl cannot find the recorded fix for ${id} on the branch`;
     }
 
@@ -284,7 +298,12 @@ export async function matchBranchReviews(
       } else {
         if (changes.find(whole) !== null || (await isOwn(whole))) continue;
         const isPart = whole.from === range.from && known.has(to);
-        if (!isPart && versionPlaces.find(whole) === null) continue;
+        if (
+          !isPart &&
+          versionPlaces.find(whole) === null &&
+          !(await version.keepsWholeChange(from, to, includes))
+        )
+          continue;
       }
       const earlier = `a review of ${to.slice(0, 12)}, from an earlier version of the branch,`;
       return kind === "attempt"
@@ -310,19 +329,27 @@ export async function matchBranchReviews(
       standing.push({ review, range, commit: range.to, replaced: false });
   }
 
+  // An exact review answers for the part of the branch that it read, whatever happened elsewhere.
+  const unlessReadExactly = (to: string, commit: string | null) =>
+    commit !== null && (onBranch(to) || !isReadExactly(commit)) ? commit : null;
+  const locateAttempt = (commit: string) => unlessReadExactly(commit, locate(commit));
   const attempts = new Map<string, string>();
   for (const { id, input } of executions) {
     if (input.targetKind === "staged" || input.headCommit === null) continue;
     const { headCommit: to } = input;
     if (input.targetKind !== "base") {
-      const commit = locate(to);
+      const commit = locateAttempt(to);
       if (commit !== null) attempts.set(id, commit);
       continue;
     }
     const range = rangeOf(input);
     if (range === null) continue;
     // Without a carried-over review, the same change on another branch says nothing about this one.
-    const commit = (await isOwn(range)) ? to : carried.length > 0 ? changes.find(range) : null;
+    const commit = (await isOwn(range))
+      ? to
+      : carried.length > 0
+        ? unlessReadExactly(to, changes.find(range))
+        : null;
     if (commit !== null) attempts.set(id, commit);
   }
   return {
@@ -330,9 +357,23 @@ export async function matchBranchReviews(
     own,
     attempts,
     locate,
+    locateAttempt,
     withheld,
     replayFailure: changes.failure ?? placeFailure,
   };
+}
+
+type CommittedFinding = ReadinessEvidence["findings"][number] & { headCommit: string };
+
+/** Newest first, one report per finding and commit. A later review of a commit replaces earlier ones. */
+export function latestReports(findings: ReadinessEvidence["findings"]): CommittedFinding[] {
+  const reports = new Set<string>();
+  return findings.flatMap(({ headCommit, ...finding }) => {
+    const report = `${finding.id} ${headCommit}`;
+    if (finding.targetKind === "staged" || headCommit === null || reports.has(report)) return [];
+    reports.add(report);
+    return [{ ...finding, headCommit }];
+  });
 }
 
 /** What no finding shows: a review that did not finish, or a concern that quoted no code. */

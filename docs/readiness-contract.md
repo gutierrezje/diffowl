@@ -78,6 +78,7 @@ A review also stops covering the branch when it could hide a problem:
   can return the branch to what the review read, while the state still says fixed.
   The branch has the fix when the recorded commit's whole change, in every file, is
   part of the branch at the covered commit or after it, or when the review read it.
+  A fix in the base counts while the base still has it.
   A fix whose record names no full commit ID counts as missing, and so does a fix
   commit that was edited afterwards or that Git has deleted.
 - An earlier version of the branch has an unanswered finding, a concern without an
@@ -118,9 +119,6 @@ Limits:
   as after a rebase or base move. With an older Git, readiness asks for a new branch
   review and says why. Rewrites that keep the merge base usually work with any
   supported Git.
-- A fix counts as present while the branch or its base has the recorded commit's
-  change. If the base fixed the cause in another file and later takes that back,
-  readiness does not notice.
 - A fix that another branch records can ask for one new review here, when this
   branch adds the same quoted code to the same file.
 - A failed review of a clean merge of the base can block after a rebase drops that

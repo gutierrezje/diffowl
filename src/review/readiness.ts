@@ -27,6 +27,7 @@ import {
   isFinishedReview,
   listCommits,
   isRetried,
+  latestReports,
   matchBranchReviews,
   type BranchReviews,
 } from "./branch-reviews.js";
@@ -255,6 +256,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       own: new Set(),
       attempts: new Map(),
       locate: (commit) => (onBranch(commit) ? commit : null),
+      locateAttempt: (commit) => (onBranch(commit) ? commit : null),
       withheld: null,
       replayFailure: null,
     };
@@ -272,14 +274,23 @@ async function inspectReadiness(options: ReadinessOptions) {
           current: rewritten,
         },
       );
-      // Newest first, so a later review of the same commit replaces an earlier report.
-      const reports = new Set<string>();
-      const committed = findings.flatMap(({ headCommit, ...finding }) => {
-        const report = `${finding.id} ${headCommit}`;
-        if (finding.targetKind === "staged" || headCommit === null || reports.has(report))
-          return [];
-        reports.add(report);
-        return [{ ...finding, headCommit }];
+      const latest = latestReports(findings);
+      const current = new Map(
+        latest
+          .filter(({ headCommit }) => onBranch(headCommit))
+          .reverse()
+          .map((finding) => [finding.id, finding]),
+      );
+      const committed = latest.filter((finding) => {
+        if (onBranch(finding.headCommit)) return true;
+        // Only an unresolved concern follows the branch from a commit that it replaced.
+        if (finding.status === "fixed" || finding.status === "dismissed") return false;
+        // A report on the current history stands, unless a later one raised it from informational.
+        const own = current.get(finding.id);
+        return (
+          own === undefined ||
+          (own.severity === "info" && own.observationId < finding.observationId)
+        );
       });
       const reported = new Map(
         committed
@@ -445,7 +456,7 @@ async function inspectReadiness(options: ReadinessOptions) {
       throw new Error("Review queue changed during the readiness query. Query again.");
     }
     for (const queuedFailure of queue.failed) {
-      const located = locate(queuedFailure.commit);
+      const located = branchReviews.locateAttempt(queuedFailure.commit);
       if (located === null) continue;
       if (merges.get(queuedFailure.commit)?.kind === "clean-base") continue;
       if (superseded(located, queuedFailure.timestamp, queuedFailure.commit)) {
@@ -459,7 +470,7 @@ async function inspectReadiness(options: ReadinessOptions) {
         );
       }
     }
-    if (pending || queue.pending.some((commit) => locate(commit) !== null))
+    if (pending || queue.pending.some((commit) => branchReviews.locateAttempt(commit) !== null))
       reason = "review-pending";
     const after = await readReviewCheckout(options.projectRoot);
     const baseAfter = await resolveCommitRef(
