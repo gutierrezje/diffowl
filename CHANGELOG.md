@@ -47,8 +47,12 @@ increments that may include backward-compatible features and fixes.
   `coverage.replayed_from` in JSON, and says when it did not read newer base code.
   Checking a review against a moved base needs Git 2.40 or later. See the
   [readiness contract](docs/readiness-contract.md#reviews-that-survive-a-rewrite-or-a-base-move).
-- The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
-  aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
+- The `cursor` backend is now called Grok Build, and you type it as `grok-build`: in
+  `--backend`, `diffowl backend`, reviewer lists such as `grok-build:grok`, and the
+  `diffowl grok-build` commands. The name `cursor` still works in all of them, and your saved
+  preferences and reviews need no change. JSON output still reports the backend as `cursor`.
+- Grok Build accepts unique model aliases and reasoning options from your account. Run
+  `diffowl grok-build models` to see them.
 - DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
   review there. `diffowl readiness` fails with `invalid telemetry JSON`. Their reviews and
   findings commands also fail while a review from this version is running, or after one

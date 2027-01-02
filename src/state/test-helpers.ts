@@ -62,6 +62,7 @@ export interface TestReviewInput {
   mergeBaseCommit?: string | null;
   targetCommit?: string | null;
   diffHash: string;
+  backend?: ReviewExecutionRuntimeProvenance["backend"];
   model: string;
   effectiveModel?: string;
   reasoning: string | null;
@@ -197,7 +198,7 @@ function completedTestExecution(input: TestReviewInput): ReviewExecutionRuntimeP
     cohortId: null,
     reviewerId: ReviewerIdSchema.parse("single"),
     role: "single",
-    backend: "opencode",
+    backend: input.backend ?? "opencode",
     requestedModel: input.model,
     effectiveModel: input.effectiveModel ?? null,
     preferenceSource: { backend: "legacy", model: "legacy" },

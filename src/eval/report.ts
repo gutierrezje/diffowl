@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DiffOwlConfig } from "../config.js";
+import { reviewBackends } from "../review/backend-selection.js";
 import { collectEvalCaseExpected, type EvalCase, type EvalCorpus } from "./case-types.js";
 import { hashCase } from "./corpus.js";
 import { computeCaseModeDelta, computeCorpusModeDelta, type EvalModeDeltaMetric } from "./delta.js";
@@ -228,7 +229,7 @@ export function renderEvalSummary(document: EvalResultsDocumentV1): string {
   lines.push("");
   lines.push(`- Corpus version: \`${manifest.corpus_version}\``);
   lines.push(`- Mode: ${manifest.mode}`);
-  lines.push(`- Backend: ${manifest.backend}`);
+  lines.push(`- Backend: ${reviewBackends[manifest.backend].name}`);
   lines.push(`- Model: ${manifest.model}`);
   lines.push(`- Trials: ${manifest.trials}`);
   lines.push(`- Started: ${manifest.started_at}`);

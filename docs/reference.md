@@ -16,7 +16,7 @@ This page lists DiffOwl's commands, review options, finding states, configuratio
 | `diffowl backend`       | View or change the local review backend                               |
 | `diffowl model`         | View or change the model for the selected backend                     |
 | `diffowl reasoning`     | View or change reasoning for the selected model                       |
-| `diffowl cursor`        | Sign in to Grok Build and list models and reasoning options           |
+| `diffowl grok-build`    | Sign in to Grok Build and list models and reasoning options           |
 | `diffowl hook`          | Manage the post-commit hook                                           |
 | `diffowl agent-hook`    | Manage agent client hooks                                             |
 | `diffowl server`        | Manage the local OpenCode server                                      |
@@ -37,19 +37,19 @@ Branch review matches the committed diff of a pull request. Commit review and br
 
 ## Review options
 
-| Option                  | Effect                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `--staged`              | Review staged changes                                                        |
-| `--commit <ref>`        | Review one commit                                                            |
-| `--base [ref]`          | Review committed branch changes since the merge base                         |
-| `--depth <depth>`       | Context depth: `shallow` or `default`                                        |
-| `--author <family>`     | Identify the writer for automatic reviewer selection                         |
-| `--model <id>`          | Use this model for one review                                                |
-| `--backend <backend>`   | Use `opencode`, `codex`, `cursor`, `claude`, or `antigravity` for one review |
-| `--reasoning <variant>` | Use this backend-native reasoning variant for one review                     |
-| `--format <format>`     | `text` or `json`. JSON output is a versioned document                        |
-| `--fail-on-findings`    | Exit with code 1 when actionable findings remain                             |
-| `--verbose`             | Include suppressed findings and extra review details                         |
+| Option                  | Effect                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `--staged`              | Review staged changes                                                            |
+| `--commit <ref>`        | Review one commit                                                                |
+| `--base [ref]`          | Review committed branch changes since the merge base                             |
+| `--depth <depth>`       | Context depth: `shallow` or `default`                                            |
+| `--author <family>`     | Identify the writer for automatic reviewer selection                             |
+| `--model <id>`          | Use this model for one review                                                    |
+| `--backend <backend>`   | Use `opencode`, `codex`, `grok-build`, `claude`, or `antigravity` for one review |
+| `--reasoning <variant>` | Use this backend-native reasoning variant for one review                         |
+| `--format <format>`     | `text` or `json`. JSON output is a versioned document                            |
+| `--fail-on-findings`    | Exit with code 1 when actionable findings remain                                 |
+| `--verbose`             | Include suppressed findings and extra review details                             |
 
 `--model`, `--backend`, and `--reasoning` do not change saved preferences.
 
@@ -331,19 +331,21 @@ The backend, model, reasoning, [automatic reviewer](#automatic-reviewer-selectio
 
 DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/reviewers.yml`. The first command that needs your preferences moves both into the new file. It ignores a `.diffowl/preferences.yml` that Git tracks or that sits behind a symlinked folder, because a branch could have supplied it. Older versions do not read the new file.
 
-| Command                       | Effect                                                           |
-| ----------------------------- | ---------------------------------------------------------------- |
-| `diffowl backend`             | Print the selected backend                                       |
-| `diffowl backend <name>`      | Select `opencode`, `codex`, `cursor`, `claude`, or `antigravity` |
-| `diffowl backend --reset`     | Return to the OpenCode default                                   |
-| `diffowl model`               | Print the model for the selected backend                         |
-| `diffowl model <id>`          | Set the model for the selected backend                           |
-| `diffowl model --reset`       | Remove the model preference for the selected backend             |
-| `diffowl reasoning`           | Print the reasoning variant for the selected model               |
-| `diffowl reasoning <variant>` | Set the reasoning variant for the selected model                 |
-| `diffowl reasoning --reset`   | Use the backend default for the selected model                   |
+| Command                       | Effect                                                               |
+| ----------------------------- | -------------------------------------------------------------------- |
+| `diffowl backend`             | Print the selected backend                                           |
+| `diffowl backend <name>`      | Select `opencode`, `codex`, `grok-build`, `claude`, or `antigravity` |
+| `diffowl backend --reset`     | Return to the OpenCode default                                       |
+| `diffowl model`               | Print the model for the selected backend                             |
+| `diffowl model <id>`          | Set the model for the selected backend                               |
+| `diffowl model --reset`       | Remove the model preference for the selected backend                 |
+| `diffowl reasoning`           | Print the reasoning variant for the selected model                   |
+| `diffowl reasoning <variant>` | Set the reasoning variant for the selected model                     |
+| `diffowl reasoning --reset`   | Use the backend default for the selected model                       |
 
 With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. An older preference file that contains only `model: provider/model` selects OpenCode.
+
+Grok Build used to be called `cursor`. You can still type that name for `--backend`, `diffowl backend`, reviewer lists, and `diffowl cursor`, and it means the same backend. DiffOwl writes `cursor` in the preference file, its database, and JSON output, so your scripts and older DiffOwl installs can still read them. In `diffowl agent-hook install --client cursor`, the name means the Cursor app.
 
 ### Automatic reviewer selection
 
@@ -361,7 +363,7 @@ Use a model ID supported by each account. The preview never starts a provider. W
 
 1. An explicit `--backend`, `--model` or `DIFFOWL_MODEL` bypasses the list and uses the usual manual settings for any missing choice.
 2. Otherwise DiffOwl identifies the author from `--author`, then `DIFFOWL_AUTHOR`, then the current session. Codex sets `CODEX_THREAD_ID`. Claude Code sets `CLAUDECODE=1` or an `AI_AGENT` value starting with `claude-code_`. Antigravity, Cursor and OpenCode need the [author hook](#author-hooks). Sessions that disagree, or no signal, mean the author is unknown. An unrecognized explicit author stops automatic selection. Use `--author unknown` to request the first reviewer. DiffOwl does not inspect Git identities or guess who wrote a branch.
-3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning. Names that do not say which model runs, such as `cursor:auto` and `opencode/big-pickle`, have no known family.
+3. DiffOwl picks the first reviewer from a known different family. For example, `openai`, `codex` and `astra` select Opus in the example above. `anthropic`, `claude` and `opus` select Astra. If the author is unknown, the first reviewer wins. If the author is known and there is no known alternative family, the first reviewer wins with a warning. Names that do not say which model runs, such as `grok-build:auto` and `opencode/big-pickle`, have no known family.
 4. `--reasoning` overrides saved reasoning. A saved variant applies only to the same backend and model.
 
 The post-commit hook saves the author family and any `DIFFOWL_MODEL` override when it queues the commit. The worker uses those values even on retry and reads the current reviewer list at review time. Older queue entries have an unknown author. To identify a writer in a regular shell, run `DIFFOWL_AUTHOR=opus git commit` or set the variable for that session. If your hook points to an older CLI, run `diffowl hook install` with the updated build.
@@ -401,7 +403,7 @@ The preview shows your saved choice. Each review resolves a short name once, aft
 
 - **Codex** checks the visible account catalog for a native name or the newest stable version in that line. A newer Sol release cannot change `luna`. Explicit IDs such as `gpt-6-luna` stay pinned.
 - **Claude Code** accepts native aliases such as `haiku`, `sonnet`, `opus`, and `fable`, and full Claude IDs.
-- **Grok Build (Cursor SDK)** checks the account catalog for an exact ID, then a unique alias. A bare name such as `grok` can also select the latest stable version in that line. If an alias names several models, use an ID from `diffowl cursor models`.
+- **Grok Build (Cursor SDK)** checks the account catalog for an exact ID, then a unique alias. A bare name such as `grok` can also select the latest stable version in that line. If an alias names several models, use an ID from `diffowl grok-build models`.
 - **OpenCode** keeps the provider prefix. For example, `openai/luna` only searches the `openai` catalog.
 - **Antigravity** uses slugs from `agy models`. The name `gemini-neon-high` follows the Neon line at high effort. The slug `gemini-4-neon-high` pins that release. Gemini counts as Google and Claude counts as Anthropic. Other catalog examples include `gemini-4-carbon-high` and `gemini-helium-high`. You can also pair `gemini-helium` with `diffowl reasoning high`.
 
@@ -413,7 +415,7 @@ Reasoning variants are backend-native names, not a shared DiffOwl scale. A model
 
 A change of model clears the old model's reasoning preference, so a stale value cannot carry over. When OpenCode, Codex, or Grok Build metadata rejects a variant, DiffOwl uses the backend default and prints the variants that the model offers. If the model offers none, the warning says so.
 
-For Grok Build, `diffowl cursor models` lists the efforts available on your account. If several variants offer the requested effort, DiffOwl prefers one without Max mode, then one without Fast mode. A plan with a single variant uses that variant’s parameters.
+For Grok Build, `diffowl grok-build models` lists the efforts available on your account. If several variants offer the requested effort, DiffOwl prefers one without Max mode, then one without Fast mode. A plan with a single variant uses that variant’s parameters.
 
 When you select `max` explicitly and `timeout` is 300 seconds or less, DiffOwl prints a warning before the review starts. It does not lower the reasoning or extend the deadline. To give a slow review more time, raise `timeout` in `.diffowl.yml`.
 

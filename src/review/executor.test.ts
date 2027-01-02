@@ -2,9 +2,9 @@ import { expect, it } from "vitest";
 import { DiffOwlConfigSchema } from "../config.js";
 import { createSelectedReviewExecutor } from "./executor.js";
 import { createSingleReviewAssignment } from "./provenance.js";
-import { backendNames, reviewBackends } from "./backend-selection.js";
+import { backendIds, reviewBackends } from "./backend-selection.js";
 
-it.each(backendNames)("keeps the %s request separate from backend evidence", async (backend) => {
+it.each(backendIds)("keeps the %s request separate from backend evidence", async (backend) => {
   const requestedModel = reviewBackends[backend].example;
   const assignment = createSingleReviewAssignment(
     { backend, requestedModel, source: { backend: "command", model: "local" } },

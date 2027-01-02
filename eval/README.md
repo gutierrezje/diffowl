@@ -63,7 +63,7 @@ and its baselines stay unchanged.
 
 Requires a model via `DIFFOWL_EVAL_MODEL` or `--model`.
 
-Reviews run on OpenCode unless you pass `--backend codex`, `cursor`, or
+Reviews run on OpenCode unless you pass `--backend codex`, `grok-build`, or
 `claude`. Those backends have no default model, so name one. Both arms run on
 the selected backend, and each backend attaches its own output contract to
 both prompts. The results manifest records the backend and, when it can be

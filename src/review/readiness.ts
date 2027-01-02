@@ -19,6 +19,7 @@ import {
 import type { FindingActor, FindingStatus, ReviewSeverity } from "../state/types.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
+import { formatReviewer } from "./backend-selection.js";
 import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 import { readReadinessQueue } from "./readiness-runtime.js";
 import { isProcessLeaseAlive } from "../state/process-lease.js";
@@ -785,7 +786,11 @@ function describeReviews(reviews: CoverageReview[], ids: (string | null)[]) {
   const ran = ids.flatMap((id) =>
     reviews.filter((review) => review.id === id && review.skippedReason === null),
   );
-  const reviewers = new Set(ran.flatMap(({ reviewer }) => reviewer ?? []));
+  const reviewers = new Set(
+    ran.flatMap(({ backend, model }) =>
+      backend === null || model === null ? [] : formatReviewer(backend, model),
+    ),
+  );
   return { readNothing: ran.length === 0, reviewers: [...reviewers] };
 }
 

@@ -9,11 +9,12 @@ import { ensureDiffOwlDir, OpenCodeModelSchema } from "./config.js";
 import { childEnvironment, disposableCheckoutGit } from "./git/environment.js";
 import { getSharedDiffOwlDir } from "./git/state-root.js";
 import {
-  backendNames,
+  backendIds,
   BackendModelSelectionSchema,
   formatReviewBackend,
   parseBackendModel,
-  ReviewBackendSchema,
+  reviewBackends,
+  ReviewBackendInputSchema,
   type BackendModelSelection,
   type ReviewBackend,
 } from "./review/backend-selection.js";
@@ -30,7 +31,7 @@ const PublishSectionSchema = z.object({
 });
 const PreferenceFileSchema = z
   .object({
-    backend: ReviewBackendSchema.optional(),
+    backend: ReviewBackendInputSchema.optional(),
     models: z.array(BackendModelSelectionSchema).default([]),
     reviewers: ReviewersSchema.optional(),
     // Reviews load this file too. A bad section turns publishing choices off and stops no review.
@@ -43,7 +44,7 @@ const PreferenceFileSchema = z
       if (seen.has(selection.backend)) {
         context.addIssue({
           code: "custom",
-          message: `duplicate ${selection.backend} model preference`,
+          message: `duplicate ${reviewBackends[selection.backend].name} model preference`,
           path: ["models", index, "backend"],
         });
       }
@@ -314,7 +315,7 @@ async function writePreferences(path: string, preferences: ReviewPreferences): P
 
 function canonicalizeModels(models: BackendModelSelection[]): BackendModelSelection[] {
   return [...models].sort(
-    (left, right) => backendNames.indexOf(left.backend) - backendNames.indexOf(right.backend),
+    (left, right) => backendIds.indexOf(left.backend) - backendIds.indexOf(right.backend),
   );
 }
 

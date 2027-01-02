@@ -25,7 +25,7 @@ verification artifacts; product-state mutations stay in the scratch.
 | `diffowl findings dismiss|defer|fix|reopen` | `finding-disposition` |
 | State migrations, retention, and linked-worktree storage | Manual [durable-state recipe](durable-state.md); no dedicated controller ID |
 | Hidden `hook-run` and `hook-worker` | Manual background review journey using the configured provider; see [hook lifecycle](hook-lifecycle.md) |
-| `diffowl cursor login/status/models` | [Cursor manual recipe](cursor-sdk.md); login writes the SDK credential store outside the scratch and requires explicit sign-in. |
+| `diffowl grok-build login/status/models` | [Cursor manual recipe](cursor-sdk.md); login writes the SDK credential store outside the scratch and requires explicit sign-in. |
 | Same fixture through Codex, Claude, and Cursor backends | Manual [cross-client recipe](cross-client.md) |
 | Native client handoff (Codex, Claude Code, Cursor) following installed AGENTS.md | Manual [cross-client recipe](cross-client.md) |
 | Hidden `eval` | Excluded: the eval harness has its own corpus and gate verification surface |

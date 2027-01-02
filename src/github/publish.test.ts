@@ -8,6 +8,7 @@ import { loadConfigFromRoot } from "../config.js";
 import { getBranchDiff } from "../git/diff.js";
 import { ALL_FILES_EXCLUDED, reviewPolicySha256 } from "../review/coverage.js";
 import { getReadiness, verifyPreExistingFinding } from "../review/readiness.js";
+import type { ReviewBackend } from "../review/backend-selection.js";
 import type { ReviewFinding } from "../review/types.js";
 import { closeStateDatabase, openStateDatabase } from "../state/db.js";
 import { deferFinding, dismissFinding, fixFinding } from "../state/lifecycle.js";
@@ -172,6 +173,7 @@ describe.skipIf(process.platform === "win32")(
         from?: string;
         targetKind?: "commit";
         skippedReason?: string;
+        backend?: ReviewBackend;
         model?: string;
         effectiveModel?: string;
         depth?: "shallow";
@@ -460,6 +462,14 @@ describe.skipIf(process.platform === "win32")(
         await reviewBranch([], { model: "latest", effectiveModel: "acme/third" });
         await publish();
         expect((await comments())[0]?.body).toContain("Reviewer: ` opencode:acme/third `.");
+      });
+
+      it("counts a review stored as cursor and names it Grok Build", async () => {
+        await reviewBranch([], { backend: "cursor", model: "grok-4.7" });
+        await publish();
+        expect((await comments())[0]?.body).toContain(
+          `reviewed this branch at \`${head.slice(0, 7)}\`: no warnings or errors. Reviewer: \` grok-build:grok-4.7 \`.`,
+        );
       });
 
       it("says when the review settings changed after it", async () => {

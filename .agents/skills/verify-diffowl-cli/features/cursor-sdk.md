@@ -13,11 +13,11 @@ state, Node version, platform, SDK version, and SHA-256 of `dist/cli.js` and
 from a disposable Git repository with hooks disabled. Record fixture ownership.
 
 Use an existing official SDK login or an explicitly supplied `CURSOR_API_KEY`.
-`cursor status` must report its source without displaying credentials; `cursor
-models` supplies account-specific model IDs. Record the chosen model and the
+`grok-build status` must report its source without displaying credentials;
+`grok-build models` supplies account-specific model IDs. Record the chosen model and the
 effective model from review output. Do not record credential contents.
 
-`cursor login` is an interactive prerequisite, not a disposable fixture action:
+`grok-build login` is an interactive prerequisite, not a disposable fixture action:
 it creates a named key in the account's SDK credential store. Run it only when
 the user intends to sign in; reuse an existing login otherwise.
 
@@ -32,12 +32,12 @@ DiffOwl's own runtime state.
 Run the built CLI:
 
 ```sh
-node /absolute/build/dist/cli.js review --staged --backend cursor \
+node /absolute/build/dist/cli.js review --staged --backend grok-build \
   --model ACCOUNT_MODEL --format json --fail-on-findings
 ```
 
-Require valid structured output, the expected finding location, Cursor backend
-and observed effective model, and expected exit 1 for findings. Inspect the
+Require valid structured output, the expected finding location, backend `cursor`
+(the stored ID) and observed effective model, and expected exit 1 for findings. Inspect the
 stored review and `findings list --format json`, then repeat the snapshot.
 Require identical fixture state and no hook sentinel. Preserve command, output,
 timing, snapshots, and an exact-target machine-readable receipt.

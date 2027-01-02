@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReviewBackendSchema } from "../review/backend-selection.js";
 import type { SqliteDatabase } from "./sqlite.js";
 import { getReviewOperationById } from "./repositories/review-operations.js";
 import { getReviewExecutionById } from "./repositories/review-executions.js";
@@ -26,8 +27,10 @@ const CoverageRowSchema = z.object({
   published: z.union([z.literal(0), z.literal(1)]),
   skippedReason: z.string().nullable(),
   outcome: z.string().nullable(),
-  /** `backend:model`, or null when no reviewer ran or an old execution did not record it. */
-  reviewer: z.string().nullable(),
+  /** Null when no reviewer ran or an old execution did not record it. */
+  backend: ReviewBackendSchema.nullable(),
+  /** The model that the backend reported, or else the one it was asked for. */
+  model: z.string().nullable(),
 });
 export type CoverageReview = z.output<typeof CoverageRowSchema> & {
   contextManifest: ReviewContextManifest | null;
@@ -105,7 +108,7 @@ export function readCoverageReviews(db: SqliteDatabase): CoverageReview[] {
     c.untracked_actionable_count AS untrackedActionableCount,
     (c.review_id IS NOT NULL OR r.report_path IS NOT NULL) AS published,
     r.skipped_reason AS skippedReason, e.terminal_outcome AS outcome,
-    e.backend || ':' || COALESCE(e.effective_model, e.requested_model) AS reviewer
+    e.backend, COALESCE(e.effective_model, e.requested_model) AS model
     FROM reviews r JOIN review_operations o ON o.id = r.operation_id
     LEFT JOIN review_coverage c ON c.review_id = r.id
     LEFT JOIN review_executions e ON e.id = r.source_execution_id
