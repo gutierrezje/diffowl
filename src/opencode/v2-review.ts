@@ -7,7 +7,6 @@ import type {
   V2Event,
 } from "@opencode/client";
 import { realpath } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { resolveReviewDocument } from "../review/document.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
@@ -27,6 +26,7 @@ import { createV2Client, reviewAgent, reviewPermissions } from "./v2-server.js";
 import type { V2Server } from "./server.js";
 
 const EVENT_TYPES = [
+  "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
   "session.text.delta",
@@ -131,15 +131,11 @@ export async function runV2Review(
     await send(user);
     onProgress?.({ type: "session", message: "Sent review prompt.", sessionId });
 
-    const monitor = monitorV2Events(iterator, client, session.id, eventSignal, onProgress);
-    // The monitor can fail before the first wait starts.
-    void monitor.catch(() => {});
     const resolved = await resolveReviewDocument({
       waitForCandidate: async () => {
-        const attempt = await Promise.race([
-          waitForV2Attempt(client, session.id, promptId, eventSignal),
-          monitor,
-        ]);
+        const attempt = await waitForV2Attempt(client, session.id, promptId, eventSignal, () =>
+          nextV2Success(iterator, client, session.id, eventSignal, onProgress),
+        );
         stopPrompt = undefined;
         if (attempt.kind === "failed")
           throw new Error(
@@ -245,13 +241,14 @@ function hasReadOnlyAgentPermissions(
   );
 }
 
-async function monitorV2Events(
+/** Handle the session's events until it succeeds. Throws if it fails or the stream ends. */
+async function nextV2Success(
   iterator: AsyncIterator<V2Event>,
   client: OpenCodeClient,
   sessionID: string,
   signal: AbortSignal,
   onProgress: ReviewOptions["onProgress"],
-): Promise<never> {
+): Promise<void> {
   while (true) {
     const event = await iterator.next();
     if (event.done) {
@@ -288,6 +285,8 @@ async function monitorV2Events(
         message: "Receiving OpenCode review.",
         characters: value.data.delta.length,
       });
+    } else if (value.type === "session.execution.succeeded") {
+      return;
     } else if (value.type === "session.execution.failed") {
       throw new Error(`OpenCode session failed: ${value.data.error.message}`);
     } else if (value.type === "session.execution.interrupted") {
@@ -296,20 +295,20 @@ async function monitorV2Events(
   }
 }
 
+// The event stream reports completion. OpenCode's blocking wait endpoint would hold one request
+// open for the whole review, and the HTTP client ends a request without headers after five minutes.
 async function waitForV2Attempt(
   client: OpenCodeClient,
   sessionID: string,
   promptID: string,
   signal: AbortSignal,
+  nextSuccess: () => Promise<void>,
 ) {
-  let interval = 100;
   while (true) {
-    await client.experimental.session.wait({ sessionID }, { signal });
     const attempt = inspectV2Attempt(await readV2Messages(client, sessionID, signal), promptID);
     if (attempt.kind !== "pending") return attempt;
-    // The idle record may be committed just after the wait endpoint returns.
-    await delay(interval, undefined, { signal });
-    interval = Math.min(interval * 2, 1000);
+    // The stream buffers events, so a success during the read above is not missed.
+    await nextSuccess();
   }
 }
 

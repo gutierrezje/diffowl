@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -29,6 +29,7 @@ import {
   type AntigravityCommand,
   antigravityEnvironment,
   createAntigravityWorkspace,
+  ISOLATES_PROFILE,
   MISSING_EXECUTABLE,
   removeAntigravityWorkspace,
   runCommand,
@@ -200,9 +201,9 @@ async function executeReview(
   const prompts = resolveReviewPrompts({ ...input.review, documentMode: "native-json" });
   if (prompts.user.length > REVIEW_INPUT_LIMIT_CHARS)
     throw new ReviewInputTooLargeError(prompts.user.length, REVIEW_INPUT_LIMIT_CHARS);
-  const windows = process.platform === "win32";
   let env = antigravityEnvironment(options.command?.env);
-  if (!windows) await checkGlobalCustomizations(env["HOME"] || homedir());
+  const userHome = env["HOME"] || homedir();
+  if (!ISOLATES_PROFILE) await checkGlobalCustomizations(userHome);
   signal.throwIfAborted();
   const explore = await prepareExploration(input, signal);
   // A commit or branch review reads a separate checkout of the snapshot's repository.
@@ -213,10 +214,11 @@ async function executeReview(
   let result: Awaited<ReturnType<ReviewExecutor["execute"]>>;
   try {
     let cwd = await realpath(directory);
-    if (windows) {
+    if (ISOLATES_PROFILE) {
       const home = join(cwd, "home");
       env = antigravityEnvironment({ ...options.command?.env, HOME: home, USERPROFILE: home });
       cwd = await isolateWorkspace(cwd, home);
+      if (process.platform === "darwin") await linkKeychains(userHome, home);
     }
     const login = await runCommand(options.command, ["login", "--status"], cwd, env, signal);
     await checkWorkspace(cwd);
@@ -427,7 +429,7 @@ async function runAttempt(
 async function checkWorkspace(cwd: string, instructions?: string): Promise<void> {
   const changed = new Error("Antigravity temporary workspace changed during review.");
   if (!(await lstat(cwd)).isDirectory()) throw changed;
-  if (process.platform === "win32") {
+  if (ISOLATES_PROFILE) {
     // The CLI also loads from the directories that isolateWorkspace prepared around this one.
     const root = dirname(cwd);
     const git = join(root, ".git");
@@ -465,7 +467,7 @@ async function hasContents(path: string, contents: string): Promise<boolean> {
 
 /**
  * Gives the CLI an empty profile, and a directory where it finds none of the user's
- * customizations. On Windows it stays signed in without the user's profile.
+ * customizations.
  */
 async function isolateWorkspace(root: string, home: string): Promise<string> {
   // The CLI searches parent directories up to the root of the Git repository around it. It
@@ -477,6 +479,15 @@ async function isolateWorkspace(root: string, home: string): Promise<string> {
   const workspace = join(root, "work");
   await mkdir(workspace);
   return workspace;
+}
+
+/**
+ * Keeps the CLI signed in with an empty profile. macOS looks for the login keychain, where the CLI
+ * stores its sign-in, under HOME. Windows finds the sign-in without the profile.
+ */
+async function linkKeychains(userHome: string, home: string): Promise<void> {
+  await mkdir(join(home, "Library"));
+  await symlink(join(userHome, "Library", "Keychains"), join(home, "Library", "Keychains"));
 }
 
 async function hasOnly(path: string, directories: string[], files: string[]): Promise<boolean> {

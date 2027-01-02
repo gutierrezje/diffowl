@@ -21,6 +21,9 @@ import * as windowsJob from "./windows-job.js";
 const fixture = fileURLToPath(new URL("./fixtures/mock-agy.mjs", import.meta.url));
 const roots: string[] = [];
 const WINDOWS = process.platform === "win32";
+const MACOS = process.platform === "darwin";
+// Elsewhere, DiffOwl checks the user's own profile and refuses customizations.
+const ISOLATED = WINDOWS || MACOS;
 const temporaryRoot = tmpdir();
 // Starting processes is slower on Windows.
 const LONG_TEST_MS = WINDOWS ? 120_000 : 20_000;
@@ -68,9 +71,10 @@ describe("Antigravity review executor", () => {
     const setup = await repository();
     vi.stubEnv("DIFFOWL_ANTIGRAVITY_EXECUTABLE", process.execPath);
     expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
-    // Only macOS and Linux refuse a temporary directory because of what surrounds it.
+    // Only Linux refuses a temporary directory because of what surrounds it.
     setTemporaryRoot(setup.directory);
-    if (WINDOWS) expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
+    if (ISOLATED)
+      expect(await runtime.getInstalledAntigravityVersion()).toBe(process.versions.node);
     else
       await expect(runtime.getInstalledAntigravityVersion()).rejects.toThrow(
         "outside any Git worktree",
@@ -418,12 +422,14 @@ describe("Antigravity review executor", () => {
     LONG_TEST_MS,
   );
 
-  it.runIf(WINDOWS)("keeps the user's customizations away from the CLI on Windows", async () => {
+  it.runIf(ISOLATED)("keeps the user's customizations away from the CLI", async () => {
     const setup = await repository();
     const evidence = join(setup.root, "request.json");
     // The temporary directory is usually inside the profile on Windows.
     setTemporaryRoot(setup.home);
     await mkdir(join(setup.home, ".agents", "skills", "synthetic"), { recursive: true });
+    await mkdir(join(setup.home, ".gemini", "config"), { recursive: true });
+    await writeFile(join(setup.home, ".gemini", "config", "mcp_config.json"), "synthetic\n");
     await writeFile(join(setup.home, "AGENTS.md"), "synthetic instructions\n");
     await execa("git", ["init", "-q"], { cwd: setup.home });
     await run(setup, "success", { MOCK_AGY_EVIDENCE: evidence });
@@ -432,10 +438,29 @@ describe("Antigravity review executor", () => {
     expect(resolve(root)).toBe(dirname(cwd));
     expect(home).toBe(join(dirname(cwd), "home"));
     await expect(stat(dirname(cwd))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readdir(setup.home)).toEqual([".agents", ".git", "AGENTS.md"]);
+    expect(await readdir(setup.home)).toEqual([".agents", ".gemini", ".git", "AGENTS.md"]);
   });
 
-  it.skipIf(WINDOWS)(
+  it.runIf(MACOS)(
+    "keeps the macOS sign-in available and leaves the keychain in place",
+    async () => {
+      const setup = await repository();
+      const evidence = join(setup.root, "request.json");
+      const keychains = join(setup.home, "Library", "Keychains");
+      await mkdir(keychains, { recursive: true });
+      await writeFile(join(keychains, "login.keychain-db"), "synthetic keychain");
+      await run(setup, "success", { MOCK_AGY_EVIDENCE: evidence });
+      const request = JSON.parse(await readFile(evidence, "utf8"));
+      expect(request.home).not.toBe(setup.home);
+      expect(request.keychains).toEqual(["login.keychain-db"]);
+      // Removing the temporary profile must not follow the link to the user's keychains.
+      expect(await readFile(join(keychains, "login.keychain-db"), "utf8")).toBe(
+        "synthetic keychain",
+      );
+    },
+  );
+
+  it.skipIf(ISOLATED)(
     "refuses global hooks, plugins, or MCP configuration without reading or changing it",
     async () => {
       const setup = await repository();
@@ -448,7 +473,7 @@ describe("Antigravity review executor", () => {
     },
   );
 
-  it.skipIf(WINDOWS)("refuses customizations loaded from global discovery manifests", async () => {
+  it.skipIf(ISOLATED)("refuses customizations loaded from global discovery manifests", async () => {
     const setup = await repository();
     const config = join(setup.home, ".gemini", "config");
     await mkdir(config, { recursive: true });
@@ -472,7 +497,7 @@ describe("Antigravity review executor", () => {
     );
   });
 
-  it.runIf(WINDOWS).each(["parent-write", "boundary-move", "boundary-change", "profile-write"])(
+  it.runIf(ISOLATED).each(["parent-write", "boundary-move", "boundary-change", "profile-write"])(
     "refuses a %s that could let customizations in",
     async (mode) => {
       const setup = await repository();
@@ -480,7 +505,7 @@ describe("Antigravity review executor", () => {
     },
   );
 
-  it.skipIf(WINDOWS)("refuses a temporary workspace under inherited instructions", async () => {
+  it.skipIf(ISOLATED)("refuses a temporary workspace under inherited instructions", async () => {
     const setup = await repository();
     const otherCheckout = join(setup.root, "original");
     await mkdir(otherCheckout);

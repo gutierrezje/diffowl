@@ -7,7 +7,7 @@ import {
   resolveDefaultBranchRef,
   withScratchObjectStore,
 } from "../git/diff.js";
-import { isAncestor } from "../git/reachability.js";
+import { containsCommit, isAncestor } from "../git/reachability.js";
 import { resolveSharedDiffOwlDir } from "../git/state-root.js";
 import {
   readPreExistingFinding,
@@ -19,15 +19,18 @@ import {
 import type { FindingActor, FindingStatus, ReviewSeverity } from "../state/types.js";
 import { readStateSnapshot } from "../state/read-snapshot.js";
 import { type CoverageReview, readReadinessEvidence } from "../state/readiness-evidence.js";
-import {
-  ALL_FILES_EXCLUDED,
-  blockingContextDegradations,
-  readReviewCheckout,
-  reviewPolicySha256,
-} from "./coverage.js";
+import { blockingContextDegradations, readReviewCheckout, reviewPolicySha256 } from "./coverage.js";
 import { readReadinessQueue } from "./readiness-runtime.js";
 import { isProcessLeaseAlive } from "../state/process-lease.js";
 import { isPolicyChangeAcknowledged } from "../state/policy-acknowledgements.js";
+import {
+  isFinishedReview,
+  listCommits,
+  isRetried,
+  latestReports,
+  matchBranchReviews,
+  type BranchReviews,
+} from "./branch-reviews.js";
 import { matchRewrittenHistory } from "./rewritten-history.js";
 import { policyAcceptCommand, readBasePolicy } from "./policy-change.js";
 import {
@@ -89,6 +92,16 @@ export interface ReadinessResult {
     checkpoint_review_id: string | null;
     repair_review_ids: string[];
     uncovered_commits: string[];
+    /**
+     * What the checkpoint read, when the base has moved, the branch has taken in newer base code,
+     * or the commit was replaced. In the first two cases, that review did not read the newer base
+     * code.
+     */
+    replayed_from?: {
+      base_commit: string | null;
+      merge_base_commit: string;
+      head_commit: string;
+    };
   };
   blockers: Record<BlockingStatus | "untracked", number>;
   blocking_findings: { id: string; status: BlockingStatus; review_id: string }[];
@@ -107,7 +120,7 @@ export interface BranchEvidence {
     reviewers: string[];
     /** True when the settings excluded every changed file, so no review read anything. */
     readNothing: boolean;
-    /** False when readiness needs a review against another base commit. */
+    /** False when no review compared the branch with the base's current commit. */
     currentBase: boolean;
     /** False when DiffOwl's settings or review rules changed after it. */
     currentPolicy: boolean;
@@ -209,20 +222,7 @@ async function inspectReadiness(options: ReadinessOptions) {
     const config = await loadConfigFromRoot(options.projectRoot);
     const policy = reviewPolicySha256(config, options.depth ?? config.context.depth);
     result.policy_sha256 = policy;
-    const { stdout: history } = await execa(
-      "git",
-      ["rev-list", "--parents", `${mergeBase}..${head}`],
-      { cwd: options.projectRoot },
-    );
-    const ancestry = new Map(
-      history
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          const [commit, ...commitParents] = line.split(" ");
-          return [commit!, commitParents] as const;
-        }),
-    );
+    const ancestry = await listCommits(options.projectRoot, { from: mergeBase, to: head });
     const parents = new Map<string, string | null>();
     let cursor: string | null = head;
     while (cursor !== null && ancestry.has(cursor)) {
@@ -230,10 +230,12 @@ async function inspectReadiness(options: ReadinessOptions) {
       parents.set(cursor, parent);
       cursor = parent;
     }
-    const inHistory = (commit: string) => ancestry.has(commit) || commit === head;
+    const onBranch = (commit: string) => ancestry.has(commit) || commit === head;
+    const { reviewFileFilter } = await import("./context.js");
+    const includes = reviewFileFilter(config);
     const rewritten = matchRewrittenHistory(options.projectRoot, target);
-    /** Findings that only a rewritten commit's review reported. */
-    let carried: { id: string; headCommit: string }[] = [];
+    /** Blocking findings whose latest relevant report is about a commit that left the history. */
+    const replacedReports: { id: string; headCommit: string }[] = [];
     const stateDir = await resolveSharedDiffOwlDir(options.projectRoot);
     const basePolicy = await readBasePolicy(options.cwd ?? options.projectRoot, mergeBase);
     if (basePolicy.sha256 !== policy) {
@@ -249,126 +251,150 @@ async function inspectReadiness(options: ReadinessOptions) {
     const blocking: ReadinessResult["blocking_findings"] = [];
     const verifiedFindings: PreExistingFinding[] = [];
     const branchFindings: BranchFinding[] = [];
-    const evidence = await readStateSnapshot(
-      stateDir,
-      readReadinessEvidence,
-      async ({ findings }) => {
-        // Newest first, so a later review of the same commit replaces an earlier report.
-        const reports = new Set<string>();
-        const committed = findings.flatMap(({ headCommit, ...finding }) => {
-          const report = `${finding.id} ${headCommit}`;
-          if (finding.targetKind === "staged" || headCommit === null || reports.has(report))
-            return [];
-          reports.add(report);
-          return [{ ...finding, headCommit }];
-        });
-        const reported = new Map(
-          committed
-            .filter(({ headCommit }) => inHistory(headCommit))
-            .reverse()
-            .map((finding) => [finding.id, finding]),
+    let branchReviews: BranchReviews = {
+      standing: [],
+      own: new Set(),
+      attempts: new Map(),
+      locate: (commit) => (onBranch(commit) ? commit : null),
+      locateAttempt: (commit) => (onBranch(commit) ? commit : null),
+      withheld: null,
+      replayFailure: null,
+    };
+    const locate = (commit: string) => branchReviews.locate(commit);
+    const evidence = await readStateSnapshot(stateDir, readReadinessEvidence, async (snapshot) => {
+      const { findings } = snapshot;
+      branchReviews = await matchBranchReviews(
+        options.projectRoot,
+        snapshot,
+        { base, mergeBase, head, ancestry, chain: [...parents.keys()] },
+        {
+          policy,
+          includes,
+          queue,
+          current: rewritten,
+        },
+      );
+      const latest = latestReports(findings);
+      const current = new Map(
+        latest
+          .filter(({ headCommit }) => onBranch(headCommit))
+          .reverse()
+          .map((finding) => [finding.id, finding]),
+      );
+      const committed = latest.filter((finding) => {
+        if (onBranch(finding.headCommit)) return true;
+        // Only an unresolved concern follows the branch from a commit that it replaced.
+        if (finding.status === "fixed" || finding.status === "dismissed") return false;
+        // A report on the current history stands, unless a later one raised it from informational.
+        const own = current.get(finding.id);
+        return (
+          own === undefined ||
+          (own.severity === "info" && own.observationId < finding.observationId)
         );
-        // A rewrite removes the reviewed commit from the history, not the defect from the code.
-        carried = await rewritten.selectFindings(
-          committed.filter((finding) => {
-            if (finding.severity === "info") return false;
-            if (finding.status === "fixed" || finding.status === "dismissed") return false;
-            // The history's own report stands, unless a later one raised it from informational.
-            const own = reported.get(finding.id);
-            return (
-              own === undefined ||
-              (own.severity === "info" && own.observationId < finding.observationId)
-            );
-          }),
+      });
+      const reported = new Map(
+        committed
+          .filter(({ headCommit }) => locate(headCommit) !== null)
+          .reverse()
+          .map((finding) => [finding.id, finding]),
+      );
+      // A rewrite removes the reviewed commit from the history, not the defect from the code.
+      // When no review still stands for that commit, only the code can tell whose finding it is.
+      const unplaced = committed.filter((finding) => {
+        if (finding.severity === "info") return false;
+        if (finding.status === "fixed" || finding.status === "dismissed") return false;
+        // A located report stands, unless a later one raised it from informational.
+        const own = reported.get(finding.id);
+        return (
+          own === undefined ||
+          (own.severity === "info" && own.observationId < finding.observationId)
         );
-        const seen = new Set<string>();
-        for (const finding of committed) {
-          if (seen.has(finding.id) || !(inHistory(finding.headCommit) || carried.includes(finding)))
-            continue;
-          seen.add(finding.id);
-          if (finding.severity === "info") continue;
-          const branchFinding: BranchFinding = {
-            id: finding.id,
-            disposition: finding.status,
-            severity: finding.severity,
-            title: finding.title,
-            file: finding.file,
-            line: finding.line,
-            dispositionReason:
-              finding.status === "dismissed" || finding.status === "deferred"
-                ? finding.statusReason
-                : null,
-          };
-          branchFindings.push(branchFinding);
-          if (finding.status === "fixed" || finding.status === "dismissed") continue;
-          if (finding.status !== "regressed") {
-            const scope: VerificationScope = {
-              id: finding.id,
-              status: finding.status,
-              review_id: finding.reviewId,
-              observation_id: finding.observationId,
-              event_id: finding.eventId,
-              ...target,
-              policy_sha256: policy,
-            };
-            candidates.set(finding.id, scope);
-            const verified = await readPreExistingFinding(stateDir, scope);
-            if (verified) {
-              verifiedFindings.push(verified);
-              branchFinding.disposition = "pre-existing";
-              continue;
-            }
-          }
-          blocking.push({
+      });
+      const carried = new Set(await rewritten.selectFindings(unplaced));
+      const seen = new Set<string>();
+      for (const finding of committed) {
+        if (seen.has(finding.id) || (locate(finding.headCommit) === null && !carried.has(finding)))
+          continue;
+        seen.add(finding.id);
+        if (finding.severity === "info") continue;
+        const branchFinding: BranchFinding = {
+          id: finding.id,
+          disposition: finding.status,
+          severity: finding.severity,
+          title: finding.title,
+          file: finding.file,
+          line: finding.line,
+          dispositionReason:
+            finding.status === "dismissed" || finding.status === "deferred"
+              ? finding.statusReason
+              : null,
+        };
+        branchFindings.push(branchFinding);
+        if (finding.status === "fixed" || finding.status === "dismissed") continue;
+        if (finding.status !== "regressed") {
+          const scope: VerificationScope = {
             id: finding.id,
             status: finding.status,
             review_id: finding.reviewId,
-          });
+            observation_id: finding.observationId,
+            event_id: finding.eventId,
+            ...target,
+            policy_sha256: policy,
+          };
+          candidates.set(finding.id, scope);
+          const verified = await readPreExistingFinding(stateDir, scope);
+          if (verified) {
+            verifiedFindings.push(verified);
+            branchFinding.disposition = "pre-existing";
+            continue;
+          }
         }
-      },
-    );
+        blocking.push({
+          id: finding.id,
+          status: finding.status,
+          review_id: finding.reviewId,
+        });
+        if (!onBranch(finding.headCommit)) replacedReports.push(finding);
+      }
+    });
     result.blocking_findings = blocking;
     for (const finding of blocking) result.blockers[finding.status]++;
     if (verifiedFindings.length > 0) result.pre_existing_findings = verifiedFindings;
     const reviews = evidence?.reviews ?? [];
     const merges = await classifyMerges(options.projectRoot, ancestry, parents, base);
-    const forwardBases =
-      mergeBase === base
-        ? await findForwardBases(options.projectRoot, reviews, parents, head, base)
-        : new Set<string>();
-    const selected = selectCoverage(reviews, policy, result.target, parents, merges, forwardBases);
+    const { standing } = branchReviews;
+    const selected = selectCoverage(reviews, policy, target, parents, merges, branchReviews);
     result.coverage = selected.coverage;
     let reason: ReadinessReason = selected.reason;
     let coverageDiagnostic: string | null = null;
-    const valid = selected.valid;
     let carriedUntracked = 0;
     for (const review of reviews) {
       const count = review.untrackedActionableCount ?? 0;
       if (count === 0 || review.headCommit === null) continue;
-      if (!inHistory(review.headCommit)) {
-        const { reviewFileFilter } = await import("./context.js");
+      if (!onBranch(review.headCommit)) {
         const from = review.mergeBaseCommit ?? review.baseCommit;
-        const includes = reviewFileFilter(config);
-        if (!(await rewritten.keepsWholeChange(from, review.headCommit, includes))) continue;
+        if (
+          locate(review.headCommit) === null &&
+          !(await rewritten.keepsWholeChange(from, review.headCommit, includes))
+        )
+          continue;
         carriedUntracked += count;
       }
       result.blockers.untracked += count;
     }
     let pending = false;
     let failure: ReadinessFailure | null = null;
-    const compatible = valid.filter((review) =>
-      review.targetKind === "base"
-        ? review.baseCommit === base && review.mergeBaseCommit === mergeBase
-        : review.headCommit !== null && review.baseCommit === ancestry.get(review.headCommit)?.[0],
-    );
-    const superseded = (commit: string, createdAt: string, branchReview = false) =>
-      compatible.some(
-        (review) =>
-          review.createdAt >= createdAt &&
-          (review.targetKind === "base"
-            ? containsCommit(ancestry, commit, review.headCommit)
-            : !branchReview && review.headCommit === commit),
-      );
+    /**
+     * Whether a later review covers where an attempt is, or repeats the review of its commit or of
+     * the commit that replaced it.
+     */
+    const superseded = (located: string, createdAt: string, commit: string | null) =>
+      standing.some(
+        ({ review, commit: reached }) =>
+          review.createdAt >= createdAt && containsCommit(ancestry, located, reached),
+      ) ||
+      (commit !== null &&
+        [commit, located].some((target) => isRetried(reviews, policy, target, createdAt)));
     // A commit is covered when the checkpoint reached it, when it is on the chain, or when a merge
     // on the chain brought it in: reachable from the merge but not from its first parent.
     const { chain } = selected;
@@ -390,37 +416,23 @@ async function inspectReadiness(options: ReadinessOptions) {
             !containsCommit(ancestry, commit, parents.get(merge) ?? null),
         ));
     for (const execution of evidence?.executions ?? []) {
-      const commit = execution.input.headCommit;
-      if (
-        execution.input.targetKind === "staged" ||
-        commit === null ||
-        (!ancestry.has(commit) && commit !== head)
-      )
-        continue;
-      if (execution.input.targetKind === "base" && execution.input.baseCommit !== base) continue;
+      const located = branchReviews.attempts.get(execution.id);
+      if (located === undefined) continue;
+      const attempted = execution.input.headCommit ?? located;
+      const commit = execution.input.targetKind === "base" ? null : attempted;
       // A clean merge of the base needs no review, so an old attempt at it cannot block.
-      if (execution.input.targetKind !== "base" && merges.get(commit)?.kind === "clean-base")
-        continue;
+      if (commit !== null && merges.get(commit)?.kind === "clean-base") continue;
       if (execution.outcome === "running") {
         if (execution.ownerLease !== null && (await isProcessLeaseAlive(execution.ownerLease)))
           pending = true;
         else {
-          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
+          failure = chooseReadinessFailure(failure, executionFailure(execution, attempted));
         }
       } else {
-        const replaced = superseded(
-          commit,
-          execution.createdAt,
-          execution.input.targetKind === "base",
-        );
-        if (replaced) continue;
-        if (execution.outcome !== "completed") {
-          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
-          continue;
-        }
+        if (superseded(located, execution.createdAt, commit)) continue;
         const publication = reviews.find((review) => review.sourceExecutionId === execution.id);
-        if (publication === undefined || publication.published !== 1) {
-          failure = chooseReadinessFailure(failure, executionFailure(execution, commit));
+        if (execution.outcome !== "completed" || publication?.published !== 1) {
+          failure = chooseReadinessFailure(failure, executionFailure(execution, attempted));
           continue;
         }
         // Another policy or unverified input only voids this publication's coverage claim; its
@@ -428,7 +440,7 @@ async function inspectReadiness(options: ReadinessOptions) {
         // the same commit supplies the claim, in whichever order the reviews finished, e.g. a late
         // hook review after a rebase (#258). Without a coverage row (before schema 8) nothing
         // accounts for its untracked findings, so it cannot be set aside.
-        if (publication.untrackedActionableCount !== null && covered(commit)) continue;
+        if (publication.untrackedActionableCount !== null && covered(located)) continue;
         if (publication.policySha256 !== policy) {
           if (reason !== "incomplete-coverage") reason = "incompatible-policy";
         } else if (publication.inputVerified !== 1) {
@@ -444,10 +456,13 @@ async function inspectReadiness(options: ReadinessOptions) {
       throw new Error("Review queue changed during the readiness query. Query again.");
     }
     for (const queuedFailure of queue.failed) {
-      if (!ancestry.has(queuedFailure.commit) && queuedFailure.commit !== head) continue;
+      const located = branchReviews.locateAttempt(queuedFailure.commit);
+      if (located === null) continue;
       if (merges.get(queuedFailure.commit)?.kind === "clean-base") continue;
-      if (superseded(queuedFailure.commit, queuedFailure.timestamp)) pending = true;
-      else {
+      if (superseded(located, queuedFailure.timestamp, queuedFailure.commit)) {
+        // Its marker still waits for the hook, which matters only for a commit of this branch.
+        if (onBranch(queuedFailure.commit)) pending = true;
+      } else {
         reason = "review-failed";
         failure = chooseReadinessFailure(
           failure,
@@ -455,7 +470,7 @@ async function inspectReadiness(options: ReadinessOptions) {
         );
       }
     }
-    if (pending || queue.pending.some((commit) => ancestry.has(commit) || commit === head))
+    if (pending || queue.pending.some((commit) => branchReviews.locateAttempt(commit) !== null))
       reason = "review-pending";
     const after = await readReviewCheckout(options.projectRoot);
     const baseAfter = await resolveCommitRef(
@@ -474,15 +489,14 @@ async function inspectReadiness(options: ReadinessOptions) {
     result.failure = reason === "review-failed" ? failure : null;
     result.diagnostic =
       reason === "review-failed" && failure !== null
-        ? describeReadinessFailure(failure)
+        ? describeFailure(failure, onBranch(failure.target.head_commit))
         : reason === "incomplete-coverage"
           ? (coverageDiagnostic ?? selected.diagnostic)
-          : reason === "finding-blocked"
-            ? describeCarriedBlockers(
-                carried.filter(({ id }) => blocking.some((finding) => finding.id === id)),
-                carriedUntracked,
-              )
-            : null;
+          : reason === "incompatible-lineage" || reason === "stale-coverage"
+            ? selected.diagnostic
+            : reason === "finding-blocked"
+              ? describeCarriedBlockers(replacedReports, carriedUntracked)
+              : null;
     if (reason === "ready" && result.policy_change !== null && !result.policy_change.acknowledged) {
       reason = "policy-changed-on-branch";
       result.diagnostic = describePolicyChange(
@@ -501,7 +515,7 @@ async function inspectReadiness(options: ReadinessOptions) {
               ancestry,
               parents,
               merges,
-              forwardBases,
+              branchReviews.own,
             )
           : {
               unreviewedCommits: result.coverage.uncovered_commits,
@@ -509,7 +523,7 @@ async function inspectReadiness(options: ReadinessOptions) {
                 result.coverage.checkpoint_review_id,
                 ...result.coverage.repair_review_ids,
               ]),
-              currentBase: true,
+              currentBase: chain.currentBase,
               currentPolicy: true,
             },
       findings: branchFindings,
@@ -582,98 +596,67 @@ async function classifyMerge(
   }
 }
 
-/** Checkpoint bases on this branch that the current base descends from. */
-async function findForwardBases(
-  cwd: string,
-  reviews: CoverageReview[],
-  parents: Map<string, string | null>,
-  head: string,
-  base: string,
-): Promise<Set<string>> {
-  const candidates = new Set(
-    reviews
-      .filter(
-        (review) =>
-          review.targetKind === "base" &&
-          review.baseCommit !== null &&
-          review.headCommit !== null &&
-          (parents.has(review.headCommit) || review.headCommit === head),
-      )
-      .map((review) => review.baseCommit!),
-  );
-  const forward = await Promise.all(
-    [...candidates].map(async (candidate) =>
-      candidate === base || (await isAncestor(cwd, candidate, base)) ? candidate : undefined,
-    ),
-  );
-  return new Set(forward.filter((candidate) => candidate !== undefined));
-}
-
 function selectCoverage(
   reviews: CoverageReview[],
   policy: string,
   target: NonNullable<ReadinessResult["target"]>,
   parents: Map<string, string | null>,
   merges: Map<string, MergeCoverage>,
-  forwardBases: Set<string>,
+  { standing, own, withheld, replayFailure }: BranchReviews,
 ) {
   let coverage: ReadinessResult["coverage"] = {
     checkpoint_review_id: null,
     repair_review_ids: [],
     uncovered_commits: [],
   };
-  // The selected checkpoint's head and the first-parent commits after it that its chain covers:
-  // repairs and clean base merges.
-  let chain: { checkpointHead: string; commits: Set<string> } | null = null;
+  // Where the selected checkpoint stands and the first-parent commits after it that its chain
+  // covers: repairs and clean base merges.
+  let chain: { checkpointHead: string; commits: Set<string>; currentBase: boolean } | null = null;
   const { base_commit: base, merge_base_commit: mergeBase, head_commit: head } = target;
   const valid = reviews.filter(
     (review) => review.policySha256 === policy && isFinishedReview(review),
   );
-  const branchReviews = valid.filter(
-    (review) =>
-      review.targetKind === "base" &&
-      review.headCommit !== null &&
-      (parents.has(review.headCommit) || review.headCommit === head) &&
-      ((review.baseCommit === base && review.mergeBaseCommit === mergeBase) ||
-        // A checkpoint against an older base carries over once the branch has merged the
-        // current base; the walk below still requires coverage of every merge on the way.
-        (mergeBase === base && review.baseCommit !== null && forwardBases.has(review.baseCommit))),
-  );
   let blockingMerge: { commit: string; cause: string } | null = null;
   let reason: ReadinessReason = reviews.length === 0 ? "missing-review" : "incomplete-coverage";
   let diagnostic: string | null = null;
-  const allBranchReviews = reviews.filter((review) => review.targetKind === "base");
-  if (allBranchReviews.length > 0) {
-    const exactBranchReviews = allBranchReviews.filter(
-      (review) =>
-        review.baseCommit === base &&
-        review.mergeBaseCommit === mergeBase &&
-        review.headCommit !== null &&
-        (parents.has(review.headCommit) || review.headCommit === head),
-    );
-    const incomplete = exactBranchReviews.find((review) => isIncompleteCoverage(review, policy));
-    reason = exactBranchReviews.length > 0 ? "incompatible-policy" : "incompatible-lineage";
+  if (reviews.some((review) => review.targetKind === "base")) {
+    reason = own.size > 0 && withheld === null ? "incompatible-policy" : "incompatible-lineage";
+    if (own.size === 0 && replayFailure !== null) {
+      diagnostic = `DiffOwl could not check whether an earlier review still covers this branch: ${replayFailure}. That check needs Git 2.40 or later.`;
+    }
+    const incomplete = [...own].find((review) => isIncompleteCoverage(review, policy));
     if (incomplete !== undefined) {
       reason = "incomplete-coverage";
       diagnostic = describeIncompleteCoverage(incomplete);
     }
   }
-  for (const checkpoint of branchReviews) {
-    const walk = walkToCheckpoint(head, checkpoint.headCommit!, valid, parents, merges);
-    if (walk.blockedBy !== null) blockingMerge ??= walk.blockedBy;
-    const carried = checkpoint.baseCommit !== base || checkpoint.mergeBaseCommit !== mergeBase;
-    // A moved base carries a checkpoint only through a merge of exactly that base.
-    if (walk.blockedBy !== null || (carried && !walk.mergedBase)) continue;
+  for (const { review, range, commit, replaced } of standing) {
+    const walk = walkToCheckpoint(head, commit, valid, parents, merges);
+    if (walk.blockedBy !== null) {
+      blockingMerge ??= walk.blockedBy;
+      continue;
+    }
     if (
       coverage.checkpoint_review_id === null ||
       walk.uncovered.length < coverage.uncovered_commits.length
     ) {
       coverage = {
-        checkpoint_review_id: checkpoint.id,
+        checkpoint_review_id: review.id,
         repair_review_ids: walk.repairs,
         uncovered_commits: walk.uncovered,
+        ...((review.baseCommit !== base || range.from !== mergeBase || replaced) && {
+          replayed_from: {
+            base_commit: review.baseCommit,
+            merge_base_commit: range.from,
+            head_commit: range.to,
+          },
+        }),
       };
-      chain = { checkpointHead: checkpoint.headCommit!, commits: new Set(walk.covered) };
+      chain = {
+        checkpointHead: commit,
+        commits: new Set(walk.covered),
+        currentBase: review.baseCommit === base || walk.mergedBase,
+      };
       reason = walk.reached && walk.uncovered.length === 0 ? "ready" : "stale-coverage";
     }
     if (reason === "ready") break;
@@ -682,7 +665,10 @@ function selectCoverage(
     reason = "incomplete-coverage";
     diagnostic = `Merge ${blockingMerge.commit} cannot extend coverage because ${blockingMerge.cause}. A merge commit review covers only the merge's own changes, so run a full branch review.`;
   }
-  return { coverage, chain, reason, valid, diagnostic };
+  if (withheld !== null && reason !== "ready" && diagnostic === null) {
+    diagnostic = `An earlier review does not cover this commit, because ${withheld}. A new branch review settles it.`;
+  }
+  return { coverage, chain, reason, diagnostic };
 }
 
 interface CheckpointWalk {
@@ -755,7 +741,7 @@ function findLatestReview(
   ancestry: Map<string, readonly string[]>,
   parents: Map<string, string | null>,
   merges: Map<string, MergeCoverage>,
-  forwardBases: Set<string>,
+  own: Set<CoverageReview>,
 ): BranchEvidence["review"] {
   // A review that read nothing says nothing once the settings that excluded every file change.
   const finished = reviews.filter(
@@ -788,9 +774,7 @@ function findLatestReview(
       // A branch that has merged the base needs only that merge reviewed, which the walk counts.
       // Containing the base is not enough: a stacked branch does so without ever being compared
       // with it.
-      currentBase:
-        review.baseCommit === target.base_commit ||
-        (walk.mergedBase && review.baseCommit !== null && forwardBases.has(review.baseCommit)),
+      currentBase: review.baseCommit === target.base_commit || (walk.mergedBase && own.has(review)),
       currentPolicy: review.policySha256 === policy,
     };
   }
@@ -805,14 +789,6 @@ function describeReviews(reviews: CoverageReview[], ids: (string | null)[]) {
   return { readNothing: ran.length === 0, reviewers: [...reviewers] };
 }
 
-function isFinishedReview(review: CoverageReview): boolean {
-  return (
-    review.inputVerified === 1 &&
-    ((review.outcome === "completed" && review.skippedReason === null) ||
-      (review.sourceExecutionId === null && review.skippedReason === ALL_FILES_EXCLUDED))
-  );
-}
-
 function describeCarriedBlockers(
   findings: { id: string; headCommit: string }[],
   untracked: number,
@@ -824,6 +800,13 @@ function describeCarriedBlockers(
   return concerns.length === 0
     ? null
     : `Reviewed commits are no longer in this branch's history, but the branch still has the change they flagged: ${concerns.join(", ")}. A later review that omits a finding does not resolve it.`;
+}
+
+function describeFailure(failure: ReadinessFailure, onBranch: boolean): string {
+  const description = describeReadinessFailure(failure);
+  return onBranch
+    ? description
+    : `${description} This branch has replaced that commit. Run that review on the commit that replaced it, or run a new branch review.`;
 }
 
 function describePolicyChange(basePolicy: string, branchPolicy: string, command: string): string {
@@ -854,23 +837,6 @@ function describeIncompleteCoverage(review: CoverageReview): string {
         ? "captured context manifest unavailable"
         : "checkout or captured input was not verified";
   return `Review ${review.id} lacks required input coverage: ${missing}. Repair the input before retrying.`;
-}
-
-function containsCommit(
-  ancestry: Map<string, string[]>,
-  ancestor: string,
-  descendant: string | null,
-): boolean {
-  const pending = descendant === null ? [] : [descendant];
-  const visited = new Set<string>();
-  while (pending.length > 0) {
-    const commit = pending.pop()!;
-    if (commit === ancestor) return true;
-    if (visited.has(commit)) continue;
-    visited.add(commit);
-    pending.push(...(ancestry.get(commit) ?? []));
-  }
-  return false;
 }
 
 function withReason(result: ReadinessResult, reason: ReadinessReason): ReadinessResult {

@@ -132,7 +132,9 @@ describe("review readiness", () => {
       const evidence = await comparison();
       const options = { projectRoot: root, base: "main" };
       await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");
-      await git("commit", "--allow-empty", "-m", "repair");
+      await writeFile(join(root, "repair.ts"), "export const repair = 1;\n");
+      await git("add", "repair.ts");
+      await git("commit", "-m", "repair");
       expect(await getReadiness(options)).toMatchObject({ reason: "finding-blocked" });
       evidence.head.commit = await git("rev-parse", "HEAD");
       await verifyPreExistingFinding(options, evidence.finding_id, evidence, "agent");

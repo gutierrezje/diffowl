@@ -189,7 +189,7 @@ For consequential races or state machines, consider a small TLA+ model. State it
 ## Cursor Cloud specific instructions
 
 - The base env supplies Node `>=22.14.0` and pnpm; bootstrap with `pnpm install --frozen-lockfile`.
-- Full `diffowl review`/`eval` needs an external OpenCode provider (`npm i -g opencode-ai`, then authenticate). Offline surfaces (`hook`, `findings`, config, build/lint/test) run without it.
+- Full `diffowl review`/`eval` needs an external OpenCode provider (`npm i -g @opencode/cli`, then authenticate). Offline surfaces (`hook`, `findings`, config, build/lint/test) run without it.
 - `pnpm run test` creates hundreds of throwaway git repos and commits. When the global git config enables commit signing (Cursor Cloud sets `commit.gpgsign=true` with an SSH signing program), every test commit blocks on the signer and the suite times out. Run tests with signing disabled:
 
   ```bash

@@ -57,3 +57,33 @@ export async function isAncestor(
   if (result.exitCode === 1) return false;
   throw new Error(`git merge-base --is-ancestor failed: ${result.stderr}`.trim());
 }
+
+/** Whether `ancestor` is reachable from `descendant` through the parents listed in `ancestry`. */
+export function containsCommit(
+  ancestry: ReadonlyMap<string, readonly string[]>,
+  ancestor: string,
+  descendant: string | null,
+): boolean {
+  const pending = descendant === null ? [] : [descendant];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const commit = pending.pop()!;
+    if (commit === ancestor) return true;
+    if (visited.has(commit)) continue;
+    visited.add(commit);
+    pending.push(...(ancestry.get(commit) ?? []));
+  }
+  return false;
+}
+
+/** The merge base, or null when the commits share no history. Git must have both commits. */
+export async function findMergeBase(
+  cwd: string,
+  base: string,
+  commit: string,
+): Promise<string | null> {
+  const result = await execa("git", ["merge-base", base, commit], { cwd, reject: false });
+  if (result.exitCode === 0) return result.stdout.trim();
+  if (result.exitCode === 1) return null;
+  throw new Error(`git merge-base failed: ${result.stderr}`.trim());
+}

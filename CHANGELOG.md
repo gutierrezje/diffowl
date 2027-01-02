@@ -30,8 +30,23 @@ increments that may include backward-compatible features and fixes.
 - The pull request comment from `diffowl publish` now names the backend and model that
   reviewed the branch, and the commits that no current review covers.
 
+### Deprecated
+
+- OpenCode 1 support is deprecated, and an upcoming release will remove it. Reviews on
+  OpenCode 1 still work, but reviews, `diffowl backend`, and `diffowl server status` now ask
+  you to [upgrade to OpenCode 2](docs/how-to.md#upgrade-from-opencode-1). The setup guide
+  installs OpenCode 2.
+
 ### Changed
 
+- `diffowl readiness` no longer asks for a new branch review after a reword, squash,
+  clean rebase, or base move when the branch still makes exactly the change that was
+  reviewed. Unanswered findings and failed or unfinished reviews of the replaced commits
+  still block, or call for a new review when DiffOwl cannot tell whether they apply. The
+  output names the commits that the review read, in
+  `coverage.replayed_from` in JSON, and says when it did not read newer base code.
+  Checking a review against a moved base needs Git 2.40 or later. See the
+  [readiness contract](docs/readiness-contract.md#reviews-that-survive-a-rewrite-or-a-base-move).
 - The `cursor` backend now appears as Grok Build (Cursor SDK). It accepts unique model
   aliases and reasoning options from your account. Run `diffowl cursor models` to see them.
 - DiffOwl 0.7.0 and older cannot check readiness in a repository once this version has run a
@@ -39,9 +54,20 @@ increments that may include backward-compatible features and fixes.
   findings commands also fail while a review from this version is running, or after one
   crashes, until this version runs another review.
   Update every DiffOwl install and hook that uses the same checkout.
+- The instructions that `diffowl init` adds to `AGENTS.md` now ask agents to tell you the
+  readiness result in one sentence instead of pasting its JSON. They still attach the JSON for
+  another agent or a tool. To update instructions you already have, run `diffowl init` again
+  and answer yes to the `AGENTS.md` prompt.
 
 ### Fixed
 
+- OpenCode 2 reviews that run longer than five minutes no longer fail with `fetch failed`. They
+  now run until the configured `timeout`, as on OpenCode 1. Only a `timeout` above 300 seconds
+  was affected.
+- Antigravity reviews on macOS no longer fail with "cannot safely load global customization" when
+  you have `agy` hooks, MCP servers, plugins, rules, or skills. As on Windows, each review gets an
+  empty profile, so your customizations stay out and you stay signed in. Linux still needs a
+  [clean profile](docs/how-to.md#antigravity).
 - A review of staged changes no longer fails with "Repository changed during" the review because
   another DiffOwl process wrote a hook log, server record, or other local file in `.diffowl/`.
 - Grok Build file tools now read the Git snapshot under review. Unstaged edits can no

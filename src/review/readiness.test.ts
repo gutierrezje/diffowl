@@ -706,7 +706,7 @@ describe("review readiness", () => {
     });
   });
 
-  it("rejects moved bases, rewritten heads, and changed review policy", async () => {
+  it("rejects a base that contains the branch, a changed policy, and an edited rewrite", async () => {
     await reviewBranch();
     await git("branch", "other-base", "HEAD");
     expect(await getReadiness({ projectRoot: root, base: "other-base" })).toMatchObject({
@@ -715,7 +715,8 @@ describe("review readiness", () => {
     expect(await getReadiness({ projectRoot: root, base: "main", depth: "shallow" })).toMatchObject(
       { reason: "incompatible-policy" },
     );
-    await git("commit", "--amend", "-m", "rewritten change");
+    await writeFile(join(root, "price.ts"), "export const price = 3;\n");
+    await git("commit", "--all", "--amend", "-m", "rewritten change");
     expect(await getReadiness({ projectRoot: root, base: "main" })).toMatchObject({
       reason: "incompatible-lineage",
     });

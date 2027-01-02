@@ -126,6 +126,8 @@ describe("enableAgentPath", () => {
     expect(markdown).toContain("`diffowl findings show <id> --review <review_id> --format json`");
     expect(markdown).toContain("`acknowledge-policy-change`");
     expect(markdown).toContain("Never change or loosen review policy");
+    expect(markdown).toContain("Do not paste the JSON unless they ask");
+    expect(markdown).toContain("When another agent or a tool reads the result, attach the JSON");
     expect(markdown).toContain(AGENT_PATH_INSTRUCTION_END);
     await expect(
       readFile(join(projectRoot, ".claude", "settings.json"), "utf-8"),

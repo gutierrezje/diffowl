@@ -11,7 +11,7 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 1. Install OpenCode and connect a model provider:
 
    ```bash
-   npm install --global opencode-ai
+   npm install --global @opencode/cli
    opencode
    ```
 
@@ -24,13 +24,49 @@ DiffOwl uses OpenCode unless you select another backend. The backend and model c
 
 OpenCode model IDs have the form `provider/model`. Reviews and the model picker start the local OpenCode server as needed. Once running, the server stays available to other reviews even if model discovery fails. To manage the server yourself, set `server.auto_start: false` in `.diffowl.yml` and use `diffowl server start`, `diffowl server status`, and `diffowl server stop`.
 
-Both OpenCode 1 and 2 use the same `opencode` backend. Reviews need version 1.3.0 or later, because older versions cannot keep the reviewer read-only. To install version 2, run `npm install --global @opencode/cli`. On version 2, use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
+Use OpenCode 2. OpenCode 1.3.0 and later still works, but it is deprecated, and [you should upgrade](#upgrade-from-opencode-1). Use `diffowl server start` so DiffOwl can supply its review agents and local server authentication. If an existing server lacks the review agent, stop that server and restart it through DiffOwl. DiffOwl checks the agent and session permissions before sending the diff.
 
 For status, model discovery and reviews, both versions must listen on `127.0.0.1` and run under your OS account. DiffOwl checks that each new connection reaches the same process before sending review data. On macOS and Linux, install `lsof` if it is missing. On Windows, the check uses PowerShell. Use the native OpenCode binary or a current npm install of `opencode-ai` or `@opencode/cli`. DiffOwl requires the process it starts to own the listening socket. Upgrade older launchers that spawn a separate server process.
 
 Before restarting either version or sending OpenCode 2 credentials, DiffOwl also verifies that the executable matches the installation on `PATH`. If you replaced the executable, stop the previous server manually and run `diffowl server start`.
 
 For OpenCode 2, DiffOwl uses `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD` when configured. Otherwise it creates a random password in `~/.diffowl/opencode/<port>.password` with owner-only permissions on Unix. The password persists across restarts so other checkouts can use the same local server. To rotate it, stop the server, remove that port’s password file and start the server again.
+
+#### Upgrade from OpenCode 1
+
+OpenCode 1 support is deprecated, and an upcoming DiffOwl release will remove it. Your DiffOwl backend and model choices stay the same.
+
+1. Stop the OpenCode 1 server while version 1 is still installed:
+
+   ```bash
+   diffowl server stop
+   ```
+
+2. Remove OpenCode 1 the way you installed it. Both versions use the `opencode` command, so they cannot share a `PATH`. For npm:
+
+   ```bash
+   npm uninstall --global opencode-ai
+   ```
+
+3. Back up `~/.local/share/opencode` if you might return to OpenCode 1. OpenCode 2 uses the same database and migrates it the first time it runs.
+
+4. Install OpenCode 2, then run it. It imports supported logins from OpenCode 1, so check that your model provider is connected, and sign in again if a review reports an authentication error:
+
+   ```bash
+   npm install --global @opencode/cli
+   opencode
+   ```
+
+5. Start the new server and confirm that it reports version 2:
+
+   ```bash
+   diffowl server start
+   diffowl server status
+   ```
+
+If OpenCode 2 is already installed but `diffowl server status` reports server version 1, the old server is still running. Run `diffowl server stop`, then `diffowl server start`.
+
+OpenCode 2 reads the same configuration, but it does not run OpenCode 1 plugins. If a plugin connects your model provider, check that it supports OpenCode 2 before you upgrade. The [OpenCode migration guide](https://opencode.ai/v2/docs/migrate-v1) lists the other changes.
 
 ### Codex
 
@@ -64,11 +100,11 @@ On Windows, the directory that contains `agy.exe` must be on `PATH`, or `DIFFOWL
 
 DiffOwl keeps your own `agy` customizations, such as hooks, MCP servers, plugins, rules and skills, out of reviews.
 
-On Windows, this needs no setup. DiffOwl gives `agy` an empty profile for each review and stops it from searching the folders above its workspace. You stay signed in, and your own profile is not used.
+On macOS and Windows, this needs no setup. DiffOwl gives `agy` an empty profile for each review and stops it from searching the folders above its workspace. You stay signed in, and your own profile is not used. On macOS, the empty profile links to your `~/Library/Keychains` folder, because `agy` keeps its sign-in there.
 
-On macOS and Linux, use a clean profile. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched. It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. Set `TMPDIR` to use another one.
+On Linux, use a clean profile. DiffOwl checks for known customization paths, including a nonempty `~/.agents/skills`, and refuses to launch when it finds one. It leaves your profile untouched. It also refuses a temporary directory that has agent configuration, such as `.agents` or `AGENTS.md`, in it or any parent. Set `TMPDIR` to use another one.
 
-Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, and with 1.6.3 on Windows.
+Sign in with `agy login`. Check `agy login --status` (available since 1.5.28) and run `agy models`. Substitute an available slug in the commands below. DiffOwl has been tested with `agy` 1.5.32, with 1.6.3 on Windows, and with 1.6.7 on macOS.
 
 ```bash
 diffowl backend antigravity

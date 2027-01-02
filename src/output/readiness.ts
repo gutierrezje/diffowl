@@ -16,6 +16,17 @@ export function renderReadiness(result: ReadinessResult): string {
     lines.push(
       `Coverage: ${result.coverage.checkpoint_review_id}; ${result.coverage.repair_review_ids.length} repair review(s).`,
     );
+    const { replayed_from: replayed } = result.coverage;
+    if (replayed !== undefined) {
+      const reviewed = replayed.head_commit.slice(0, 12);
+      const reviewedBase = replayed.base_commit?.slice(0, 12) ?? "an unknown commit";
+      const sameBase =
+        replayed.base_commit === result.target?.base_commit &&
+        replayed.merge_base_commit === result.target?.merge_base_commit;
+      lines.push(
+        `  That review read ${reviewed} against base ${reviewedBase}.${sameBase ? "" : " It did not read newer base code."}`,
+      );
+    }
   }
   for (const finding of result.pre_existing_findings ?? []) {
     lines.push(`Verified pre-existing (${finding.status}): ${finding.id} ${finding.issue}`);

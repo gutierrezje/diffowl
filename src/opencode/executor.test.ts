@@ -63,6 +63,15 @@ const server: servers.RunningServer = {
   protocol: "v1",
   transport: createVerifiedTransport(4096, async () => false),
 };
+const v2Server: servers.RunningServer = {
+  healthy: true,
+  protocol: "v2",
+  version: "2.7.0",
+  port: 4096,
+  listenerPid: process.pid,
+  authenticated: false,
+  transport: createVerifiedTransport(4096, async () => false),
+};
 afterEach(() => vi.restoreAllMocks());
 const releaseDirectory = async () => {};
 
@@ -188,6 +197,37 @@ describe("createOpenCodeReviewExecutor", () => {
         ms: expect.any(Number),
       }),
     ]);
+  });
+
+  it.each([
+    { running: server, diagnostics: [expect.stringContaining("OpenCode 1 support is deprecated")] },
+    { running: v2Server, diagnostics: [] },
+  ])("reports the OpenCode 1 deprecation only on $running.protocol", async (scenario) => {
+    const executor = createOpenCodeReviewExecutor(assignment, {
+      prepareServer: async () => scenario.running,
+      runReview: async () => result(),
+      releaseDirectory,
+    });
+
+    const { review } = await executor.execute({ review: reviewOptions() });
+
+    expect(review.report.diagnostics ?? []).toEqual(scenario.diagnostics);
+  });
+
+  it("keeps the OpenCode 1 deprecation out of failures", async () => {
+    const onWarning = vi.fn();
+    const executor = createOpenCodeReviewExecutor(assignment, {
+      prepareServer: async () => server,
+      runReview: async () => {
+        throw new Error("provider failed");
+      },
+      releaseDirectory,
+    });
+
+    await expect(executor.execute({ review: reviewOptions(), onWarning })).rejects.toThrow(
+      /^provider failed$/,
+    );
+    expect(onWarning).not.toHaveBeenCalled();
   });
 
   it("rejects when auto-start is disabled and OpenCode is unavailable", async () => {

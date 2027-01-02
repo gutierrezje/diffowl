@@ -25,6 +25,12 @@ import {
   windowsJobCommand,
 } from "./windows-job.js";
 
+/**
+ * Whether a review gives the CLI an empty profile. On Linux, that could sign the user out, so
+ * DiffOwl checks the user's own profile instead.
+ */
+export const ISOLATES_PROFILE = process.platform === "win32" || process.platform === "darwin";
+
 const MAX_COMMAND_OUTPUT_BYTES = 8_000_000;
 export const MISSING_EXECUTABLE =
   "Antigravity executable was not found. Install `agy` and ensure it is on PATH.";
@@ -209,8 +215,9 @@ export async function createAntigravityWorkspace(...repositories: string[]) {
       throw new Error("Antigravity needs a temporary directory outside the reviewed repository.");
     }
   }
-  // On Windows this directory is usually inside the user's profile. A review isolates itself there.
-  if (process.platform !== "win32") await checkAncestorCustomizations(root);
+  // A review that isolates itself ignores what surrounds this directory. On Windows, that is usually
+  // the user's profile.
+  if (!ISOLATES_PROFILE) await checkAncestorCustomizations(root);
   return mkdtemp(join(root, "diffowl-agy-"));
 }
 

@@ -292,13 +292,20 @@ async function readVersion(command: string, dependencies: ServerDependencies, si
   return stdout.match(versionPattern)?.[0] ?? null;
 }
 
-export const OPENCODE_TOO_OLD =
-  "Reviews need OpenCode 1.3.0 or later to keep the reviewer read-only.";
+const UPGRADE_TO_V2 =
+  "Upgrade to OpenCode 2: https://github.com/gutierrezje/diffowl/blob/main/docs/how-to.md#upgrade-from-opencode-1";
+export const OPENCODE_TOO_OLD = `Reviews need OpenCode 1.3.0 or later to keep the reviewer read-only. ${UPGRADE_TO_V2}`;
+export const OPENCODE_1_DEPRECATED = `OpenCode 1 support is deprecated, and an upcoming DiffOwl release will remove it. ${UPGRADE_TO_V2}`;
 
 /** Before 1.3.0, OpenCode stored a session's permissions but still ran plugin tools they deny. */
 export function enforcesSessionPermissions(version: string | undefined): boolean {
   const [major = 0, minor = 0] = (version ?? "").split(".").map(Number);
   return major > 1 || (major === 1 && minor >= 3);
+}
+
+export function openCodeUpgradeNotice(version: string | undefined): string | undefined {
+  if (!enforcesSessionPermissions(version)) return OPENCODE_TOO_OLD;
+  return version?.startsWith("1.") ? OPENCODE_1_DEPRECATED : undefined;
 }
 
 export function supportedMajor(version: string | null): 1 | 2 {

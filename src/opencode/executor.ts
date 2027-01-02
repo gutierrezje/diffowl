@@ -1,3 +1,4 @@
+import { OPENCODE_1_DEPRECATED } from "./inspection.js";
 import type { RunningServer } from "./server.js";
 import { parseBackendModel } from "../review/backend-selection.js";
 import { ReviewCancelledError, ReviewTimeoutError } from "../review/errors.js";
@@ -54,6 +55,10 @@ export function createOpenCodeReviewExecutor(
           onWarning,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
+        // Warnings also join failure messages. A diagnostic reaches only a finished review.
+        if (server.protocol === "v1") {
+          review.report.diagnostics = [...(review.report.diagnostics ?? []), OPENCODE_1_DEPRECATED];
+        }
 
         const result: Awaited<ReturnType<ReviewExecutor["execute"]>> = {
           review,
