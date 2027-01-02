@@ -121,9 +121,11 @@ export async function runV2Review(
     }
 
     let promptId = "";
+    let turn = 0;
     const send = async (message: string) => {
       signal.throwIfAborted();
       stopPrompt = () => stopV2Session(client, sessionId);
+      onTelemetry?.({ type: "phase", phase: "turn-start", attempt: ++turn });
       const prompt = await client.session.prompt(
         { sessionID: session.id, text: message },
         { signal },

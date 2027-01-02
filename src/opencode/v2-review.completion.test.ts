@@ -85,7 +85,7 @@ it("reports no activity when only another session was active before the timeout"
     send("session.reasoning.delta", "other", { delta: "thinking" }),
   );
 
-  expect(message).toContain("no provider activity was observed");
+  expect(message).toContain("Active phase: turn start; no provider activity was observed");
 });
 
 /** Runs a review that never finishes through the pipeline, and returns the message users see. */
@@ -103,7 +103,7 @@ async function timeOutReview(whileRunning: (turn: Turn) => void): Promise<string
   });
   const config = DiffOwlConfigSchema.parse({
     server: { port: server.port, auto_start: false },
-    timeout: 1,
+    timeout: 2,
   });
   try {
     const review = runReviewPipeline(
