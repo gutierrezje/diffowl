@@ -1,17 +1,19 @@
 import { expect, it } from "vitest";
-import { authorFamily, parseReviewers, selectReviewer } from "./reviewers.js";
+import { authorFamily, namedAuthorFamily, parseReviewers, selectReviewer } from "./reviewers.js";
 
-it("prefers the explicit author over the environment, then looks for an unambiguous session", () => {
+it("prefers the explicit author over the environment, then looks for an unambiguous session", async () => {
   const env = { CODEX_THREAD_ID: "thread", DIFFOWL_AUTHOR: "opus" };
-  expect(authorFamily(env, "astra")).toBe("openai");
-  expect(authorFamily(env)).toBe("anthropic");
-  expect(authorFamily({ AI_AGENT: "claude-code_2.1" })).toBe("anthropic");
-  expect(authorFamily({ CODEX_THREAD_ID: "thread", CLAUDECODE: "1" })).toBe("unknown");
-  expect(authorFamily({ CODEX_THREAD_ID: "thread", DIFFOWL_AUTHOR: "unknown" })).toBe("unknown");
-  expect(authorFamily({})).toBe("unknown");
+  expect(await authorFamily(env, "astra")).toBe("openai");
+  expect(await authorFamily(env)).toBe("anthropic");
+  expect(await authorFamily({ AI_AGENT: "claude-code_2.1" })).toBe("anthropic");
+  expect(await authorFamily({ CODEX_THREAD_ID: "thread", CLAUDECODE: "1" })).toBe("unknown");
+  expect(await authorFamily({ CODEX_THREAD_ID: "thread", DIFFOWL_AUTHOR: "unknown" })).toBe(
+    "unknown",
+  );
+  expect(await authorFamily({})).toBe("unknown");
 });
 
-it("preserves author families when a worker reads back the normalized marker", () => {
+it("preserves author families when a worker reads back the normalized marker", async () => {
   for (const id of [
     "astra",
     "sol",
@@ -27,14 +29,19 @@ it("preserves author families when a worker reads back the normalized marker", (
     "deepseek-v4",
     "composer-2.5",
     "grok-4.7",
+    "cursor-grok-4.6-high",
+    "glm-5.4",
+    "qwen4-max",
+    "qwen3.8-flash",
+    "minimax-m4",
   ]) {
-    const author = authorFamily({}, id);
+    const author = namedAuthorFamily(id);
     expect(author).not.toBe("unknown");
     expect(author).not.toBe("unrecognized");
-    expect(authorFamily({ DIFFOWL_AUTHOR: author })).toBe(author);
+    expect(await authorFamily({ DIFFOWL_AUTHOR: author })).toBe(author);
   }
   for (const id of ["neon", "carbon", "helium", "hydrogen"]) {
-    expect(authorFamily({}, id)).toBe("google");
+    expect(namedAuthorFamily(id)).toBe("google");
   }
 });
 
@@ -66,6 +73,12 @@ it("chooses the first known independent family in every ordered pair", () => {
     ["opencode:openrouter/anthropic/claude-opus-5", "anthropic"],
     ["opencode:google/custom", "google"],
     ["cursor:other", "unknown"],
+    ["cursor:auto", "unknown"],
+    ["cursor:cursor-grok-4.6-high", "xai"],
+    ["opencode:opencode-go/glm-5.4", "zhipu"],
+    ["opencode:zai/custom", "zhipu"],
+    ["opencode:alibaba/qwen4-coder", "qwen"],
+    ["opencode:openrouter/minimax/minimax-m3", "minimax"],
     ["antigravity:gemini-4-neon-high", "google"],
     ["antigravity:gemini-4-carbon-high", "google"],
     ["antigravity:gemini-helium-high", "google"],
@@ -73,7 +86,7 @@ it("chooses the first known independent family in every ordered pair", () => {
     ["antigravity:gemini-pro-orchestrator-neon", "google"],
     ["antigravity:claude-opus-5-5-high", "anthropic"],
   ] as const;
-  for (const author of ["openai", "anthropic", "google"]) {
+  for (const author of ["openai", "anthropic", "google", "xai", "zhipu", "qwen"]) {
     for (const a of models) {
       for (const b of models) {
         const candidates = parseReviewers([a[0], b[0]]);

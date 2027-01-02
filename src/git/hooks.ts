@@ -15,7 +15,7 @@ import type { Options as ExecaOptions } from "execa";
 import { z } from "zod";
 import { ensureDiffOwlDir, getDiffOwlDir, loadConfig } from "../config.js";
 import { isQuotaOrRateLimitError } from "../opencode/quota.js";
-import { authorFamily } from "../reviewers.js";
+import { authorFamily, namedAuthorFamily } from "../reviewers.js";
 import { trimHookLog } from "../review/retention.js";
 import { childEnvironment } from "./environment.js";
 import { getHookCommand, shellQuote } from "./hook-installation.js";
@@ -217,7 +217,7 @@ export function formatHookFailure(failure: HookFailure): string {
   if (!failure.commit) return header;
   let retry = `diffowl review --commit ${failure.commit}`;
   if (failure.queued) {
-    const author = authorFamily({}, failure.queued.author ?? "unknown");
+    const author = namedAuthorFamily(failure.queued.author ?? "unknown");
     if (author !== "unrecognized") retry += ` --author ${author}`;
     const model = failure.queued.model;
     // cmd.exe treats POSIX single quotes as literal characters in ordinary model IDs.
@@ -490,7 +490,7 @@ export async function enqueuePendingReview(dir: string, sha: string): Promise<vo
       {
         sha,
         queuedAt: new Date().toISOString(),
-        author: authorFamily(process.env),
+        author: await authorFamily(process.env),
         model: process.env["DIFFOWL_MODEL"]?.trim() || undefined,
       },
       null,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { activeSessionModels } from "./integrations/agent-sessions.js";
 import { isModelLine } from "./review/model-lines.js";
 import {
   BackendModelSelectionSchema,
@@ -20,8 +21,11 @@ function family(id: string): string {
   if (/^(kimi|moonshot)(?:[.:-]|$)/.test(name)) return "moonshot";
   if (/^deepseek(?:[.:-]|$)/.test(name)) return "deepseek";
   if (/^(gemini|google|neon|carbon|helium|hydrogen|argon)(?:[.:-]|$)/.test(name)) return "google";
-  if (/^(grok|xai)(?:[.:-]|$)/.test(name)) return "xai";
+  if (/^(?:cursor-)?(grok|xai)(?:[.:-]|$)/.test(name)) return "xai";
   if (/^composer(?:[.:-]|$)/.test(name)) return "composer";
+  if (/^(glm|zhipu|zhipuai|zai)(?:[.:-]|$)/.test(name)) return "zhipu";
+  if (/^qwen(?:[\d.:-]|$)/.test(name)) return "qwen";
+  if (/^minimax(?:[.:-]|$)/.test(name)) return "minimax";
   if (parts.length && provider) return family(provider);
   return "unknown";
 }
@@ -35,17 +39,27 @@ export function canRouteReviewer(backend: string | undefined, model: string | un
   return backend === undefined && model === undefined;
 }
 
-export function authorFamily(env: NodeJS.ProcessEnv, author?: string): string {
+/** The family of an author named by a person or saved by DiffOwl. */
+export function namedAuthorFamily(author: string): string {
+  const resolved = family(author);
+  if (resolved !== "unknown" || author.toLowerCase() === "unknown") return resolved;
+  return "unrecognized";
+}
+
+/** The author's family from `--author`, then `DIFFOWL_AUTHOR`, then the agent session around us. */
+export async function authorFamily(env: NodeJS.ProcessEnv, author?: string): Promise<string> {
   const explicit = author?.trim() ?? (env["DIFFOWL_AUTHOR"]?.trim() || undefined);
-  if (explicit !== undefined) {
-    const resolved = family(explicit);
-    if (resolved !== "unknown" || explicit.toLowerCase() === "unknown") return resolved;
-    return "unrecognized";
-  }
-  const claude = env["CLAUDECODE"] === "1" || !!env["AI_AGENT"]?.startsWith("claude-code_");
-  const codex = !!env["CODEX_THREAD_ID"];
-  if (claude === codex) return "unknown";
-  return claude ? "anthropic" : "openai";
+  if (explicit !== undefined) return namedAuthorFamily(explicit);
+  // One agent can start another, and the child inherits its variables. Nothing says which of
+  // them wrote the code, so sessions that disagree leave the author unknown.
+  const families = new Set(
+    (await activeSessionModels(env)).map((model) => (model ? family(model) : "unknown")),
+  );
+  if (env["CLAUDECODE"] === "1" || env["AI_AGENT"]?.startsWith("claude-code_"))
+    families.add("anthropic");
+  if (env["CODEX_THREAD_ID"]) families.add("openai");
+  const [only = "unknown"] = families;
+  return families.size === 1 ? only : "unknown";
 }
 
 export function selectReviewer(reviewers: BackendModelSelection[], author: string) {

@@ -7,10 +7,10 @@ import { z } from "zod";
 import { removeTempDir } from "../test/helpers.js";
 import {
   buildClaudeSessionStartEntry,
-  ClaudeCodeSettingsError,
   CLAUDE_HOOK_ARGS_SIGNATURE,
   installClaudeCodeHook,
 } from "./claude-code.js";
+import { AgentSettingsError } from "./settings-file.js";
 
 const ClaudeHookEntrySchema = z.object({
   type: z.string(),
@@ -158,7 +158,7 @@ describe("installClaudeCodeHook", () => {
 
     const installation = installClaudeCodeHook(project);
 
-    await expect(installation).rejects.toBeInstanceOf(ClaudeCodeSettingsError);
+    await expect(installation).rejects.toBeInstanceOf(AgentSettingsError);
     await expect(installation).rejects.toThrow(settingsPath);
     await expect(readFile(settingsPath, "utf-8")).resolves.toBe(content);
   });
@@ -343,6 +343,19 @@ describe("installClaudeCodeHook matcher normalization", () => {
     expect(groups.flatMap((group) => group.hooks.filter(isManagedEntry))).toHaveLength(1);
   });
 
+  it.each(['{"hooks":null}', '{"hooks":{"SessionStart":null}}'])(
+    "refuses %s and leaves the file alone",
+    async (settings) => {
+      const project = await createProject("diffowl-claude-null-");
+      const path = join(project, ".claude", "settings.json");
+      await mkdir(join(project, ".claude"), { recursive: true });
+      await writeFile(path, settings);
+
+      await expect(installClaudeCodeHook(project)).rejects.toThrow(AgentSettingsError);
+      expect(await readFile(path, "utf-8")).toBe(settings);
+    },
+  );
+
   it("leaves no temp file beside the settings it rewrote", async () => {
     const project = await createProject("diffowl-claude-atomic-");
     await writeSettings(project, { hooks: {} });
@@ -362,7 +375,7 @@ async function expectRunningNode(command: string): Promise<void> {
 function isManagedEntry(entry: ClaudeHookEntry): boolean {
   const signature = [...CLAUDE_HOOK_ARGS_SIGNATURE];
   const args = entry.args ?? [];
-  return args.slice(-signature.length).join(" ") === signature.join(" ");
+  return args.slice(-signature.length).join("\0") === signature.join("\0");
 }
 
 async function createProject(prefix: string): Promise<string> {
