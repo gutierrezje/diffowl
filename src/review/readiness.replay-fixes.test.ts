@@ -117,6 +117,31 @@ describe("review readiness", () => {
         },
       );
 
+      it.each(["reverted", "dropped by a rebase"])(
+        "does not count a review of moved code again when its fix is %s",
+        async (undone) => {
+          await startFeature();
+          await reviewCommit(head, { findings: [defect("five")] });
+          // The flagged code moves to another file, and the file it came from stays.
+          await commit({ "list.ts": lines(40), "moved.ts": "five\n" }, "moved", "--amend");
+          await reviewBranch();
+          await commit({ "moved.ts": "FIVE\n" }, "fix");
+          await markFixed(head);
+          await reviewCommit(head);
+          expect(await readiness()).toMatchObject({ result: "ready" });
+          if (undone === "reverted") await git("revert", "--no-edit", "HEAD");
+          else {
+            await moveMain({ "other.ts": "other\n" });
+            await git("rebase", "--onto", "main", "HEAD~2", "HEAD~1");
+            await git("checkout", "-B", "feature");
+          }
+          await recordHead();
+          const result = await readiness();
+          expect(result.result).toBe("not-ready");
+          expect(result.diagnostic).toContain("recorded fix for fnd_");
+        },
+      );
+
       it("counts a review from after the fix, whatever happened to the fix commit", async () => {
         await startFeature();
         await reviewBranch([defect("five")]);

@@ -127,18 +127,20 @@ export function matchRewrittenHistory(cwd: string, target: BranchTarget) {
       quotes(commit, file, evidence),
 
     /**
-     * Whether the branch itself adds the code that a finding quotes, in its file or, when the
-     * branch lacks that file, in any new one. The state can hold many fixed findings, so this
-     * starts no Git process for one in a file that the branch leaves alone.
+     * Whether the branch itself adds the code that a finding quotes, in its file or, when that file
+     * no longer has it, in any changed one. The state can hold many fixed findings, so this reads
+     * only changed files until one of them has the quote.
      */
     async addsQuote({ file, evidence }: Pick<ReportedFinding, "file" | "evidence">) {
       const [changed, files] = [await readChangedPaths(mergeBase), await readFiles(head)];
-      const names = files.has(file)
-        ? [file].filter((name) => changed.has(name))
-        : [...changed].filter((name) => files.has(name));
-      for (const name of names)
-        if ((await quotes(head, name, evidence)) && !(await quotes(mergeBase, name, evidence)))
-          return true;
+      const adds = async (name: string) =>
+        changed.has(name) &&
+        files.has(name) &&
+        (await quotes(head, name, evidence)) &&
+        !(await quotes(mergeBase, name, evidence));
+      if (await adds(file)) return true;
+      for (const name of changed)
+        if (await adds(name)) return !files.has(file) || !(await quotes(head, file, evidence));
       return false;
     },
 
