@@ -345,7 +345,7 @@ DiffOwl 0.6 and earlier used `.diffowl/preferences.yml` and `.git/diffowl/review
 
 With no backend selected, DiffOwl uses OpenCode. Each backend keeps its own model choice, so a switch of backend does not erase the other backend's model. An older preference file that contains only `model: provider/model` selects OpenCode.
 
-Grok Build used to be called `cursor`. You can still type that name for `--backend`, `diffowl backend`, reviewer lists, and `diffowl cursor`, and it means the same backend. DiffOwl writes `cursor` in the preference file, its database, and JSON output, so your scripts and older DiffOwl installs can still read them. In `diffowl agent-hook install --client cursor`, the name means the Cursor app.
+Grok Build used to be called `cursor`. You can still type that name for `--backend`, `diffowl backend`, reviewer lists, and `diffowl cursor`, and it means the same backend. DiffOwl writes `cursor` in the preference file, its database, and JSON output, so your scripts and older DiffOwl installs still recognize the backend. In `diffowl agent-hook install --client cursor`, the name means the Cursor app.
 
 ### Automatic reviewer selection
 
