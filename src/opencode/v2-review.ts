@@ -16,7 +16,7 @@ import {
   reasoningVariant,
   type ReasoningSelection,
 } from "../review/reasoning.js";
-import type { ReviewOptions, ReviewUsage } from "../review/types.js";
+import type { ReviewExecutorOptions, ReviewOptions, ReviewUsage } from "../review/types.js";
 import { aggregateReviewUsage } from "../review/usage.js";
 import type { OpenCodeReviewResult } from "./client.js";
 import { splitOpenCodeModel } from "./model-catalog.js";
@@ -30,6 +30,7 @@ const EVENT_TYPES = [
   "session.execution.failed",
   "session.execution.interrupted",
   "session.text.delta",
+  "session.reasoning.delta",
   "session.tool.called",
   "permission.asked",
   "form.created",
@@ -42,6 +43,7 @@ export async function runV2Review(
   server: V2Server,
   timeout: AbortSignal,
   onWarning?: (message: string) => void,
+  onTelemetry?: ReviewExecutorOptions["onTelemetry"],
 ): Promise<OpenCodeReviewResult> {
   const { directory, config, onProgress } = options;
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -119,9 +121,11 @@ export async function runV2Review(
     }
 
     let promptId = "";
+    let turn = 0;
     const send = async (message: string) => {
       signal.throwIfAborted();
       stopPrompt = () => stopV2Session(client, sessionId);
+      onTelemetry?.({ type: "phase", phase: "turn-start", attempt: ++turn });
       const prompt = await client.session.prompt(
         { sessionID: session.id, text: message },
         { signal },
@@ -134,7 +138,7 @@ export async function runV2Review(
     const resolved = await resolveReviewDocument({
       waitForCandidate: async () => {
         const attempt = await waitForV2Attempt(client, session.id, promptId, eventSignal, () =>
-          nextV2Success(iterator, client, session.id, eventSignal, onProgress),
+          nextV2Success(iterator, client, session.id, eventSignal, onProgress, onTelemetry),
         );
         stopPrompt = undefined;
         if (attempt.kind === "failed")
@@ -144,6 +148,10 @@ export async function runV2Review(
         validateAttemptModels(attempt.models, sessionModel);
         usage.push(...attempt.usage);
         return attempt.text;
+      },
+      onValidation: async (outcome, attempt) => {
+        onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
+        onTelemetry?.({ type: "validation", outcome });
       },
       sendRetry: async (message) => {
         onProgress?.({
@@ -163,6 +171,7 @@ export async function runV2Review(
     if (totalUsage) result.usage = totalUsage;
     return result;
   } catch (error) {
+    onTelemetry?.({ type: "provider-finished" });
     // Interrupting the session can outlast the review deadline.
     const cancelled = options.signal?.aborted;
     const timedOut = timeout.aborted;
@@ -248,6 +257,7 @@ async function nextV2Success(
   sessionID: string,
   signal: AbortSignal,
   onProgress: ReviewOptions["onProgress"],
+  onTelemetry: ReviewExecutorOptions["onTelemetry"],
 ): Promise<void> {
   while (true) {
     const event = await iterator.next();
@@ -278,13 +288,19 @@ async function nextV2Success(
         { signal },
       );
     } else if (value.type === "session.tool.called") {
+      onTelemetry?.({ type: "phase", phase: "tool-activity" });
+      onTelemetry?.({ type: "activity", activity: "tool" });
       onProgress?.({ type: "tool", tool: value.data.id, status: "called", message: value.data.id });
-    } else if (value.type === "session.text.delta") {
-      onProgress?.({
-        type: "output",
-        message: "Receiving OpenCode review.",
-        characters: value.data.delta.length,
-      });
+    } else if (value.type === "session.text.delta" || value.type === "session.reasoning.delta") {
+      onTelemetry?.({ type: "phase", phase: "provider-work" });
+      onTelemetry?.({ type: "activity", activity: "provider" });
+      if (value.type === "session.text.delta") {
+        onProgress?.({
+          type: "output",
+          message: "Receiving OpenCode review.",
+          characters: value.data.delta.length,
+        });
+      }
     } else if (value.type === "session.execution.succeeded") {
       return;
     } else if (value.type === "session.execution.failed") {

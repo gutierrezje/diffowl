@@ -53,6 +53,7 @@ export function createOpenCodeReviewExecutor(
           server,
           timeout,
           onWarning,
+          options.onTelemetry,
         );
         const reviewTiming = createTiming("review-run", "OpenCode review run", reviewStart);
         // Warnings also join failure messages. A diagnostic reaches only a finished review.

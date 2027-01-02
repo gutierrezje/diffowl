@@ -165,13 +165,19 @@ describe("createOpenCodeReviewExecutor", () => {
     );
     const onStatus = vi.fn();
     const onWarning = vi.fn();
+    const onTelemetry = vi.fn();
     const executor = createOpenCodeReviewExecutor(assignment, {
       prepareServer,
       runReview,
       releaseDirectory,
     });
 
-    const execution = await executor.execute({ review: reviewOptions(), onStatus, onWarning });
+    const execution = await executor.execute({
+      review: reviewOptions(),
+      onStatus,
+      onWarning,
+      onTelemetry,
+    });
 
     expect(onStatus).toHaveBeenNthCalledWith(1, "Connecting to OpenCode...");
     expect(onStatus).toHaveBeenNthCalledWith(2, "Reviewing changes...");
@@ -183,6 +189,7 @@ describe("createOpenCodeReviewExecutor", () => {
       server,
       expect.any(AbortSignal),
       onWarning,
+      onTelemetry,
     );
     expect(execution.review.report.timings).toEqual([{ phase: "model", label: "Model", ms: 7 }]);
     expect(execution.timings).toEqual([
