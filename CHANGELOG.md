@@ -49,7 +49,8 @@ increments that may include backward-compatible features and fixes.
   was affected.
 - When an OpenCode 2 review times out, the message now says how long ago the model was last
   active. It used to say that no provider activity was observed, even while the model was
-  responding.
+  responding. `review --format json` also reports real provider timings and validation counts for
+  OpenCode 2 instead of zeros.
 - Antigravity reviews on macOS no longer fail with "cannot safely load global customization" when
   you have `agy` hooks, MCP servers, plugins, rules, or skills. As on Windows, each review gets an
   empty profile, so your customizations stay out and you stay signed in. Linux still needs a

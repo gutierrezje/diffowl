@@ -149,6 +149,10 @@ export async function runV2Review(
         usage.push(...attempt.usage);
         return attempt.text;
       },
+      onValidation: async (outcome, attempt) => {
+        onTelemetry?.({ type: "phase", phase: "validation-repair", attempt });
+        onTelemetry?.({ type: "validation", outcome });
+      },
       sendRetry: async (message) => {
         onProgress?.({
           type: "session",
@@ -167,6 +171,7 @@ export async function runV2Review(
     if (totalUsage) result.usage = totalUsage;
     return result;
   } catch (error) {
+    onTelemetry?.({ type: "provider-finished" });
     // Interrupting the session can outlast the review deadline.
     const cancelled = options.signal?.aborted;
     const timedOut = timeout.aborted;

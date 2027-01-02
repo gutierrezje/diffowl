@@ -8,9 +8,11 @@ import { Agent } from "undici";
 import { z } from "zod";
 import { DiffOwlConfigSchema } from "../config.js";
 import { ReviewTimeoutError } from "../review/errors.js";
+import { createReviewExecutionTelemetry } from "../review/execution-telemetry.js";
 import { createSelectedReviewExecutor } from "../review/executor.js";
 import { REVIEW_AGENT_PROMPT } from "../review/prompt.js";
 import { runReviewPipeline } from "../review/run.js";
+import type { ReviewExecutorOptions } from "../review/types.js";
 import { codeFile, makeDeps, makeSnapshot, skipInput } from "../review/run.test-support.js";
 import { assignment, json } from "./client.test-support.js";
 import { createVerifiedTransport } from "./connection.js";
@@ -88,6 +90,36 @@ it("reports no activity when only another session was active before the timeout"
   expect(message).toContain("Active phase: turn start; no provider activity was observed");
 });
 
+it("records each validation and stops the provider clock when the review is accepted", async () => {
+  const telemetry = createReviewExecutionTelemetry();
+  const session = await startV2Session({
+    onPrompt: (attempt, { finish }) => finish(attempt === 1 ? "no document" : document("repaired")),
+  });
+
+  await session.review(telemetry.record);
+
+  expect(telemetry.snapshot()).toMatchObject({
+    validation: { attempts: 2, repairs: 1 },
+    provider: { window: { kind: "closed" } },
+  });
+});
+
+it("stops the provider clock before interrupting a failed session", async () => {
+  const telemetry = createReviewExecutionTelemetry();
+  const windows: string[] = [];
+  const session = await startV2Session({
+    onPrompt: (_attempt, { send }) => {
+      send("session.text.delta", "session", { delta: "writing" });
+      send("session.execution.interrupted", "session", { reason: "stopped" });
+    },
+    onInterrupt: () => windows.push(telemetry.snapshot().provider.window.kind),
+  });
+
+  await expect(session.review(telemetry.record)).rejects.toThrow("interrupted: stopped");
+
+  expect(windows).toEqual(["closed"]);
+});
+
 /** Runs a review that never finishes through the pipeline, and returns the message users see. */
 async function timeOutReview(whileRunning: (turn: Turn) => void): Promise<string> {
   let timer: NodeJS.Timeout | undefined;
@@ -132,6 +164,7 @@ async function startV2Session(options: {
   onPrompt: (attempt: number, turn: Turn) => void | Promise<void>;
   /** Runs once, after a message response is prepared and before it is sent. */
   beforeMessages?: (turn: Turn) => Promise<void>;
+  onInterrupt?: () => void;
 }) {
   const messages: SessionMessageInfo[] = [];
   const waiting: ServerResponse[] = [];
@@ -189,6 +222,7 @@ async function startV2Session(options: {
     } else if (pathname === "/api/session/session/inbox") {
       json(response, { data: [] });
     } else if (pathname === "/api/session/session/interrupt") {
+      options.onInterrupt?.();
       json(response, { interrupted: true });
     } else {
       response.writeHead(404).end();
@@ -221,7 +255,7 @@ async function startV2Session(options: {
   };
   return {
     server: v2Server,
-    review: () =>
+    review: (onTelemetry?: ReviewExecutorOptions["onTelemetry"]) =>
       runV2Review(
         {
           target: { kind: "staged" },
@@ -233,6 +267,8 @@ async function startV2Session(options: {
         { kind: "backend-default" },
         v2Server,
         AbortSignal.timeout(8000),
+        undefined,
+        onTelemetry,
       ),
   };
 }
