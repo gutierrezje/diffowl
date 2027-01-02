@@ -74,6 +74,13 @@ export function rangeKey({ from, to }: CommitRange): string {
   return `${from}..${to}`;
 }
 
+/** Whether a commit still has all of a change, because merging the change onto it does nothing. */
+export async function hasChange(cwd: string, commit: string, change: CommitRange) {
+  const tree = (await readCommitTrees([commit], cwd)).get(commit);
+  const [merge] = await withScratchObjectStore(cwd, (env) => mergeOnto(cwd, env, commit, [change]));
+  return merge !== undefined && merge.conflicts.length === 0 && merge.tree === tree;
+}
+
 /** Included files that differ from `onto`, each with its mode and object. */
 type ChangedFiles = Map<string, string>;
 

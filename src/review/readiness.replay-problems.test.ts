@@ -352,6 +352,28 @@ describe("review readiness", () => {
       await expectWithheld("did not finish");
     });
 
+    it("asks for a review when that failed review came after a rebase and another base move", async () => {
+      await startFeature();
+      await reviewBranch();
+      await moveMain({ "other.ts": "other\n" });
+      await rebase();
+      const start = base;
+      await git("reset", "--soft", start);
+      await git("restore", "--staged", "feature.ts");
+      await git("commit", "-m", "part 1");
+      await git("stash", "--include-untracked");
+      await moveMain({ "later.ts": "later\n" });
+      await (
+        await retry(await reviewBranch([], "0".repeat(64)))
+      )();
+      await git("stash", "pop");
+      await git("add", "--all");
+      await git("commit", "-m", "part 2");
+      await git("reset", "--soft", start);
+      await git("commit", "-m", "squashed");
+      await expectWithheld("did not finish");
+    });
+
     it("keeps a warning on the current commit when a replaced one is later rated informational", async () => {
       await startFeature();
       const replaced = head;

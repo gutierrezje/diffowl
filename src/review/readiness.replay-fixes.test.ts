@@ -1,3 +1,4 @@
+import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -8,6 +9,7 @@ import {
   git,
   head,
   pipelineReview,
+  recordBase,
   recordHead,
   reviewBranch,
   reviewCommit,
@@ -235,6 +237,41 @@ describe("review readiness", () => {
         await rebase();
         await expectWithheld("recorded fix for fnd_");
       });
+
+      it("does not count the review again when the base takes back part of a fix", async () => {
+        await startFeature();
+        const reviewId = await reviewBranch([defect("line 30")]);
+        await moveMain({ "list.ts": lines(40, { 30: "thirty" }), "guard.ts": "guard\n" });
+        await markFixed(base);
+        await rebase();
+        await expectReplayed(reviewId);
+        await moveMain({ "guard.ts": null });
+        await rebase();
+        await expectWithheld("recorded fix for fnd_");
+      });
+
+      it.skipIf(process.platform === "win32")(
+        "counts a fix of a file mode only while the base has it",
+        async () => {
+          const setMode = async (mode: number) => {
+            await git("checkout", "main");
+            await chmod(join(root, "list.ts"), mode);
+            await commit({}, "change the mode");
+            await recordBase();
+            await git("checkout", "feature");
+            await rebase();
+          };
+          await startFeature();
+          const reviewId = await reviewBranch([defect("line 30")]);
+          await setMode(0o755);
+          await markFixed(base);
+          await moveMain({ "other.ts": "other\n" });
+          await rebase();
+          await expectReplayed(reviewId);
+          await setMode(0o644);
+          await expectWithheld("recorded fix for fnd_");
+        },
+      );
 
       it.each<[string, () => Promise<string>]>([
         ["Git has deleted", () => git("rev-parse", "HEAD")],

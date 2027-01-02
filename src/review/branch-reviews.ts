@@ -3,6 +3,7 @@ import { containsCommit, findMergeBase, isAncestor } from "../git/reachability.j
 import type { CoverageReview, ReadinessEvidence } from "../state/readiness-evidence.js";
 import { ALL_FILES_EXCLUDED } from "./coverage.js";
 import {
+  hasChange,
   rangeKey,
   replayChanges,
   type BranchPart,
@@ -189,11 +190,8 @@ export async function matchBranchReviews(
     // A fix commit that Git has deleted counts as missing.
     isAncestor(cwd, commit, mergeBase).catch(() => false),
   );
-  /** Whether the base still has what one of its commits changed, in every file. */
   const isKeptByBase = memoize((commit: string) =>
-    matchVersion(cwd, { from: `${commit}^`, to: mergeBase })
-      .keepsWholeChange(`${commit}^`, commit, () => true)
-      .catch(() => false),
+    hasChange(cwd, mergeBase, { from: `${commit}^`, to: commit }).catch(() => false),
   );
   const listOpen = async () => {
     const open = reported.filter(({ status }) => status !== "fixed");
@@ -270,11 +268,12 @@ export async function matchBranchReviews(
       // The base can bring a fix and take it back, which changes nothing in the branch's commits.
       const isTakenBack = async (place: string) => {
         if (place === statusCommit) return false;
-        const removesQuote =
+        if (isInBase && !(await isKeptByBase(statusCommit!))) return true;
+        return (
           (await version.hasQuote(range.to, finding)) &&
-          !(await version.hasQuote(statusCommit!, finding));
-        if (removesQuote) return version.hasQuote(place, finding);
-        return isInBase && !(await isKeptByBase(statusCommit!));
+          !(await version.hasQuote(statusCommit!, finding)) &&
+          (await version.hasQuote(place, finding))
+        );
       };
       if (fix === null || (await isTakenBack(fix)))
         return `DiffOwl cannot find the recorded fix for ${id} on the branch`;
@@ -301,7 +300,7 @@ export async function matchBranchReviews(
         if (
           !isPart &&
           versionPlaces.find(whole) === null &&
-          !(await version.keepsWholeChange(from, to, includes))
+          !(await version.keepsWholeChange(whole.from, to, includes))
         )
           continue;
       }
